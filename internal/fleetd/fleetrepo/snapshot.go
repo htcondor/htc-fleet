@@ -283,6 +283,12 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, Endorsed: d}
 	}
 	forms := map[string]string{} // the file of each profile
+	confs := map[string]*confProfile{}
+	for _, file := range names {
+		if base, ok := strings.CutPrefix(file, profileDir); ok && path.Ext(base) == confExt {
+			confs[strings.TrimSuffix(base, confExt)] = readConfProfile(files[file])
+		}
+	}
 	for _, file := range names {
 		base, ok := strings.CutPrefix(file, profileDir)
 		if !ok {
@@ -304,7 +310,7 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		var r *Release
 		if ext == confExt {
 			var err error
-			if p, r, err = parseConfProfile(files[file], s.Releases); err != nil {
+			if p, r, err = parseConfProfile(name, confs, s.Releases); err != nil {
 				bad(file, err)
 				continue
 			}

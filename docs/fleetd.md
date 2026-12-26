@@ -897,8 +897,8 @@ fleet.conf                   optional
 
 Profiles and `fleet.conf` are HTCondor configuration, in a narrow part of the
 language: comments, blank lines and `NAME = value`, one to a line. Names are
-not case-sensitive, and each is set once. A value may use `$(MINUTE)` and
-`$(HOUR)`; nothing else with `$`. `include`, `if`, `use`, a line continued
+not case-sensitive, and each is set once in a file. A value may use `$(MINUTE)` and
+`$(HOUR)`; nothing else with `$`. `if`, `use`, an `include` of a file, a line continued
 with `\` and `SUBSYS.NAME` are refused.
 
 A profile:
@@ -909,6 +909,26 @@ FLEET_RELEASE = sample/1.0
 workers = 2
 SETTABLE_ATTRS_OWNER = workers, accept_work
 ```
+
+A profile may build on others. Lines `include : NAME`, before its own
+settings, each name another profile in `profiles/`; the profile takes their
+settings in order, each replacing the one before, and its own lines replace
+them all. That includes `FLEET_RELEASE`, `FLEET_DESCRIPTION` and
+`SETTABLE_ATTRS_OWNER`. An `expr` that refers to itself builds on the value it
+replaces, in parentheses:
+
+```
+# profiles/unattended.conf
+include : default
+FLEET_DESCRIPTION = Machines nobody uses
+StartIdleTime = $(MINUTE)
+START = $(START) && (TARGET.RequestGPUs =?= 0)
+```
+
+If `default` sets `START = $(START) && (TARGET.WantDemo =?= true)`, machines
+with `unattended` get `($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs =?= 0)`.
+A profile that includes one with a problem, or profiles that include each
+other, refuse the commit.
 
 The other names are the release's variables. An `int` may be an expression,
 such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any

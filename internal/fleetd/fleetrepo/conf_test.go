@@ -43,7 +43,7 @@ func TestConfProfileRefusals(t *testing.T) {
 	pub, key := newKey(t)
 	const head = "FLEET_RELEASE = sample/1\n"
 	for name, tc := range map[string]struct{ text, want string }{
-		"include":          {head + "include : /etc/passwd\n", "include is not allowed"},
+		"include a file":   {"include : /etc/passwd\n" + head, "want include : NAME"},
 		"include command":  {head + "include command : /bin/true\n", "include is not allowed"},
 		"if":               {head + "if true\nsite = a\nendif\n", "if is not allowed"},
 		"use":              {head + "use ROLE : Execute\n", "use is not allowed"},
@@ -77,6 +77,113 @@ func TestConfProfileRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string][]byte{"releases/a.json": signed(t, key, "1"), "profiles/p.conf": []byte(tc.text)}
+			_, err := Parse("c", files, []*mldsa.PublicKey{pub})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "profiles/p.conf") {
+				t.Fatalf("err = %v, want one with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// signedRelease is r, signed, as a file of releases/.
+func signedRelease(t *testing.T, key *mldsa.PrivateKey, r *release.Release) []byte {
+	t.Helper()
+	e, err := release.Sign(r, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A profile takes the settings of the profiles it includes, in order, and its
+// own lines win.
+func TestConfProfileIncludes(t *testing.T) {
+	pub, key := newKey(t)
+	knobs := &release.Release{
+		Format: release.FormatConf, Name: "k", Version: "1",
+		Variables: map[string]release.Variable{
+			"START": {Type: release.TypeExpr, Default: ptr("$(START)")},
+			"site":  {Type: "string", Default: ptr("x")},
+			"slots": {Type: "int", Default: ptr("1")},
+		},
+		Components: []release.Component{{
+			Name: "main", Image: "example.org/x@sha256:" + strings.Repeat("a", 64), Network: "none", ConfigDir: "/etc/x",
+			Files: []release.File{{Path: "40-profile.conf", Layer: release.LayerProfile}},
+		}},
+	}
+	files := map[string][]byte{
+		"releases/a.json": signed(t, key, "1"),
+		"releases/k.json": signedRelease(t, key, knobs),
+		"profiles/default.conf": []byte("FLEET_RELEASE = sample/1\nFLEET_DESCRIPTION = the default\nsite = here\nslots = 2\n" +
+			"SETTABLE_ATTRS_OWNER = slots\n"),
+		"profiles/small.conf":   []byte("# smaller\ninclude : default\n\nFLEET_DESCRIPTION = small ones\nslots = 2 * 2\n"),
+		"profiles/smaller.conf": []byte("INCLUDE:small\nslots = 1\n"),
+		"profiles/there.conf":   []byte("FLEET_RELEASE = sample/1\nsite = there\n"),
+		"profiles/both.conf":    []byte("include : default\ninclude : there\n"),
+		"profiles/demo.conf":    []byte("FLEET_RELEASE = k/1\nSTART = $(START) && (TARGET.WantDemo =?= true)\n"),
+		"profiles/demo-gpu.conf": []byte("include : demo\nstart = $(start) && (TARGET.RequestGPUs > 0)\n" +
+			"SETTABLE_ATTRS_OWNER = START\n"),
+		"profiles/open.conf": []byte("include : default\nFLEET_RELEASE = k/1\nSTART = TARGET.Open && $(START)\n"),
+	}
+	s, err := Parse("c", files, []*mldsa.PublicKey{pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]Profile{
+		"small": {Release: "sample/1", Description: "small ones", Values: map[string]string{"site": "here", "slots": "4"},
+			OwnerMaySet: []string{"slots"}},
+		"smaller": {Release: "sample/1", Description: "small ones", Values: map[string]string{"site": "here", "slots": "1"},
+			OwnerMaySet: []string{"slots"}},
+		"both": {Release: "sample/1", Description: "the default", Values: map[string]string{"site": "there", "slots": "2"},
+			OwnerMaySet: []string{"slots"}},
+		"demo-gpu": {Release: "k/1", Values: map[string]string{
+			"START": "($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs > 0)"}, OwnerMaySet: []string{"START"}},
+		// A value that refers to itself with nothing included before it
+		// refers to the release's, as without include.
+		"open": {Release: "k/1", Description: "the default", Values: map[string]string{"site": "here", "slots": "2", "START": "TARGET.Open && $(START)"},
+			OwnerMaySet: []string{"slots"}},
+	} {
+		want.File = "profiles/" + name + ".conf"
+		if got := s.Profiles[name]; got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", name, got, want)
+		}
+	}
+}
+
+func TestConfProfileIncludeRefusals(t *testing.T) {
+	pub, key := newKey(t)
+	const base = "FLEET_RELEASE = sample/1\nsite = here\n"
+	other := testRelease("1")
+	other.Name = "other"
+	delete(other.Variables, "site")
+	other.Components[0].Env = map[string]string{"SLOTS": "{{slots}}"}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"missing":       {map[string]string{"p": "include : nowhere\n"}, "there is no profile nowhere"},
+		"json":          {map[string]string{"p": "include : j\n"}, "there is no profile j in HTCondor configuration"},
+		"cycle":         {map[string]string{"p": "include : q\n" + base, "q": "include : p\n"}, "profiles include each other: p, q, p"},
+		"itself":        {map[string]string{"p": "include : p\n" + base}, "profiles include each other: p, p"},
+		"after":         {map[string]string{"p": base + "include : b\n", "b": base}, "include must come before"},
+		"twice":         {map[string]string{"p": "include : b\ninclude : b\n", "b": base}, "b is included twice"},
+		"a file name":   {map[string]string{"p": "include : b.conf\n", "b": base}, "include names a profile, not its file: include : b"},
+		"a path":        {map[string]string{"p": "include : ../b\n", "b": base}, "want include : NAME"},
+		"nothing":       {map[string]string{"p": "include :\n" + base}, "want include : NAME"},
+		"broken":        {map[string]string{"p": "include : b\n", "b": base + "if true\n"}, "include : b: profile b has problems of its own"},
+		"int self":      {map[string]string{"p": "include : b\nslots = $(slots) + 1\n", "b": base + "slots = 2\n"}, "only an expression may refer to itself"},
+		"other release": {map[string]string{"p": "include : b\nFLEET_RELEASE = other/1\n", "b": base}, "line 2 of profiles/b.conf: release other/1 does not declare site"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{"releases/a.json": signed(t, key, "1"), "releases/o.json": signedRelease(t, key, other),
+				"profiles/j.json": []byte(`{"release": "sample/1", "values": {"site": "here"}}`)}
+			for n, text := range tc.files {
+				files["profiles/"+n+".conf"] = []byte(text)
+			}
 			_, err := Parse("c", files, []*mldsa.PublicKey{pub})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "profiles/p.conf") {
 				t.Fatalf("err = %v, want one with %q", err, tc.want)
