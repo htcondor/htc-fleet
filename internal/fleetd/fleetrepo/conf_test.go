@@ -3,6 +3,7 @@ package fleetrepo
 import (
 	"crypto/mldsa"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,7 +128,9 @@ func TestConfProfileIncludes(t *testing.T) {
 		"profiles/demo.conf":    []byte("FLEET_RELEASE = k/1\nSTART = $(START) && (TARGET.WantDemo =?= true)\n"),
 		"profiles/demo-gpu.conf": []byte("include : demo\nstart = $(start) && (TARGET.RequestGPUs > 0)\n" +
 			"SETTABLE_ATTRS_OWNER = START\n"),
-		"profiles/open.conf": []byte("include : default\nFLEET_RELEASE = k/1\nSTART = TARGET.Open && $(START)\n"),
+		"profiles/gpu.conf":          []byte("FLEET_RELEASE = k/1\nSTART = $(START) && (TARGET.RequestGPUs > 0)\n"),
+		"profiles/demo-and-gpu.conf": []byte("include : demo\ninclude : gpu\n"),
+		"profiles/open.conf":         []byte("include : default\nFLEET_RELEASE = k/1\nSTART = TARGET.Open && $(START)\n"),
 	}
 	s, err := Parse("c", files, []*mldsa.PublicKey{pub})
 	if err != nil {
@@ -142,6 +145,9 @@ func TestConfProfileIncludes(t *testing.T) {
 			OwnerMaySet: []string{"slots"}},
 		"demo-gpu": {Release: "k/1", Values: map[string]string{
 			"START": "($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs > 0)"}, OwnerMaySet: []string{"START"}},
+		// The second include builds on the first, as HTCondor reads them.
+		"demo-and-gpu": {Release: "k/1", Values: map[string]string{
+			"START": "($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs > 0)"}},
 		// A value that refers to itself with nothing included before it
 		// refers to the release's, as without include.
 		"open": {Release: "k/1", Description: "the default", Values: map[string]string{"site": "here", "slots": "2", "START": "TARGET.Open && $(START)"},
@@ -176,6 +182,9 @@ func TestConfProfileIncludeRefusals(t *testing.T) {
 		"nothing":       {map[string]string{"p": "include :\n" + base}, "want include : NAME"},
 		"broken":        {map[string]string{"p": "include : b\n", "b": base + "if true\n"}, "include : b: profile b has problems of its own"},
 		"int self":      {map[string]string{"p": "include : b\nslots = $(slots) + 1\n", "b": base + "slots = 2\n"}, "only an expression may refer to itself"},
+		"diamond":       {map[string]string{"p": "include : a\ninclude : b\n", "a": "include : d\n", "b": "include : d\n", "d": base}, "d is included twice, also by a"},
+		"same again":    {map[string]string{"p": "include : a\ninclude : d\n", "a": "include : d\n", "d": base}, "d is included twice, also by a"},
+		"nested where":  {map[string]string{"p": "include : a\n", "a": "# a\ninclude : nowhere\n"}, "line 2 of profiles/a.conf: there is no profile nowhere"},
 		"other release": {map[string]string{"p": "include : b\nFLEET_RELEASE = other/1\n", "b": base}, "line 2 of profiles/b.conf: release other/1 does not declare site"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,6 +198,47 @@ func TestConfProfileIncludeRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want one with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Includes may not go deeper than maxIncludeDepth, and a value that refers to
+// itself may not grow past maxConfValue; each is refused at once, not after
+// the work that it would take.
+func TestConfProfileIncludeLimits(t *testing.T) {
+	pub, key := newKey(t)
+	knobs := &release.Release{
+		Format: release.FormatConf, Name: "k", Version: "1",
+		Variables: map[string]release.Variable{"START": {Type: release.TypeExpr, Default: ptr("$(START)")}},
+		Components: []release.Component{{
+			Name: "main", Image: "example.org/x@sha256:" + strings.Repeat("a", 64), Network: "none", ConfigDir: "/etc/x",
+			Files: []release.File{{Path: "40-profile.conf", Layer: release.LayerProfile}},
+		}},
+	}
+	parse := func(files map[string]string) error {
+		all := map[string][]byte{"releases/k.json": signedRelease(t, key, knobs)}
+		for n, text := range files {
+			all["profiles/"+n+".conf"] = []byte(text)
+		}
+		_, err := Parse("c", all, []*mldsa.PublicKey{pub})
+		return err
+	}
+	chain := func(depth int, top string) map[string]string {
+		files := map[string]string{"p0": "FLEET_RELEASE = k/1\nSTART = $(START) || $(START)\n"}
+		for i := 1; i <= depth; i++ {
+			files[fmt.Sprintf("p%d", i)] = fmt.Sprintf("include : p%d\n%s", i-1, top)
+		}
+		return files
+	}
+	if err := parse(chain(maxIncludeDepth, "START = $(START) || $(START)\n")); err != nil {
+		t.Fatalf("a chain %d deep: %v", maxIncludeDepth, err)
+	}
+	if err := parse(chain(maxIncludeDepth+1, "")); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d deep", maxIncludeDepth)) {
+		t.Fatalf("a chain %d deep: %v", maxIncludeDepth+1, err)
+	}
+	long := "FLEET_RELEASE = k/1\nSTART = $(START) || TARGET.Name == \"" + strings.Repeat("a", maxConfValue/2) + "\"\n"
+	err := parse(map[string]string{"p0": long, "p1": "include : p0\nSTART = $(START) || $(START)\n"})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("START comes to more than %d bytes", maxConfValue)) {
+		t.Fatalf("a doubled value: %v", err)
 	}
 }
 

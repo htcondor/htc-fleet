@@ -912,10 +912,11 @@ SETTABLE_ATTRS_OWNER = workers, accept_work
 
 A profile may build on others. Lines `include : NAME`, before its own
 settings, each name another profile in `profiles/`; the profile takes their
-settings in order, each replacing the one before, and its own lines replace
-them all. That includes `FLEET_RELEASE`, `FLEET_DESCRIPTION` and
-`SETTABLE_ATTRS_OWNER`. An `expr` that refers to itself builds on the value it
-replaces, in parentheses:
+lines as HTCondor reads an include, in order, where the include line is, and
+its own lines come last. Each line replaces an earlier value of its name,
+including `FLEET_RELEASE`, `FLEET_DESCRIPTION` and `SETTABLE_ATTRS_OWNER`. An
+`expr` that refers to itself builds on the value before it, in parentheses,
+even one from an earlier include:
 
 ```
 # profiles/unattended.conf
@@ -927,8 +928,10 @@ START = $(START) && (TARGET.RequestGPUs =?= 0)
 
 If `default` sets `START = $(START) && (TARGET.WantDemo =?= true)`, machines
 with `unattended` get `($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs =?= 0)`.
-A profile that includes one with a problem, or profiles that include each
-other, refuse the commit.
+Each profile may be reached once among a profile's includes, and includes of
+includes; includes go at most 8 deep, and a value may come to at most 64 KiB.
+A profile that includes one with a problem, profiles that include each other
+and anything beyond those limits refuse the commit.
 
 The other names are the release's variables. An `int` may be an expression,
 such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any

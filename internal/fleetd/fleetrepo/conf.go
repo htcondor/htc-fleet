@@ -275,65 +275,100 @@ func readConfProfile(data []byte) *confProfile {
 	return &confProfile{includes: incs, lines: lines, err: errors.Join(errs...)}
 }
 
-// resolveConf is the settings of profile name: those of the profiles it
-// includes, in order, each replacing the one before, then its own. A value of
-// its own that refers to itself refers, in parentheses, to the value it
-// replaces; with none, to the release's. stack is the profiles that include
-// it, to refuse a cycle.
-func resolveConf(name string, confs map[string]*confProfile, stack []string) ([]assignment, error) {
+// Limits on includes: how deep they go, and how long a value may grow as
+// values that refer to themselves build on others. A longer value would be
+// refused anyway, as more than HTCondor reads from a profile's layer.
+const (
+	maxIncludeDepth = 8
+	maxConfValue    = 64 << 10
+)
+
+// flattenConf is the lines of profile name as HTCondor reads an include: those
+// of each profile it includes, in order, where its include line is, then its
+// own. stack is the profiles that include it, and seen every profile reached
+// so far: a profile reached twice, by a cycle or by two paths, is refused.
+func flattenConf(name string, confs map[string]*confProfile, stack []string, seen map[string]string) ([]assignment, error) {
 	c := confs[name]
-	if c.err != nil {
-		return nil, c.err
+	from := ""
+	if len(stack) > 0 {
+		from = name
 	}
 	var out []assignment
-	index := map[string]int{}
-	set := func(a assignment) {
-		key := strings.ToUpper(a.Name)
-		if i, ok := index[key]; ok {
-			out[i] = a
-			return
-		}
-		index[key] = len(out)
-		out = append(out, a)
-	}
 	var errs []error
 	stack = append(stack, name)
 	for _, inc := range c.includes {
-		switch {
+		where := assignment{Line: inc.Line, From: from}.where()
+		bad := func(format string, args ...any) {
+			errs = append(errs, fmt.Errorf("%s: %s", where, fmt.Sprintf(format, args...)))
+		}
+		switch other, twice := seen[inc.Name]; {
 		case slices.Contains(stack, inc.Name):
-			errs = append(errs, fmt.Errorf("line %d: profiles include each other: %s, %s", inc.Line, strings.Join(stack, ", "), inc.Name))
+			bad("profiles include each other: %s, %s", strings.Join(stack, ", "), inc.Name)
+			continue
+		case twice:
+			bad("%s is included twice, also by %s; include it once", inc.Name, other)
 			continue
 		case confs[inc.Name] == nil:
-			errs = append(errs, fmt.Errorf("line %d: there is no profile %s in HTCondor configuration (%s%s%s)", inc.Line, inc.Name, profileDir, inc.Name, confExt))
+			bad("there is no profile %s in HTCondor configuration (%s%s%s)", inc.Name, profileDir, inc.Name, confExt)
+			continue
+		case confs[inc.Name].err != nil:
+			bad("include : %s: profile %s has problems of its own", inc.Name, inc.Name)
+			continue
+		case len(stack) > maxIncludeDepth:
+			bad("includes go more than %d deep", maxIncludeDepth)
 			continue
 		}
-		lines, err := resolveConf(inc.Name, confs, stack)
+		seen[inc.Name] = name
+		lines, err := flattenConf(inc.Name, confs, stack, seen)
 		if err != nil {
-			if confs[inc.Name].err != nil {
-				err = fmt.Errorf("profile %s has problems of its own", inc.Name)
-			}
-			errs = append(errs, fmt.Errorf("line %d: include : %s: %w", inc.Line, inc.Name, err))
+			errs = append(errs, err)
 			continue
 		}
-		for _, a := range lines {
-			if a.From == "" {
-				a.From = inc.Name
-			}
-			set(a)
-		}
+		out = append(out, lines...)
 	}
 	for _, a := range c.lines {
-		if i, ok := index[strings.ToUpper(a.Name)]; ok && a.Self {
-			a.Value = strings.ReplaceAll(a.Value, "$("+a.Name+")", "("+out[i].Value+")")
-		}
-		set(a)
+		a.From = from
+		out = append(out, a)
 	}
 	return out, errors.Join(errs...)
 }
 
+// resolveConf is the settings of profile name with the profiles it includes:
+// each line in HTCondor's order replaces an earlier value of its name, and a
+// value that refers to itself refers, in parentheses, to the value before it,
+// or with none to the release's.
+func resolveConf(name string, confs map[string]*confProfile) ([]assignment, error) {
+	if err := confs[name].err; err != nil {
+		return nil, err
+	}
+	lines, err := flattenConf(name, confs, nil, map[string]string{})
+	if err != nil {
+		return nil, err
+	}
+	var out []assignment
+	index := map[string]int{}
+	for _, a := range lines {
+		key := strings.ToUpper(a.Name)
+		i, ok := index[key]
+		if !ok {
+			index[key] = len(out)
+			out = append(out, a)
+			continue
+		}
+		if a.Self {
+			a.Value = strings.ReplaceAll(a.Value, "$("+a.Name+")", "("+out[i].Value+")")
+			if len(a.Value) > maxConfValue {
+				return nil, fmt.Errorf("%s: %s comes to more than %d bytes", a.where(), a.Name, maxConfValue)
+			}
+		}
+		out[i] = a
+	}
+	return out, nil
+}
+
 // parseConfProfile reads profiles/NAME.conf, with the profiles it includes.
 func parseConfProfile(name string, confs map[string]*confProfile, releases map[string]*Release) (*Profile, *Release, error) {
-	lines, err := resolveConf(name, confs, nil)
+	lines, err := resolveConf(name, confs)
 	if err != nil {
 		return nil, nil, err
 	}
