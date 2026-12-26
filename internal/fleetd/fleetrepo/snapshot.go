@@ -310,7 +310,7 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		var r *Release
 		if ext == confExt {
 			var err error
-			if p, r, err = parseConfProfile(name, confs, s.Releases); err != nil {
+			if p, r, err = parseConfProfile(name, confs, files, s.Releases); err != nil {
 				bad(file, err)
 				continue
 			}

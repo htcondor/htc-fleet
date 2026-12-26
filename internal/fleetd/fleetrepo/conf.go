@@ -1,6 +1,7 @@
 package fleetrepo
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing/fstest"
 	"unicode/utf8"
 
 	condorconfig "github.com/htcondor/golang-htcondor/config"
@@ -20,11 +22,12 @@ import (
 // profiles/NAME.conf. They are a narrow part of the language: comments,
 // blank lines and NAME = value, one to a line. A value may refer to
 // $(MINUTE) and $(HOUR), and an expr variable's value to the variable
-// itself, as in START = $(START) && (TARGET.WantX =?= true). A profile may
-// begin with lines include : NAME, each naming another profile whose settings
-// it takes; its own lines win. Anything else, such as if, an include of a
-// file, a continued line or a SUBSYS.NAME, is refused, and so is a name
-// given twice in one file.
+// itself, once, as in START = $(START) && (TARGET.WantX =?= true). A
+// profile may also have lines include : NAME.conf, each naming the file of
+// another profile, which HTCondor's reader reads from the profiles alone, as
+// HTCondor reads an include. Anything else, such as if, another include, a
+// continued line or a SUBSYS.NAME, is refused, and so is a name given twice
+// in one file.
 
 // Names in a profile that are not the release's variables.
 const (
@@ -77,7 +80,7 @@ func (a assignment) where() string {
 	return fmt.Sprintf("line %d", a.Line)
 }
 
-// include is a line include : NAME of a profile.
+// include is a line include : NAME.conf of a profile.
 type include struct {
 	Name string
 	Line int
@@ -86,7 +89,7 @@ type include struct {
 var (
 	assignRE = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*?)[ \t]*$`)
 	refRE    = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
-	// includeRE is include : NAME, with HTCondor's spelling of include.
+	// includeRE is include : FILE, with HTCondor's spelling of include.
 	includeRE = regexp.MustCompile(`^(?i:include)[ \t]*:[ \t]*(.*)$`)
 	// directives are HTCondor's words that a line may start with.
 	directives = []string{"include", "if", "elif", "else", "endif", "use", "error", "warning"}
@@ -97,8 +100,8 @@ var (
 const sentinel = "\x01SELF\x01"
 
 // scanConf reads the assignments of a file, refusing what is outside the
-// narrow language. With includes, the file is a profile, which may begin with
-// lines include : NAME.
+// narrow language. With includes, the file is a profile, which may have lines
+// include : NAME.conf.
 func scanConf(data []byte, includes bool) ([]assignment, []include, error) {
 	if !utf8.Valid(data) {
 		return nil, nil, errors.New("the file is not UTF-8")
@@ -125,15 +128,12 @@ func scanConf(data []byte, includes bool) ([]assignment, []include, error) {
 			continue
 		}
 		if m := includeRE.FindStringSubmatch(text); includes && m != nil {
-			switch name := m[1]; {
-			case strings.HasSuffix(name, confExt) && profileRE.MatchString(strings.TrimSuffix(name, confExt)):
-				bad("include names a profile, not its file: include : %s", strings.TrimSuffix(name, confExt))
-			case !profileRE.MatchString(name):
-				bad("want include : NAME, the name of another profile, such as include : default")
-			case len(out) > 0:
-				bad("include must come before the profile's own settings")
+			name, conf := strings.CutSuffix(m[1], confExt)
+			switch {
+			case !conf || !profileRE.MatchString(name):
+				bad("want include : NAME.conf, the file of another profile in %s, such as include : default.conf", profileDir)
 			case slices.ContainsFunc(incs, func(i include) bool { return i.Name == name }):
-				bad("%s is included twice", name)
+				bad("%s%s is included twice", name, confExt)
 			default:
 				incs = append(incs, include{Name: name, Line: n})
 			}
@@ -270,105 +270,116 @@ func readConfProfile(data []byte) *confProfile {
 			if a.Self || strings.Contains(a.Value, "$") {
 				errs = append(errs, fmt.Errorf("line %d: %s may not refer to anything", a.Line, a.Name))
 			}
+		default:
+			// Once, so that a value grows by a line at a time as profiles
+			// include others, never twice over.
+			if strings.Count(a.Value, "$("+a.Name+")") > 1 {
+				errs = append(errs, fmt.Errorf("line %d: %s may refer to itself once", a.Line, a.Name))
+			}
 		}
 	}
 	return &confProfile{includes: incs, lines: lines, err: errors.Join(errs...)}
 }
 
-// Limits on includes: how deep they go, and how long a value may grow as
-// values that refer to themselves build on others. A longer value would be
-// refused anyway, as more than HTCondor reads from a profile's layer.
-const (
-	maxIncludeDepth = 8
-	maxConfValue    = 64 << 10
-)
+// maxIncludeDepth is how deep includes may go.
+const maxIncludeDepth = 8
 
-// flattenConf is the lines of profile name as HTCondor reads an include: those
-// of each profile it includes, in order, where its include line is, then its
-// own. stack is the profiles that include it, and seen every profile reached
-// so far: a profile reached twice, by a cycle or by two paths, is refused.
-func flattenConf(name string, confs map[string]*confProfile, stack []string, seen map[string]string) ([]assignment, error) {
+// checkIncludes checks the includes of profile name, and of the profiles it
+// includes: each is a profile in HTCondor configuration without problems of
+// its own, reached once, by no cycle, at most maxIncludeDepth deep. HTCondor
+// would read a file reached twice twice. stack is the profiles that include
+// it, seen every profile reached so far, and self gets each name that a line
+// of them refers to itself in.
+func checkIncludes(name string, confs map[string]*confProfile, stack []string, seen, self map[string]string) error {
 	c := confs[name]
 	from := ""
 	if len(stack) > 0 {
 		from = name
 	}
-	var out []assignment
+	for _, a := range c.lines {
+		if a.Self {
+			self[strings.ToUpper(a.Name)] = a.Name
+		}
+	}
 	var errs []error
 	stack = append(stack, name)
 	for _, inc := range c.includes {
-		where := assignment{Line: inc.Line, From: from}.where()
+		file := inc.Name + confExt
 		bad := func(format string, args ...any) {
-			errs = append(errs, fmt.Errorf("%s: %s", where, fmt.Sprintf(format, args...)))
+			errs = append(errs, fmt.Errorf("%s: %s", assignment{Line: inc.Line, From: from}.where(), fmt.Sprintf(format, args...)))
 		}
 		switch other, twice := seen[inc.Name]; {
 		case slices.Contains(stack, inc.Name):
 			bad("profiles include each other: %s, %s", strings.Join(stack, ", "), inc.Name)
 			continue
 		case twice:
-			bad("%s is included twice, also by %s; include it once", inc.Name, other)
+			bad("%s is included twice, also by %s%s; include it once", file, other, confExt)
 			continue
 		case confs[inc.Name] == nil:
-			bad("there is no profile %s in HTCondor configuration (%s%s%s)", inc.Name, profileDir, inc.Name, confExt)
+			bad("there is no profile in HTCondor configuration %s%s", profileDir, file)
 			continue
 		case confs[inc.Name].err != nil:
-			bad("include : %s: profile %s has problems of its own", inc.Name, inc.Name)
+			bad("include : %s: profile %s has problems of its own", file, inc.Name)
 			continue
 		case len(stack) > maxIncludeDepth:
 			bad("includes go more than %d deep", maxIncludeDepth)
 			continue
 		}
 		seen[inc.Name] = name
-		lines, err := flattenConf(inc.Name, confs, stack, seen)
-		if err != nil {
+		if err := checkIncludes(inc.Name, confs, stack, seen, self); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		out = append(out, lines...)
 	}
-	for _, a := range c.lines {
-		a.From = from
-		out = append(out, a)
-	}
-	return out, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
-// resolveConf is the settings of profile name with the profiles it includes:
-// each line in HTCondor's order replaces an earlier value of its name, and a
-// value that refers to itself refers, in parentheses, to the value before it,
-// or with none to the release's.
-func resolveConf(name string, confs map[string]*confProfile) ([]assignment, error) {
+// resolveConf is the settings of profile name, as HTCondor's reader reads its
+// file with the profiles' files, and nothing else, for its includes. A value
+// that refers to itself with no value before it keeps $(NAME), for the
+// release's value.
+func resolveConf(name string, confs map[string]*confProfile, files map[string][]byte) ([]assignment, error) {
 	if err := confs[name].err; err != nil {
 		return nil, err
 	}
-	lines, err := flattenConf(name, confs, nil, map[string]string{})
-	if err != nil {
+	self := map[string]string{}
+	if err := checkIncludes(name, confs, nil, map[string]string{}, self); err != nil {
 		return nil, err
 	}
-	var out []assignment
-	index := map[string]int{}
-	for _, a := range lines {
-		key := strings.ToUpper(a.Name)
-		i, ok := index[key]
-		if !ok {
-			index[key] = len(out)
-			out = append(out, a)
-			continue
-		}
-		if a.Self {
-			a.Value = strings.ReplaceAll(a.Value, "$("+a.Name+")", "("+out[i].Value+")")
-			if len(a.Value) > maxConfValue {
-				return nil, fmt.Errorf("%s: %s comes to more than %d bytes", a.where(), a.Name, maxConfValue)
+	profiles := fstest.MapFS{}
+	for n := range confs {
+		profiles[n+confExt] = &fstest.MapFile{Data: files[profileDir+n+confExt]}
+	}
+	cc := condorconfig.NewEmptyWithOptions(condorconfig.ConfigOptions{SkipDefaults: true, TimeConstants: true,
+		NoEnvOverrides: true, HTCondorCompat: true, FS: profiles})
+	for _, n := range self {
+		cc.Set(n, sentinel)
+	}
+	top := name + confExt
+	if err := cc.ReadSource(top, bytes.NewReader(files[profileDir+top])); err != nil {
+		return nil, err
+	}
+	assigned := cc.AssignedNames()
+	out := make([]assignment, 0, len(assigned))
+	for _, key := range slices.Sorted(maps.Keys(assigned)) {
+		n := assigned[key]
+		raw, _ := cc.RawValue(n)
+		a := assignment{Name: n, Value: strings.ReplaceAll(raw, sentinel, "$("+n+")")}
+		a.Expanded, _ = cc.Get(n)
+		_, a.Self = self[key]
+		if o, ok := cc.Origin(n); ok {
+			a.Line = o.Line
+			if o.Name != top {
+				a.From = strings.TrimSuffix(o.Name, confExt)
 			}
 		}
-		out[i] = a
+		out = append(out, a)
 	}
 	return out, nil
 }
 
 // parseConfProfile reads profiles/NAME.conf, with the profiles it includes.
-func parseConfProfile(name string, confs map[string]*confProfile, releases map[string]*Release) (*Profile, *Release, error) {
-	lines, err := resolveConf(name, confs)
+func parseConfProfile(name string, confs map[string]*confProfile, files map[string][]byte, releases map[string]*Release) (*Profile, *Release, error) {
+	lines, err := resolveConf(name, confs, files)
 	if err != nil {
 		return nil, nil, err
 	}

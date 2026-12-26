@@ -898,7 +898,7 @@ fleet.conf                   optional
 Profiles and `fleet.conf` are HTCondor configuration, in a narrow part of the
 language: comments, blank lines and `NAME = value`, one to a line. Names are
 not case-sensitive, and each is set once in a file. A value may use `$(MINUTE)` and
-`$(HOUR)`; nothing else with `$`. `if`, `use`, an `include` of a file, a line continued
+`$(HOUR)`; nothing else with `$`. `if`, `use`, `include` other than a profile's `include : NAME.conf`, a line continued
 with `\` and `SUBSYS.NAME` are refused.
 
 A profile:
@@ -910,28 +910,29 @@ workers = 2
 SETTABLE_ATTRS_OWNER = workers, accept_work
 ```
 
-A profile may build on others. Lines `include : NAME`, before its own
-settings, each name another profile in `profiles/`; the profile takes their
-lines as HTCondor reads an include, in order, where the include line is, and
-its own lines come last. Each line replaces an earlier value of its name,
-including `FLEET_RELEASE`, `FLEET_DESCRIPTION` and `SETTABLE_ATTRS_OWNER`. An
-`expr` that refers to itself builds on the value before it, in parentheses,
-even one from an earlier include:
+A profile may build on others with lines `include : NAME.conf`, each naming
+the file of another profile in `profiles/`. HTCondor's reader reads the
+profile with those files, and no others, as HTCondor reads an include: the
+included lines where the include line is, and each line replacing an earlier
+value of its name, including `FLEET_RELEASE`, `FLEET_DESCRIPTION` and
+`SETTABLE_ATTRS_OWNER`. An `expr` may refer to itself once; it then builds on
+the value before it, even one from an included profile, or with none on the
+release's:
 
 ```
 # profiles/unattended.conf
-include : default
+include : default.conf
 FLEET_DESCRIPTION = Machines nobody uses
 StartIdleTime = $(MINUTE)
 START = $(START) && (TARGET.RequestGPUs =?= 0)
 ```
 
 If `default` sets `START = $(START) && (TARGET.WantDemo =?= true)`, machines
-with `unattended` get `($(START) && (TARGET.WantDemo =?= true)) && (TARGET.RequestGPUs =?= 0)`.
+with `unattended` get `$(START) && (TARGET.WantDemo =?= true) && (TARGET.RequestGPUs =?= 0)`.
 Each profile may be reached once among a profile's includes, and includes of
-includes; includes go at most 8 deep, and a value may come to at most 64 KiB.
-A profile that includes one with a problem, profiles that include each other
-and anything beyond those limits refuse the commit.
+includes, and includes go at most 8 deep. A profile that includes one with a
+problem, profiles that include each other and anything beyond those limits
+refuse the commit.
 
 The other names are the release's variables. An `int` may be an expression,
 such as `2 * 4`; it is sent as its value. A `bool` is `true` or `false` in any
