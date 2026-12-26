@@ -74,7 +74,7 @@ func makeKey(path string) error {
 	}
 	if err := pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
 		_ = f.Close()
-		_ = os.Remove(path)
+		_ = os.Remove(path) //nolint:gosec // the file the person names, which makeKey just made
 		return err
 	}
 	return f.Close()
