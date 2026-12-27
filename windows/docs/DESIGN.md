@@ -1,6 +1,6 @@
 # Lending Windows PCs to HTCondor
 
-A Windows PC that nobody is using runs HTCondor jobs in a Linux virtual machine of WSL 2. When somebody comes back, the jobs leave. This is the Linux execution point of the Spark release, inside a WSL distribution of its own, with a small Windows service beside it. GPUs are not lent.
+A Windows PC that nobody is using runs HTCondor jobs in a Linux virtual machine of WSL 2. When somebody comes back, the jobs leave. This is the Linux execution point of the Spark release, inside a WSL distribution of its own, with a small Windows service beside it. An NVIDIA GPU is lent only where the owner shares it ([The GPU](#the-gpu)).
 
 Status: built; runs in CI on Windows Server 2025, not yet on Windows 11. [Facts and guesses](#facts-and-guesses) says which statements about Windows and WSL come from Microsoft's documentation and which are still guesses; [Tests](#tests) says what has run where.
 
@@ -110,7 +110,7 @@ The lines without a setting are fixed. Once no job runs, a changed `wsl.conf` re
 
 ## The distribution
 
-`htc-fleet` is imported, the first time the service starts, from a root file system that the package carries (`windows/distro/Dockerfile`, built by `make windows`): Debian 13 with systemd, Docker, nftables, `unattended-upgrades`, `htc-wsl-link` and a copy of htc-zygote. It lives in `C:\ProgramData\htc-fleet\wsl`, which only SYSTEM, Administrators and `htc-fleet` can read. Its `/etc/htc-zygote/config.d/10-wsl.conf` allows the binds of `/run/htc-wsl` and the GPU, and `/etc/htc-zygote/htc-zygote.conf` is the root configuration. When the settings from Windows first arrive, the link runs `htc-zygote install` from the copy, and `htc-zygote reload` when they change; if that fails it tries again, 2 seconds later at first and at most a minute apart, and `htc-wsl status` shows the problem. After that htc-zygote updates itself as on Linux.
+`htc-fleet` is imported, the first time the service starts, from a root file system that the package carries (`windows/distro/Dockerfile`, built by `make windows`): Debian 13 with systemd, Docker, NVIDIA's container toolkit, nftables, `unattended-upgrades`, `htc-wsl-link` and a copy of htc-zygote. It lives in `C:\ProgramData\htc-fleet\wsl`, which only SYSTEM, Administrators and `htc-fleet` can read. Its `/etc/htc-zygote/config.d/10-wsl.conf` allows the binds of `/run/htc-wsl` and the GPU, and `/etc/htc-zygote/htc-zygote.conf` is the root configuration. When the settings from Windows first arrive, the link runs `htc-zygote install` from the copy, and `htc-zygote reload` when they change; if that fails it tries again, 2 seconds later at first and at most a minute apart, and `htc-wsl status` shows the problem. After that htc-zygote updates itself as on Linux.
 
 `htc-wsl` is an automatic service. At boot it starts `wsl.exe` as `htc-fleet` and keeps it running: when it exits, it starts it again after 5 seconds, then 10, up to 5 minutes. The running `wsl.exe` and `instanceIdleTimeout=-1` keep the distribution up while nobody is signed in.
 
@@ -146,7 +146,21 @@ Sessions = 1
 Time = 81234.56
 ```
 
-`Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
+`Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. The owner's use of the GPU is to come as `OwnerGPUIdleSeconds` and `GPUMeasurementOK` (see [The GPU](#the-gpu)); `htc-wsl` does not measure it yet. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
+
+## The GPU
+
+WSL 2 lends the virtual machine the PC's GPU through paravirtualization: `/dev/dxg`, and Windows' GPU libraries in `/usr/lib/wsl`. Three switches must all be on before a job gets an NVIDIA GPU:
+
+| | Who | Off |
+|---|---|---|
+| `ZYGOTE_WSL_GPU` | the PC's administrators | `.wslconfig` has `gpuSupport=false`: the virtual machine has no GPU |
+| `ZYGOTE_ALLOW_GPUS` in `10-wsl.conf` | the distribution, `True` | htc-zygote refuses releases that ask for the GPU |
+| `HTC_EP_SHARE_GPU`, a release setting | the owner, on the machine's page where the profile lets them, or the profile | the execution point advertises no GPU and gives none to jobs |
+
+htc-zygote counts a GPU when `/usr/lib/wsl/lib` has NVIDIA's `libcuda.so`, which WSL mounts only when the virtual machine has a GPU, and NVIDIA's `nvidia-container-runtime-hook` is installed; `/dev/dxg` is always there. Docker gives the `ep` container the GPU through that hook (`--gpus`), and the docker wrapper gives it to a job that HTCondor assigned it to. A PC that shares its GPU runs jobs that ask for none beside one that has the GPU, in one partitionable slot; a Spark runs only GPU jobs.
+
+A job with the GPU starts only while `owner-probe` says `GpuJobsMayStart`: Windows' report says `GPUMeasurementOK = True` and `OwnerGPUIdleSeconds` above `StartIdleTime`. It leaves when the owner has used the GPU in the last minute, or when that cannot be seen. Until `htc-wsl` reports those, no job with the GPU starts. `nvidia-smi` in WSL cannot see Windows' processes.
 
 ## Sleep and power
 
@@ -276,7 +290,7 @@ Each time it starts, the service makes its pipe under a new random name, `\\.\pi
 
 ## What the other parts need
 
-- `tools/release --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
+- `tools/release --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`, with `HTC_EP_SHARE_GPU`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
 - htc-zygote reports `Host = wsl`, and the serial number, model, host name, Windows build and reporting key of `/run/htc-wsl/machine`; it sends `/run/htc-wsl/log` as the log of `windows`.
 - fleetd serves `install.ps1` with the release's MSI, offers a Windows PC only releases for Windows PCs and `FLEET_DEFAULT_PROFILE_WSL` as its first profile, takes distress reports, and shows the reports and the Windows build on the machine's page.
 
@@ -312,7 +326,8 @@ To find out on a Windows 11 PC, in this order:
 7. Whether `GetLastInputInfo` in a locked session sees input at the lock screen.
 8. Which processes hold the virtual machine's processor time on Windows 11 (the list above is a guess).
 9. Whether the helper starts in a signed-in session from session 0 on `winsta0\default`.
-10. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
+10. On a PC with an NVIDIA GPU, everything in [The GPU](#the-gpu): `/usr/lib/wsl` in htc-zygote's namespace, `--gpus` in Docker, `condor_gpu_discovery`, CUDA and Apptainer in a job.
+11. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
 
 ## Tests
 

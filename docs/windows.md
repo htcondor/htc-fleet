@@ -66,6 +66,12 @@ such as `50-site.conf`, which only administrators may change. The rest are in
 With `HTC_EP_LENDING_HOURS` from the profile or the PC's page in the service,
 jobs run only in those hours of the week, in Windows' time zone.
 
+With `HTC_EP_SHARE_GPU = true`, likewise, jobs may use the PC's NVIDIA GPU;
+jobs that need no GPU run beside them. A job with the GPU starts only while
+Windows reports that nobody has used the GPU for `StartIdleTime`, and leaves
+when somebody does. Windows does not report that yet, so no such job starts.
+The GPU needs NVIDIA's driver for Windows.
+
 ## Commands
 
 In a terminal:
