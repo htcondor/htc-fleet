@@ -37,7 +37,7 @@ if [[ -z "$image" ]]; then
     # shellcheck source=/dev/null
     . "$top/pelican.env"
     docker build -q -t "$image" --build-arg PELICAN_VERSION="$PELICAN_VERSION" --build-arg PELICAN_SHA256_ARM64="$PELICAN_SHA256_ARM64" \
-        --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" "$top" >/dev/null
+        --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" -f "$top/Dockerfile" "$top/.." >/dev/null
 fi
 docker network create $name >/dev/null
 docker run -d --name $name-federation --network $name --network-alias fed.test -v "$top/tests/federation:/federation:ro" \

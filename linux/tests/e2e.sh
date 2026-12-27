@@ -167,7 +167,7 @@ cp "$work/image/htc-ccb" "$work/image/htc-ccb-vpn"
 # shellcheck source=/dev/null
 . "$top/pelican.env"
 docker build -q -t spark-test-image --build-arg PELICAN_VERSION="$PELICAN_VERSION" --build-arg PELICAN_SHA256_ARM64="$PELICAN_SHA256_ARM64" \
-    --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" "$top" >/dev/null
+    --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" -f "$top/Dockerfile" "$top/.." >/dev/null
 docker build -q -t spark-test-desktop -f "$work/world/Dockerfile.desktop" "$work/world" >/dev/null
 docker rm -f -v spark-federation spark-ep spark-cache spark-watch spark-vpn spark-guard spark-cm spark-lan spark-desktop spark-registry spark-images \
     spark-published spark-service >/dev/null 2>&1 || true
