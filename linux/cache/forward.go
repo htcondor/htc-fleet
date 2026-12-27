@@ -31,7 +31,7 @@ func forward(r io.Reader, out io.Writer) {
 			minute = now
 			line := logs.Clean("pelican", strings.TrimRight(decode(raw), "\n"))
 			if line != "" && count <= perMinute {
-				fmt.Fprintf(out, "pelican: %s\n", line)
+				_, _ = fmt.Fprintf(out, "pelican: %s\n", line)
 			}
 		}
 		if err != nil {

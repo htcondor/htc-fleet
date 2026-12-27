@@ -10,6 +10,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -113,7 +114,7 @@ func newCache(size, reserved int64) *Cache {
 
 func statusPath() string { return filepath.Join(filepath.Dir(htcep.CacheSocket), "status") }
 
-func (c *Cache) say(text string) { fmt.Fprintf(c.out, "cache: %s\n", text) }
+func (c *Cache) say(text string) { _, _ = fmt.Fprintf(c.out, "cache: %s\n", text) }
 
 var setting = regexp.MustCompile(`(?m)^([A-Z_]+)=(.*)$`)
 
@@ -205,10 +206,10 @@ func (c *Cache) start(room int64) error {
 		}
 	}
 	path := filepath.Join(c.data, "etc", "pelican.yaml")
-	if err := os.WriteFile(path, []byte(configuration(c.data, room)), 0o666); err != nil {
+	if err := os.WriteFile(path, []byte(configuration(c.data, room)), 0o666); err != nil { //nolint:gosec // the umask decides, as with Python's open
 		return err
 	}
-	cmd := exec.Command("pelican-server", "serve", "--module", "localcache", "--config", path)
+	cmd := exec.CommandContext(context.Background(), "pelican-server", "serve", "--module", "localcache", "--config", path) //nolint:gosec // our own configuration file
 	cmd.Env = withEnv(os.Environ(), "HOME="+filepath.Join(c.data, "home"), "XDG_RUNTIME_DIR="+filepath.Join(c.data, "run"), "GOMEMLIMIT=1GiB")
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -233,7 +234,7 @@ func (c *Cache) start(room int64) error {
 	c.child = ch
 	c.mu.Unlock()
 	go func() {
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		forward(r, c.out)
 	}()
 	go func() {
@@ -459,7 +460,7 @@ func (c *Cache) report(size, used int64, ready bool) error {
 		r = "True"
 	}
 	text := fmt.Sprintf("Time = %s\nSizeMb = %d\nUsedMb = %d\nReady = %s\nDevice = %d\n", float(c.uptime()), size, used, r, dev)
-	if err := os.WriteFile(c.status+".new", []byte(text), 0o666); err != nil {
+	if err := os.WriteFile(c.status+".new", []byte(text), 0o666); err != nil { //nolint:gosec // other components read the status
 		return err
 	}
 	return os.Rename(c.status+".new", c.status)
@@ -494,8 +495,8 @@ func empty(folder string) error {
 	return nil
 }
 
-// clear deletes what an earlier cache left.
-func clear(door, status, folder string) error {
+// clearOld deletes what an earlier cache left.
+func clearOld(door, status, folder string) error {
 	for _, path := range []string{door, status} {
 		if err := syscall.Unlink(path); err != nil && !errors.Is(err, syscall.ENOENT) {
 			return &os.PathError{Op: "unlink", Path: path, Err: err}
@@ -559,7 +560,7 @@ func Main([]string) int {
 	_, lookErr := exec.LookPath("pelican-server")
 	signals := make(chan os.Signal, 1)
 	if !found || size <= 0 || lookErr != nil {
-		if err := clear(htcep.CacheSocket, statusPath(), data); err != nil {
+		if err := clearOld(htcep.CacheSocket, statusPath(), data); err != nil {
 			fmt.Fprintf(os.Stderr, "cache: %s\n", pyError(err))
 			return 1
 		}
@@ -606,5 +607,5 @@ func ReserveMain([]string) int {
 }
 
 func reserve(w io.Writer) {
-	fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", htcep.CacheUnfilled())
+	_, _ = fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", htcep.CacheUnfilled())
 }

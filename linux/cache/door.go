@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -114,7 +115,8 @@ func (c idleConn) Write(b []byte) (int, error) {
 // send sends a request to Pelican and is the connection on which its answer
 // comes.
 func send(socket, method, path string, fields []field) (net.Conn, error) {
-	c, err := net.DialTimeout("unix", socket, idle)
+	dialer := net.Dialer{Timeout: idle}
+	c, err := dialer.DialContext(context.Background(), "unix", socket)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +143,7 @@ func ask(socket, path string, fields []field, method string) (status int, length
 	if err != nil {
 		return 0, 0, false, err
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	r := bufio.NewReader(c)
 	first, err := readLine(r, 1000)
 	if err != nil {
@@ -190,7 +192,7 @@ func Listen(path, pelican string) (*Door, error) {
 		return nil, err
 	}
 	ln.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o666); err != nil {
+	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // every job may connect
 		_ = ln.Close()
 		return nil, err
 	}
@@ -283,7 +285,7 @@ func (d *Door) serve(w io.Writer, req *request) {
 		if err != nil {
 			return err
 		}
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		if err := relay(s, w, &used); err != nil {
 			return err
 		}

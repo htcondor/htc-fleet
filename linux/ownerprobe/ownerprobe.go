@@ -42,7 +42,6 @@ var limitNames = []string{"IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVI
 // busy is the OwnerLoad above which no job starts.
 const busy = 2.0
 
-
 var days = [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
 // Main writes the probe's values for the startd, and logs the answer when it

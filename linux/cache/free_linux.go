@@ -12,5 +12,5 @@ func freeMB(folder string) (int64, error) {
 	if err := unix.Statfs(folder, &st); err != nil {
 		return 0, &os.PathError{Op: "statvfs", Path: folder, Err: err}
 	}
-	return int64(st.Bavail) * st.Frsize >> 20, nil
+	return int64(st.Bavail) * st.Frsize >> 20, nil //nolint:gosec // no disk has 2^63 blocks
 }

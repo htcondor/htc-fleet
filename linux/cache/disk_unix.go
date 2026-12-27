@@ -17,7 +17,7 @@ func device(path string) (uint64, error) {
 	if !ok {
 		return 0, nil
 	}
-	return uint64(st.Dev), nil //nolint:unconvert // int32 on darwin
+	return uint64(st.Dev), nil //nolint:unconvert,gosec // int32 on darwin; a device number
 }
 
 // blocks is the number of 512-byte blocks that a file takes up, or 0.

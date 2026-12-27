@@ -206,7 +206,7 @@ func GPUArgs() []string {
 // Log adds a line to one of the logs that "logs" forwards. What cannot be
 // written is dropped.
 func Log(name, text string) {
-	f, err := os.OpenFile(filepath.Join(Logs, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(filepath.Join(Logs, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a log, which "logs" forwards
 	if err != nil {
 		return
 	}
@@ -273,7 +273,7 @@ func SaveLimits() {
 			fmt.Fprintf(&b, "%s = %s\n", name, v)
 		}
 	}
-	if os.WriteFile(Limits+".new", []byte(b.String()), 0o644) == nil {
+	if os.WriteFile(Limits+".new", []byte(b.String()), 0o644) == nil { //nolint:gosec // evict reads it
 		_ = os.Rename(Limits+".new", Limits)
 	}
 }

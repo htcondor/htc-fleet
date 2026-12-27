@@ -3,6 +3,7 @@ package cache
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,7 +50,8 @@ type pelican struct {
 }
 
 func newPelican(t *testing.T, path string) *pelican {
-	ln, err := net.Listen("unix", path)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func (p *pelican) Seen() []seen {
 }
 
 func (p *pelican) answer(c net.Conn) {
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	r := bufio.NewReader(c)
 	first, err := r.ReadString('\n')
 	if err != nil {
@@ -125,7 +127,7 @@ func (p *pelican) answer(c net.Conn) {
 }
 
 func empty200(c net.Conn, status int, size int64) {
-	fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n", status, phrase(status), size)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n", status, phrase(status), size)
 }
 
 type doorTest struct {
@@ -150,11 +152,12 @@ func newDoorTest(t *testing.T) *doorTest {
 
 // ask is the whole answer to a request.
 func (d *doorTest) ask(method, target string, headers ...string) []byte {
-	c, err := net.Dial("unix", d.path)
+	var dialer net.Dialer
+	c, err := dialer.DialContext(context.Background(), "unix", d.path)
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
 	request := strings.Join(append([]string{method + " " + target + " HTTP/1.1", "Host: x"}, append(headers, "", "")...), "\r\n")
 	if _, err := c.Write(latin1Bytes(request)); err != nil {
@@ -377,7 +380,7 @@ func newSupervisorTest(t *testing.T) *supervisorTest {
 	if err := os.Mkdir(s.data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "pelican-server"), []byte(fakePelican), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "pelican-server"), []byte(fakePelican), 0o755); err != nil { //nolint:gosec // a program
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
@@ -401,11 +404,11 @@ func (s *supervisorTest) cache(size int64, free int64) *Cache {
 	return c
 }
 
-// runUntil runs the supervisor until it has paused so many times: how long
+// runUntil runs a 2048 MB cache until it has paused so many times: how long
 // each pause was to be, in seconds.
-func (s *supervisorTest) runUntil(pauses int, size, free int64) []float64 {
+func (s *supervisorTest) runUntil(pauses int, free int64) []float64 {
 	var seen []float64
-	c := s.cache(size, free)
+	c := s.cache(2048, free)
 	c.sleep = func(d time.Duration) error {
 		seen = append(seen, d.Seconds())
 		if len(seen) == pauses {
@@ -442,7 +445,7 @@ func (s *supervisorTest) left() []string {
 func TestPelicanIsStartedAgainEachTimeItEnds(t *testing.T) {
 	s := newSupervisorTest(t)
 	t.Setenv("FAKE_DOES", "false")
-	if got := s.runUntil(7, 2048, 50000); !slices.Equal(got, []float64{10, 20, 40, 80, 160, 300, 300}) {
+	if got := s.runUntil(7, 50000); !slices.Equal(got, []float64{10, 20, 40, 80, 160, 300, 300}) {
 		t.Errorf("pauses %v", got)
 	}
 	if n := s.starts(); n != 7 {
@@ -456,20 +459,22 @@ func TestPelicanIsStartedAgainEachTimeItEnds(t *testing.T) {
 func TestTheConfiguration(t *testing.T) {
 	s := newSupervisorTest(t)
 	t.Setenv("FAKE_DOES", "false")
-	s.runUntil(1, 2048, 50000)
+	s.runUntil(1, 50000)
 	b, err := os.ReadFile(filepath.Join(s.data, "etc", "pelican.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var found struct {
 		LocalCache struct{ Size string }
-		Federation struct{ DiscoveryUrl string }
-		Server     struct{ WebHost string }
+		Federation struct {
+			DiscoveryURL string `json:"DiscoveryUrl"`
+		}
+		Server struct{ WebHost string }
 	}
 	if err := json.Unmarshal(b, &found); err != nil {
 		t.Fatal(err)
 	}
-	if found.LocalCache.Size != "2048MB" || found.Federation.DiscoveryUrl != "https://osg-htc.org" || found.Server.WebHost != "127.0.0.1" {
+	if found.LocalCache.Size != "2048MB" || found.Federation.DiscoveryURL != "https://osg-htc.org" || found.Server.WebHost != "127.0.0.1" {
 		t.Errorf("%+v", found)
 	}
 }
@@ -488,7 +493,7 @@ func TestMoreThanItsSizeIsDeleted(t *testing.T) {
 		used = used[1:]
 		return u
 	}
-	s.runUntil(1, 2048, 50000)
+	s.runUntil(1, 50000)
 	if left := s.left(); len(left) != 0 {
 		t.Errorf("left: %v", left)
 	}
@@ -502,10 +507,10 @@ func TestItGivesWayWhenTheDiskFillsUp(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(s.data, "objects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.data, "objects", "x"), bytes.Repeat([]byte("x"), 2*mb), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.data, "objects", "x"), bytes.Repeat([]byte("x"), 2*mb), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.runUntil(3, 2048, 2000)
+	s.runUntil(3, 2000)
 	if left := s.left(); len(left) != 0 {
 		t.Errorf("left: %v", left)
 	}
@@ -520,7 +525,7 @@ func TestItGivesWayWhenTheDiskFillsUp(t *testing.T) {
 func TestNotBeforeTheFirewall(t *testing.T) {
 	s := newSupervisorTest(t)
 	s.guarded = false
-	s.runUntil(3, 2048, 50000)
+	s.runUntil(3, 50000)
 	if n := s.starts(); n != 0 {
 		t.Errorf("%d starts", n)
 	}

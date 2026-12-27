@@ -8,6 +8,7 @@
 package pelicanplugin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -115,8 +116,9 @@ func word(r rune) bool {
 	return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9'
 }
 
-// option is the value after an option, if the option is there once.
-func option(args []string, name string) (string, bool) {
+// option is the value after an option, if the option is there once, and
+// otherwise empty.
+func option(args []string, name string) string {
 	n, at := 0, -1
 	for i, a := range args {
 		if a == name {
@@ -127,9 +129,9 @@ func option(args []string, name string) (string, bool) {
 		}
 	}
 	if n != 1 || at+1 >= len(args) {
-		return "", false
+		return ""
 	}
-	return args[at+1], true
+	return args[at+1]
 }
 
 // ads are the ClassAds in a text, which follow each other with or without
@@ -172,7 +174,8 @@ func read(path string) string {
 
 // answers is whether the cache takes connections.
 func answers() bool {
-	c, err := net.DialTimeout("unix", cacheSocket, time.Second)
+	dialer := net.Dialer{Timeout: time.Second}
+	c, err := dialer.DialContext(context.Background(), "unix", cacheSocket)
 	if err != nil {
 		return false
 	}
@@ -189,8 +192,8 @@ func wanted(args, environ []string, answers func() bool) bool {
 			return false
 		}
 	}
-	in, _ := option(args, "-infile")
-	out, _ := option(args, "-outfile")
+	in := option(args, "-infile")
+	out := option(args, "-outfile")
 	if in == "" || out == "" {
 		return false
 	}
@@ -236,7 +239,7 @@ func run(args, environ []string) (int, error) {
 	// signal goes when the thread that started the plugin ends.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	cmd := exec.Command(plugin, args...)
+	cmd := exec.CommandContext(context.Background(), plugin, args...) //nolint:gosec // HTCondor's own plugin
 	cmd.Env = environ
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.SysProcAttr = withParent()
@@ -288,8 +291,8 @@ func byURL(pattern *regexp.Regexp, text string) ordered {
 // again downloads once more what failed, without the cache, and puts the
 // results together.
 func again(args, environ []string) (int, error) {
-	asked, _ := option(args, "-infile")
-	results, _ := option(args, "-outfile")
+	asked := option(args, "-infile")
+	results := option(args, "-outfile")
 	files := byURL(url, read(asked))
 	ended := byURL(done, read(results))
 	var finished ordered
@@ -309,7 +312,7 @@ func again(args, environ []string) (int, error) {
 	}
 	second := map[string]string{asked: asked + ".again", results: results + ".again"}
 	code, err := func() (int, error) {
-		if err := os.WriteFile(second[asked], []byte(strings.Join(rest, "")), 0o666); err != nil {
+		if err := os.WriteFile(second[asked], []byte(strings.Join(rest, "")), 0o666); err != nil { //nolint:gosec // the umask decides, as with Python's open
 			return 0, err
 		}
 		changed := make([]string, len(args))
@@ -330,7 +333,7 @@ func again(args, environ []string) (int, error) {
 				b.WriteString(finished.values[k] + "\n")
 			}
 			b.WriteString(found)
-			if err := os.WriteFile(results, []byte(b.String()), 0o666); err != nil {
+			if err := os.WriteFile(results, []byte(b.String()), 0o666); err != nil { //nolint:gosec // as above
 				return 0, err
 			}
 		}
@@ -372,7 +375,7 @@ func isSpace(r rune) bool {
 func Main(args []string) int {
 	environ := environment()
 	if !wanted(args, environ, answers) {
-		err := syscall.Exec(plugin, append([]string{plugin}, args...), environ)
+		err := syscall.Exec(plugin, append([]string{plugin}, args...), environ) //nolint:gosec // HTCondor's own plugin, with its own arguments
 		fmt.Fprintf(os.Stderr, "pelican_plugin: %v\n", err)
 		return 1
 	}

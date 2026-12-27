@@ -143,7 +143,7 @@ func latin1(b []byte) string {
 func latin1Bytes(s string) []byte {
 	b := make([]byte, 0, len(s))
 	for _, r := range s {
-		b = append(b, byte(r))
+		b = append(b, byte(r)) //nolint:gosec // Latin-1 text: every rune is below 256
 	}
 	return b
 }

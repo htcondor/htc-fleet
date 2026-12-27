@@ -2,6 +2,7 @@ package pelicanplugin
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,11 +41,11 @@ func fake(args []string) int {
 		c = cached
 	}
 	line, _ := json.Marshal([]any{args, c})
-	f, err := os.OpenFile(os.Getenv("CALLS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(os.Getenv("CALLS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // the file that the test names
 	if err != nil {
 		return 3
 	}
-	fmt.Fprintf(f, "%s\n", line)
+	_, _ = fmt.Fprintf(f, "%s\n", line)
 	_ = f.Close()
 	if !slices.Contains(args, "-infile") {
 		return 0
@@ -53,7 +54,7 @@ func fake(args []string) int {
 	if cached != "" {
 		fail = append(fail, strings.Fields(os.Getenv("FAIL_WITH_CACHE"))...)
 	}
-	in, _ := os.ReadFile(args[1])
+	in, _ := os.ReadFile(args[1]) //nolint:gosec // the file that the test names
 	out, code := "", 0
 	for _, m := range fakeURL.FindAllStringSubmatch(string(in), -1) {
 		bad := slices.Contains(fail, m[1])
@@ -62,7 +63,7 @@ func fake(args []string) int {
 		}
 		out += fmt.Sprintf("[ TransferUrl = \"%s\"; TransferSuccess = %t; Cached = %t ]\n", m[1], !bad, cached != "")
 	}
-	if err := os.WriteFile(args[3], []byte(out), 0o644); err != nil {
+	if err := os.WriteFile(args[3], []byte(out), 0o600); err != nil { //nolint:gosec // the file that the wrapper names
 		return 3
 	}
 	return code
@@ -93,7 +94,8 @@ func newSetup(t *testing.T) *setup {
 	if err := os.Symlink(self, filepath.Join(tmp, "plugin")); err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("unix", filepath.Join(tmp, "door"))
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "unix", filepath.Join(tmp, "door"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +112,7 @@ func (s *setup) run(urls []string, more []string, environ ...string) (int, strin
 	for n, u := range urls {
 		fmt.Fprintf(&in, `[ LocalFileName = "/x/[%d"; Url = "%s" ]`, n, u)
 	}
-	if err := os.WriteFile(filepath.Join(s.tmp, "in"), []byte(in.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.tmp, "in"), []byte(in.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"out", "calls"} {
@@ -124,7 +126,7 @@ func (s *setup) run(urls []string, more []string, environ ...string) (int, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, args...)
+	cmd := exec.CommandContext(context.Background(), self, args...) //nolint:gosec // the test binary itself
 	cmd.Env = append(os.Environ(), "HTC_EP_TEST_WRAPPER="+filepath.Join(s.tmp, "plugin")+" "+filepath.Join(s.tmp, "door"),
 		"CALLS="+filepath.Join(s.tmp, "calls"))
 	cmd.Env = append(cmd.Env, environ...)
@@ -141,7 +143,7 @@ func (s *setup) run(urls []string, more []string, environ ...string) (int, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var calls []call
 	for sc := bufio.NewScanner(f); sc.Scan(); {
 		var raw []json.RawMessage
@@ -274,7 +276,7 @@ func TestAURLThatIsNotTheFiles(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in")
 	for _, ad := range []string{`[ Url = "osdf:///a"; PluginData = [ Url = "x" ] ]`, `[ LocalFileName = "x" ]`, `[ Url = "osdf:///a\"b" ]`} {
-		if err := os.WriteFile(in, []byte(ad), 0o644); err != nil {
+		if err := os.WriteFile(in, []byte(ad), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if wanted([]string{"-infile", in, "-outfile", "x"}, nil, func() bool { return true }) {

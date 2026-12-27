@@ -69,7 +69,7 @@ func TestReadText(t *testing.T) {
 		{"\xff", "", false},
 	} {
 		path := filepath.Join(dir, "f")
-		if err := os.WriteFile(path, []byte(c.text), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(c.text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if got, ok := Read(path); got != c.want || ok != c.ok {
