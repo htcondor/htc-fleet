@@ -240,6 +240,9 @@ func signingKey(path string) (*mldsa.PrivateKey, error) {
 	return key, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600)
 }
 
+// nextLendingHours are the hours of the profile next.
+const nextLendingHours = "Mon-Fri 17:00-09:00, Sat-Sun"
+
 // sampleRepository makes the configuration repository if it is not there.
 func sampleRepository(ctx context.Context, dir string, key *mldsa.PrivateKey) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
@@ -255,7 +258,8 @@ SETTABLE_ATTRS_OWNER = greeting, workers, accept_work
 		"profiles/next.conf": []byte(`FLEET_DESCRIPTION = The next version of the sample release, to try first.
 FLEET_RELEASE = sample/1.1
 log_level = debug
-SETTABLE_ATTRS_OWNER = workers, accept_work, site
+HTC_EP_LENDING_HOURS = ` + nextLendingHours + `
+SETTABLE_ATTRS_OWNER = workers, accept_work, site, HTC_EP_LENDING_HOURS
 `),
 	}
 	for _, v := range []string{"1.0", "1.1"} {
@@ -327,10 +331,15 @@ func sampleRelease(version string) *release.Release {
 		},
 	}
 	if version != "1.0" {
-		// The next version asks for something new and takes a narrower greeting.
+		// The next version asks for something new, takes a narrower greeting,
+		// and is of the format whose variables are HTCondor knobs, so that it
+		// can have the lending hours.
+		r.Format = release.FormatConf
 		r.Variables["site"] = release.Variable{Type: "string", Description: "Where the machine is, such as a building."}
 		r.Variables["greeting"] = release.Variable{Type: "enum", Description: "What the worker prints.", Default: ptr("hello"), Enum: []string{"hello", "goodbye"}}
-		r.Components[0].Files[0].Template += "SITE = {{site}}\n"
+		r.Variables["HTC_EP_LENDING_HOURS"] = release.Variable{Type: "string", Description: "When the machine may be lent.", Default: ptr(""),
+			Pattern: `[A-Za-z0-9 :,-]*`, Reload: true}
+		r.Components[0].Files[0].Template += "SITE = {{site}}\nLENDING_HOURS = {{HTC_EP_LENDING_HOURS}}\n"
 	}
 	return r
 }
