@@ -1,0 +1,261 @@
+// Package preparejob decides how a job runs. The starter calls it as the slot
+// user, with the job's ad on standard input, and merges what it prints into
+// the ad. A job cannot turn it off.
+//
+// Everything printed is a constant, except the name of the image, which must
+// first match the pattern for one. Whatever the job says about networks,
+// ports or mounts is replaced.
+package preparejob
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+// How the starter reads HookStatusCode
+const (
+	hold    = 1
+	requeue = 300
+)
+
+// A refusal is why a job may not run here, and what becomes of it.
+type refusal struct {
+	code int
+	why  string
+}
+
+func (r refusal) Error() string { return r.why }
+
+// attribute is one line of what is printed.
+type attribute struct{ name, value string }
+
+// hook is how the hook sees this machine.
+type hook struct {
+	settings func() map[string]string
+	blocked  func() ([]netip.Prefix, bool, error)
+	lookup   func(host string, port int) ([]netip.Addr, error)
+}
+
+// Main reads a job's ad and prints what changes in it.
+func Main([]string) int {
+	h := hook{settings: htcep.Settings, blocked: htcep.CheckBlockedNetworks, lookup: lookup}
+	text, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
+		return 1
+	}
+	out, err := h.decide(parse(string(text)))
+	if r, ok := errors.AsType[refusal](err); ok {
+		out = []attribute{{"HookStatusCode", strconv.Itoa(r.code)}, {"HookStatusMessage", `"` + r.why + `"`}}
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
+		return 1
+	}
+	var b strings.Builder
+	for _, a := range out {
+		b.WriteString(a.name + " = " + a.value + "\n")
+	}
+	if _, err := os.Stdout.WriteString(b.String()); err != nil {
+		return 1
+	}
+	return 0
+}
+
+var attributeName = regexp.MustCompile(`^[\p{L}\p{N}_]+$`)
+
+// parse reads the ad's attributes, names in lower case, values as they are
+// written.
+func parse(text string) map[string]string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	ad := map[string]string{}
+	for line := range strings.SplitSeq(text, "\n") {
+		name, value, ok := strings.Cut(line, " = ")
+		if ok && attributeName.MatchString(name) {
+			ad[htcep.Lower(name)] = value
+		}
+	}
+	return ad
+}
+
+func flag(ad map[string]string, name string) (bool, error) {
+	value, ok := ad[htcep.Lower(name)]
+	if !ok {
+		value = "false"
+	}
+	switch htcep.Lower(value) {
+	case "true":
+		return true, nil
+	case "false", "undefined":
+		return false, nil
+	}
+	return false, refusal{hold, name + " must be true or false"}
+}
+
+// anyFlag is whether any of the flags is true, looking no further than the
+// first that is.
+func anyFlag(ad map[string]string, names ...string) (bool, error) {
+	for _, name := range names {
+		if on, err := flag(ad, name); err != nil || on {
+			return on, err
+		}
+	}
+	return false, nil
+}
+
+var quotedImage = regexp.MustCompile(`^"(?:docker://)?([^"\\]*)"$`)
+
+// imageOf is the image a Docker job names.
+func imageOf(ad map[string]string) (string, error) {
+	for _, name := range []string{"dockerimage", "containerimage"} {
+		value, ok := ad[name]
+		if !ok {
+			value = "undefined"
+		}
+		if htcep.Lower(value) != "undefined" {
+			m := quotedImage.FindStringSubmatch(value)
+			if m == nil {
+				return "", refusal{hold, "the container image is not the name of an image in a registry"}
+			}
+			if _, ok := htcep.ParseImage(m[1]); !ok {
+				return "", refusal{hold, "the container image is not the name of an image in a registry"}
+			}
+			return m[1], nil
+		}
+	}
+	return "", refusal{hold, "the job names no container image"}
+}
+
+// lookup are the addresses of a host.
+func lookup(host string, _ int) ([]netip.Addr, error) {
+	found, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range found {
+		ip := a.IP
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			out = append(out, addr)
+		}
+	}
+	return out, nil
+}
+
+// checkRegistry refuses a registry on this machine or near it.
+func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error {
+	host, port := htcep.Registry(image)
+	found, err := h.lookup(host, port)
+	if err != nil {
+		return nil // the download will fail, and say so
+	}
+	for _, address := range found {
+		address = address.WithZone("")
+		if contains(allowed, address) {
+			continue
+		}
+		if !global(address) || contains(blocked, address) {
+			return refusal{hold, "the container image is in a registry on a private or local network"}
+		}
+	}
+	return nil
+}
+
+func contains(nets []netip.Prefix, a netip.Addr) bool {
+	for _, n := range nets {
+		if n.Addr().Is4() == a.Is4() && n.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h hook) decide(ad map[string]string) ([]attribute, error) {
+	if ad["jobuniverse"] != "5" {
+		return nil, refusal{hold, "only vanilla, docker and container jobs run here"}
+	}
+	setting := h.settings()
+	network, ok := htcep.Networks[setting["JOB_NETWORK"]]
+	if !ok || setting["IMAGE"] == "" {
+		return nil, refusal{requeue, "this machine is not configured"}
+	}
+	blocked, ok, err := h.blocked()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, refusal{requeue, "this machine's firewall is not in place"}
+	}
+	out := []attribute{
+		{"JobUniverse", "5"},
+		{"WantDocker", "True"},
+		{"WantDockerImage", "True"},
+		{"WantContainer", "False"},
+		{"WantSIF", "False"},
+		{"WantSandboxImage", "False"},
+		{"DockerNetworkType", `"` + network.Name + `"`},
+		{"DockerSendCredentials", "False"},
+		{"DockerPullPolicy", `""`},
+		{"DockerOverrideEntrypoint", "False"},
+		{"ContainerServiceNames", `""`},
+		{"MountUnderScratch", `""`},
+		// These would run in the execution point's own container.
+		{"PreCmd", "undefined"},
+		{"PostCmd", "undefined"},
+		{"ToolDaemonCmd", "undefined"},
+	}
+	var image string
+	sif, err := anyFlag(ad, "WantSIF", "WantSandboxImage")
+	if err != nil {
+		return nil, err
+	}
+	docker := false
+	if !sif {
+		if docker, err = anyFlag(ad, "WantDocker", "WantDockerImage", "WantContainer"); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case sif:
+		image = setting["IMAGE"]
+		out = append(out, attribute{"Cmd", `"` + htcep.Lib + `/run-sif"`}, // which reads the job's own command from its ad
+			attribute{"TransferExecutable", "False"})
+	case docker:
+		if image, err = imageOf(ad); err != nil {
+			return nil, err
+		}
+		allowed, err := htcep.CheckNets(setting["ALLOW_NETS"])
+		if err != nil {
+			return nil, err
+		}
+		if err := h.checkRegistry(image, blocked, allowed); err != nil {
+			return nil, err
+		}
+		entrypoint, err := flag(ad, "DockerOverrideEntrypoint")
+		if err != nil {
+			return nil, err
+		}
+		out[9].value = "False"
+		if entrypoint {
+			out[9].value = "True"
+		}
+	default:
+		image = setting["DEFAULT_IMAGE"]
+		if image == "" {
+			image = setting["IMAGE"]
+		}
+	}
+	return append(out, attribute{"DockerImage", `"` + image + `"`}), nil
+}
