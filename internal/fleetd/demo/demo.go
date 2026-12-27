@@ -240,6 +240,9 @@ func signingKey(path string) (*mldsa.PrivateKey, error) {
 	return key, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600)
 }
 
+// nextLendingHours are the hours of the profile next.
+const nextLendingHours = "Mon-Fri 17:00-09:00, Sat-Sun"
+
 // sampleRepository makes the configuration repository if it is not there.
 func sampleRepository(ctx context.Context, dir string, key *mldsa.PrivateKey) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
@@ -255,7 +258,7 @@ SETTABLE_ATTRS_OWNER = greeting, workers, accept_work
 		"profiles/next.conf": []byte(`FLEET_DESCRIPTION = The next version of the sample release, to try first.
 FLEET_RELEASE = sample/1.1
 log_level = debug
-HTC_EP_LENDING_HOURS = Mon-Fri 17:00-09:00, Sat-Sun
+HTC_EP_LENDING_HOURS = ` + nextLendingHours + `
 SETTABLE_ATTRS_OWNER = workers, accept_work, site, HTC_EP_LENDING_HOURS
 `),
 	}

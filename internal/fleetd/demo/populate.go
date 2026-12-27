@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -188,8 +189,13 @@ const (
 
 func (f *fleet) add(ctx context.Context, p *pretender, db *store.Store, owner store.Actor, releases map[string]*release.Envelope, now time.Time, clock *time.Time) (string, error) {
 	profile, version, values := "default", "1.0", map[string]string{"greeting": "hello"}
+	var profileValues, machineValues map[string]string // of a release of FormatConf
 	if p.next {
-		profile, version, values = "next", "1.1", map[string]string{"log_level": "debug", "site": fmt.Sprintf("building-%d", p.n%9)}
+		profile, version = "next", "1.1"
+		profileValues = map[string]string{"log_level": "debug", "HTC_EP_LENDING_HOURS": nextLendingHours}
+		machineValues = map[string]string{"site": fmt.Sprintf("building-%d", p.n%9)}
+		values = maps.Clone(profileValues)
+		maps.Copy(values, machineValues)
 	}
 	staff := f.staff()
 	key, err := release.GenerateKey()
@@ -219,7 +225,8 @@ func (f *fleet) add(ctx context.Context, p *pretender, db *store.Store, owner st
 	s := p.status(*clock)
 	if e := releases[version]; e != nil {
 		s.ReleaseDigest = e.Digest()
-		s.Generation = server.Generation(&api.Desired{Release: e, Values: values, Suspended: p.kind == kindSuspended})
+		s.Generation = server.Generation(&api.Desired{Release: e, Values: values, ProfileValues: profileValues, MachineValues: machineValues,
+			Suspended: p.kind == kindSuspended})
 	}
 	if err := db.SaveStatus(ctx, h.ID, s, func(*api.Status) []string { return []string{"Started the release sample " + version + "."} }); err != nil {
 		return h.ID, err
