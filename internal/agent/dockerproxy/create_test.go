@@ -164,6 +164,10 @@ func TestCreateRequests(t *testing.T) {
 		{"the GPUs", set("DeviceRequests", []map[string]any{{"Driver": "", "Count": -1, "Capabilities": [][]string{{"gpu"}}, "Options": map[string]string{}}}), true, ""},
 		{"GPUs with options", set("DeviceRequests", []map[string]any{{"Count": -1, "Capabilities": [][]string{{"gpu"}}, "Options": map[string]string{"x": "y"}}}), false, "Options"},
 		{"other devices by request", set("DeviceRequests", []map[string]any{{"Count": -1, "Capabilities": [][]string{{"tpu"}}}}), false, "only for GPUs"},
+		// In WSL too, the GPU comes by the request above, through NVIDIA's hook,
+		// and not by CDI's names or WSL's device itself.
+		{"the GPUs by CDI", set("DeviceRequests", []map[string]any{{"Driver": "cdi", "DeviceIDs": []string{"nvidia.com/gpu=all"}}}), false, "driver"},
+		{"WSL's GPU device", set("Devices", []map[string]any{{"PathOnHost": "/dev/dxg", "PathInContainer": "/dev/dxg", "CgroupPermissions": "rwm"}}), false, "device"},
 		{"a capability", set("CapAdd", []string{"SYS_ADMIN"}), false, "capability"},
 		{"every capability", set("CapAdd", []string{"ALL"}), false, "capability"},
 		{"no capabilities dropped", set("CapDrop", nil), true, ""},

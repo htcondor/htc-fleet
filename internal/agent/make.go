@@ -526,15 +526,32 @@ func networkConfig(n *release.Network, hash string) *docker.NetworkConfig {
 	return cfg
 }
 
-// hostHasGPU says whether the NVIDIA driver is loaded and has found a GPU.
-// Without it, Docker refuses a container that asks for the GPUs. /dev is not
-// looked at: htc-zygote runs with PrivateDevices.
+// hostHasGPU says whether Docker can give containers an NVIDIA GPU. Without
+// one, Docker refuses a container that asks for the GPUs. /dev is not looked
+// at: htc-zygote runs with PrivateDevices.
 func hostHasGPU() bool { return gpusUnder("/") }
 
-// gpusUnder says whether root/proc/driver/nvidia/gpus lists a GPU.
+// wslGPUHook is NVIDIA's hook, through which Docker gives containers the GPU
+// that Windows lends to WSL.
+const wslGPUHook = "/usr/bin/nvidia-container-runtime-hook"
+
+// gpusUnder says whether, under root, the NVIDIA driver lists a GPU in
+// /proc/driver/nvidia/gpus, or WSL has a GPU from Windows' NVIDIA driver and
+// NVIDIA's hook is there. WSL's kernel always has /dev/dxg; its GPU libraries
+// from Windows, among them NVIDIA's libcuda, are in /usr/lib/wsl/lib only
+// when the virtual machine has a GPU.
 func gpusUnder(root string) bool {
 	gpus, _ := filepath.Glob(filepath.Join(root, "proc", "driver", "nvidia", "gpus", "*"))
-	return len(gpus) > 0
+	if len(gpus) > 0 {
+		return true
+	}
+	for _, path := range []string{"sys/class/misc/dxg", wslGPUHook} {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			return false
+		}
+	}
+	cuda, _ := filepath.Glob(filepath.Join(root, "usr", "lib", "wsl", "lib", "libcuda.so*"))
+	return len(cuda) > 0
 }
 
 func noProfiles(context.Context, string, string) (string, error) {
