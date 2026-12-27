@@ -48,7 +48,7 @@ func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 		case "/run/address":
 			return "<10.0.0.1:9618?addrs=x>\nCONDOR\n", true
 		}
-		return htcep.ReadText(path)
+		return htcep.Read(path)
 	}
 	vpnWaiting = func() string { return waiting }
 	command = func(_ context.Context, name string, args ...string) (string, bool) {

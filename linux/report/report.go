@@ -71,7 +71,7 @@ const (
 
 // What the report reads, which tests replace.
 var (
-	readText   = htcep.ReadText
+	readText   = htcep.Read
 	vpnWaiting = htcep.VPNWaiting
 	// command is the output of a command that is killed at ctx's end, and
 	// whether it succeeded.

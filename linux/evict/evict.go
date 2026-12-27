@@ -63,7 +63,7 @@ func Main([]string) int {
 
 // memAvailableMB is MemAvailable, in MB.
 func memAvailableMB() (int64, bool) {
-	text, _ := htcep.ReadText("/proc/meminfo")
+	text, _ := htcep.Read("/proc/meminfo")
 	return memIn(text)
 }
 
@@ -149,7 +149,7 @@ var kill = func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
 func killStarters() int {
 	comms, _ := filepath.Glob("/proc/[0-9]*/comm")
 	name := func(path string) string {
-		text, _ := htcep.ReadText(path)
+		text, _ := htcep.Read(path)
 		return text
 	}
 	return killEach(victims(comms, name, os.Getpid()))

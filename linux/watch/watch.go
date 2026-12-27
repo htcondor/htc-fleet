@@ -51,7 +51,7 @@ const clockTicks = 100
 
 // read is the text of a file, or "" if it cannot be read.
 func read(path string) string {
-	text, _ := htcep.ReadText(path)
+	text, _ := htcep.Read(path)
 	return text
 }
 
@@ -315,7 +315,7 @@ func graphicalSessions(dir string) ([]int, bool) {
 		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".ref") {
 			continue
 		}
-		text, ok := htcep.ReadText(filepath.Join(dir, name))
+		text, ok := htcep.Read(filepath.Join(dir, name))
 		if !ok {
 			continue // it has just ended
 		}

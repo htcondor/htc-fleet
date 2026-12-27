@@ -166,7 +166,7 @@ func only(pattern *regexp.Regexp, ad string) (string, bool) {
 }
 
 func read(path string) string {
-	text, _ := htcep.ReadText(path)
+	text, _ := htcep.Read(path)
 	return text
 }
 

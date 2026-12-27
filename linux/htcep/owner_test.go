@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestReadText(t *testing.T) {
+func TestReadLines(t *testing.T) {
 	dir := t.TempDir()
 	for name, c := range map[string]struct {
 		data string
@@ -23,11 +23,11 @@ func TestReadText(t *testing.T) {
 		if err := os.WriteFile(path, []byte(c.data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := ReadText(path); got != c.want || ok != c.ok {
+		if got, ok := Read(path); got != c.want || ok != c.ok {
 			t.Errorf("%s: %q, %v", name, got, ok)
 		}
 	}
-	if _, ok := ReadText(filepath.Join(dir, "missing")); ok {
+	if _, ok := Read(filepath.Join(dir, "missing")); ok {
 		t.Error("read a file that is not there")
 	}
 }

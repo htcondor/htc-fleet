@@ -50,14 +50,14 @@ var days = [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 // Main writes the probe's values for the startd, and logs the answer when it
 // changes.
 func Main([]string) int {
-	text, ok := htcep.ReadText(filepath.Join(htcep.Shared, "owner"))
+	text, ok := htcep.Read(filepath.Join(htcep.Shared, "owner"))
 	disk, err := diskFreeMB()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "owner-probe: %v\n", err)
 		return 1
 	}
 	_, err = os.Stat(filepath.Join(htcep.Local, "draining"))
-	vpn, _ := htcep.ReadText(filepath.Join(htcep.Local, "vpn"))
+	vpn, _ := htcep.Read(filepath.Join(htcep.Local, "vpn"))
 	in := inputs{
 		seen:     seenByWatch(text, ok && htcep.Fresh(text, 30)),
 		disk:     disk,
@@ -73,7 +73,7 @@ func Main([]string) int {
 		return 1
 	}
 	fmt.Print(out)
-	logged, _ := htcep.ReadText(filepath.Join(htcep.Logs, "PolicyLog"))
+	logged, _ := htcep.Read(filepath.Join(htcep.Logs, "PolicyLog"))
 	if line := logLine(logged, d); line != "" {
 		htcep.Log("PolicyLog", line)
 	}
@@ -431,7 +431,7 @@ func machineFault(network string) string {
 		return "the firewall is not in place"
 	}
 	if network == "vpn" {
-		if text, _ := htcep.ReadText(filepath.Join(htcep.Local, "vpn")); !htcep.Fresh(text, 15) {
+		if text, _ := htcep.Read(filepath.Join(htcep.Local, "vpn")); !htcep.Fresh(text, 15) {
 			return "the VPN is not running"
 		}
 	}

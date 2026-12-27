@@ -3,26 +3,11 @@ package htcep
 import (
 	"errors"
 	"math"
-	"os"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
-
-// ReadText is the text of a file, and whether it could be read: a file that
-// is not UTF-8 cannot. Line ends of \r\n and \r read as \n.
-func ReadText(path string) (string, bool) {
-	b, err := os.ReadFile(path) //nolint:gosec // the programs read the files they name
-	if err != nil || !utf8.Valid(b) {
-		return "", false
-	}
-	s := string(b)
-	if strings.Contains(s, "\r") {
-		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	}
-	return s, true
-}
 
 // lineBreak is whether r ends a line of text: \n, \r, \v, \f, the
 // separators \x1c to \x1e, NEL, and the Unicode line and paragraph

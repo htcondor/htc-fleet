@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/internal/lending"
 )
@@ -189,13 +190,18 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// Read is the text of a file, and whether it could be read.
+// Read is the text of a file, with \r\n and \r read as \n, and false if
+// it cannot be read or is not UTF-8.
 func Read(path string) (string, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // the programs read the files they name
+	if err != nil || !utf8.Valid(b) {
 		return "", false
 	}
-	return string(b), true
+	s := string(b)
+	if strings.Contains(s, "\r") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	}
+	return s, true
 }
 
 // GPUArgs are the options that give a job's container the GPU, if this

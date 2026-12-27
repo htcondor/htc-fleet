@@ -554,7 +554,7 @@ func strerror(errno syscall.Errno) string {
 
 // Main runs the cache, if this machine has one, until SIGTERM or SIGINT.
 func Main([]string) int {
-	text, _ := htcep.ReadText(conf)
+	text, _ := htcep.Read(conf)
 	size, reserved, found := settings(text)
 	_, lookErr := exec.LookPath("pelican-server")
 	signals := make(chan os.Signal, 1)

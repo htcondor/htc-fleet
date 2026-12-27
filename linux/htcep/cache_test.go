@@ -72,11 +72,11 @@ func TestReadText(t *testing.T) {
 		if err := os.WriteFile(path, []byte(c.text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := ReadText(path); got != c.want || ok != c.ok {
-			t.Errorf("ReadText(%q) = %q, %v", c.text, got, ok)
+		if got, ok := Read(path); got != c.want || ok != c.ok {
+			t.Errorf("Read(%q) = %q, %v", c.text, got, ok)
 		}
 	}
-	if _, ok := ReadText(filepath.Join(dir, "none")); ok {
+	if _, ok := Read(filepath.Join(dir, "none")); ok {
 		t.Error("a file that is not there was read")
 	}
 }
