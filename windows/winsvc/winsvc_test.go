@@ -91,9 +91,69 @@ func TestFindVM(t *testing.T) {
 	if users == 0 {
 		t.Error("no process's user was read")
 	}
-	vm := (&vmFinder{p: Paths{WSL: t.TempDir()}}).find()
+	_, vm := (&vmFinder{p: Paths{WSL: t.TempDir()}}).find()
 	if vm.Problem == "" {
 		t.Errorf("found a machine: %+v", vm)
+	}
+}
+
+// PDH against a counter every machine has, then the GPU's, which the runner,
+// without a GPU, may lack.
+func TestPDH(t *testing.T) {
+	q, err := openPDH(`\Processor(_Total)\% Processor Time`, `\Process(*)\% Processor Time`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	for range 2 {
+		if err := q.collect(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	total, err := q.values(0)
+	if err != nil || len(total) != 1 || total[0].Instance != "_Total" {
+		t.Errorf("%+v %v", total, err)
+	}
+	if procs, err := q.values(1); err != nil || len(procs) < 10 {
+		t.Errorf("%d processes: %v", len(procs), err)
+	}
+	if _, err := openPDH(`\No Such Object(*)\Nothing`); err == nil {
+		t.Error("opened a counter that is not there")
+	}
+	g, err := openPDH(gpuCounters...)
+	if err != nil {
+		t.Logf("the GPU's counters: %v", err)
+		return
+	}
+	defer g.close()
+	_ = g.collect()
+	time.Sleep(200 * time.Millisecond)
+	_ = g.collect()
+	engines, err := g.values(0)
+	t.Logf("GPU engines: %d %v", len(engines), err)
+}
+
+// The runner has no NVIDIA GPU: none is lent, and no job gets one.
+func TestGPUSampler(t *testing.T) {
+	adapters, err := gpuAdapters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("adapters: %+v", adapters)
+	g := &gpuSampler{log: t.Logf, vm: &vmFinder{p: Paths{WSL: t.TempDir()}}, tracker: newTracker()}
+	if r := g.report(false, time.Now()); r.OK || r.Lent || !strings.Contains(r.Reason, "ZYGOTE_WSL_GPU") {
+		t.Errorf("off: %+v", r)
+	}
+	g.report(true, time.Now())
+	time.Sleep(3 * time.Second)
+	r := g.report(true, time.Now())
+	g.halt()
+	if r.OK || r.Lent || r.Reason != wsl.NoGPU {
+		t.Errorf("on: %+v", r)
+	}
+	if r := g.report(false, time.Now()); r.OK {
+		t.Errorf("off again: %+v", r)
 	}
 }
 

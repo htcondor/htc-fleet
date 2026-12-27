@@ -111,20 +111,20 @@ type vmFinder struct {
 	fleet string // htc-fleet's SID, once known
 }
 
-// find finds which processes are the virtual machine's.
-func (f *vmFinder) find() wsl.OurVM {
+// find returns the processes, and which of them are the virtual machine's.
+func (f *vmFinder) find() ([]wsl.Process, wsl.OurVM) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	procs, err := f.procs.list()
 	if err != nil {
-		return wsl.OurVM{Problem: "Windows' processes cannot be listed: " + err.Error()}
+		return nil, wsl.OurVM{Problem: "Windows' processes cannot be listed: " + err.Error()}
 	}
 	sids, err := diskSIDs(f.p)
 	if err != nil {
-		return wsl.OurVM{Problem: "the distribution's disk cannot be read: " + err.Error()}
+		return procs, wsl.OurVM{Problem: "the distribution's disk cannot be read: " + err.Error()}
 	}
 	if f.fleet == "" {
 		f.fleet = fleetSID()
 	}
-	return wsl.FindVM(procs, sids, f.fleet)
+	return procs, wsl.FindVM(procs, sids, f.fleet)
 }

@@ -31,6 +31,7 @@ type Platform struct {
 	tracker *tracker
 	power   *powerRequest
 	vm      *vmFinder
+	gpu     *gpuSampler
 
 	mu       sync.Mutex
 	session  *Session
@@ -48,11 +49,14 @@ func NewPlatform(p Paths, logger *log.Logger, key *mldsa.PrivateKey) (*Platform,
 	if err != nil {
 		return nil, err
 	}
-	return &Platform{P: p, Log: logger, Key: key, tracker: newTracker(), power: power, vm: &vmFinder{p: p}}, nil
+	w := &Platform{P: p, Log: logger, Key: key, tracker: newTracker(), power: power, vm: &vmFinder{p: p}}
+	w.gpu = &gpuSampler{log: logger.Printf, vm: w.vm, tracker: w.tracker}
+	return w, nil
 }
 
-// Close logs htc-fleet off and ends the helpers.
+// Close logs htc-fleet off and ends the helpers and the GPU's sampling.
 func (w *Platform) Close() {
+	w.gpu.halt()
 	w.tracker.stopHelpers()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -246,7 +250,7 @@ func (w *Platform) Owner(s *wsl.Settings) wsl.Owner {
 		metered = false
 		said = fmt.Sprintf("whether the network is metered cannot be told, so it counts as not metered: %v", err)
 	}
-	vm := w.vm.find()
+	_, vm := w.vm.find()
 	w.mu.Lock()
 	load := w.load.measure(now, vm)
 	if said != w.metered {
@@ -266,7 +270,9 @@ func (w *Platform) Owner(s *wsl.Settings) wsl.Owner {
 	leaving := w.tracker.leaving
 	w.tracker.mu.Unlock()
 	boot := now.Add(-time.Duration(tickCount64()) * time.Millisecond) //nolint:gosec // milliseconds since boot fit
-	return wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Metered: metered, Leaving: leaving}, s)
+	o := wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Metered: metered, Leaving: leaving}, s)
+	o.GPU = w.gpu.report(s.GPU, now)
+	return o
 }
 
 // Leaving marks Windows as shutting down.

@@ -87,6 +87,17 @@ func (t *tracker) input(id uint32, r wsl.HelperReport, now time.Time) {
 	}
 }
 
+// list is the sessions as last refreshed, with their helpers' reports.
+func (t *tracker) list() []wsl.Session {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]wsl.Session, 0, len(t.sessions))
+	for _, s := range t.sessions {
+		out = append(out, *s)
+	}
+	return out
+}
+
 // startHelpers starts the helper in each session that has none running.
 func (t *tracker) startHelpers(log func(string, ...any)) {
 	t.mu.Lock()
