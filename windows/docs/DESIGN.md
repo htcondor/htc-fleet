@@ -118,7 +118,7 @@ The lines without a setting are fixed. Once no job runs, a changed `wsl.conf` re
 
 "Owner" is whoever uses the PC, at its screen or over Remote Desktop.
 
-`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. Every second it reads `GetLastInputInfo` and tells the service over the service's named pipe; the service files each report under the session of the token that sent it. A helper ends a minute after the service is gone.
+`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. Every second it reads `GetLastInputInfo` and tells the service over the service's named pipe; the service files each report under the session of the token that sent it. Every 5 seconds it also asks `SHQueryUserNotificationState`, which answers only in the user's session, and reports `FullScreen = True` for `QUNS_BUSY` (a full-screen program, or presentation settings), `QUNS_RUNNING_D3D_FULL_SCREEN` and `QUNS_PRESENTATION_MODE`. A helper ends a minute after the service is gone.
 
 The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists them with `WTSEnumerateSessions` every 5 seconds:
 
@@ -149,10 +149,19 @@ OwnerLoad = 0.4
 OwnerOnBattery = False
 NetworkMetered = False
 Sessions = 1
+GPUMeasurementOK = True
+OwnerGPUIdleSeconds = 1834
+OwnerFullScreen = False
+GPUTotalMemoryMB = 12288
+OwnerGPULoad = 0.07
+OwnerGPULoadPeak = 0.31
+OwnerGPUVideoLoad = 0.00
+OwnerGPUMemoryMB = 612
+FleetGPUMemoryMB = 0
 Time = 81234.56
 ```
 
-`Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. The owner's use of the GPU is to come as `OwnerGPUIdleSeconds` and `GPUMeasurementOK` (see [The GPU](#the-gpu)); `htc-wsl` does not measure it yet. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
+The GPU's lines are in [The GPU](#the-gpu). `Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
 
 ## The GPU
 
@@ -166,7 +175,43 @@ WSL 2 lends the virtual machine the PC's GPU through paravirtualization: `/dev/d
 
 htc-zygote counts a GPU when `/usr/lib/wsl/lib` has NVIDIA's `libcuda.so`, which WSL mounts only when the virtual machine has a GPU, and NVIDIA's `nvidia-container-runtime-hook` is installed; `/dev/dxg` is always there. Docker gives the `ep` container the GPU through that hook (`--gpus`), and the docker wrapper gives it to a job that HTCondor assigned it to. A PC that shares its GPU runs jobs that ask for none beside one that has the GPU, in one partitionable slot; a Spark runs only GPU jobs.
 
-A job with the GPU starts only while `owner-probe` says `GpuJobsMayStart`: Windows' report says `GPUMeasurementOK = True` and `OwnerGPUIdleSeconds` above `StartIdleTime`. It leaves when the owner has used the GPU in the last minute, or when that cannot be seen. Until `htc-wsl` reports those, no job with the GPU starts. `nvidia-smi` in WSL cannot see Windows' processes.
+In WSL, a GPU that fails the self-test's job is dropped, not the PC: the test runs again without it, `HTC_EP_GPU_BROKEN = true` turns off the startd's GPU detection, and `GpuJobsReason` says why. Jobs without the GPU run.
+
+### The owner's use of the GPU
+
+`nvidia-smi` in WSL cannot see Windows' processes, so the service measures the owner's use of the GPU on Windows, while `ZYGOTE_WSL_GPU` is `True`:
+
+1. It lists the GPU adapters with DXGI at start, every minute, and at once when the counters name an adapter it did not list. It lends the one NVIDIA (`VendorId` `0x10DE`) hardware adapter; on a PC with two or more it lends none, since a job could not be told which it gets.
+2. Every 2 seconds it reads, through PDH, `\GPU Engine(*)\Utilization Percentage` and `\GPU Process Memory(*)\Local Usage`, whose instances are named `pid_N_luid_0xH_0xL_phys_N_eng_N_engtype_X`, and keeps the lent adapter's. Utilization Percentage is PDH's own rate; the raw `Running Time` has no documented unit.
+3. It sums each engine over the processes that use it, apart from htc-fleet's machine's processes ([The owner](#the-owner)), at most 100%, and takes the busiest engine but video as the owner's load, and the busiest video engine (decode, encode, processing) apart. The owner's memory is the sum of `Local Usage` over their processes but `dwm.exe` and `explorer.exe`.
+
+The owner counts as using the GPU heavily when any of these holds; heavy use ends after 2 minutes below half of each:
+
+| | Heavy |
+|---|---|
+| The owner's load, one 2-second sample | 25%, twice in a row |
+| The owner's load, the mean over a minute | 10% |
+| The owner's memory on the GPU | 1 GB, or 15% of the GPU's if more |
+| A session shows a program full screen | yes |
+
+Video does not count, nor the jobs' own use. `GPUMeasurementOK` is `False`, and counts as heavy use, when the counters cannot be read, htc-fleet's machine's processes are not found, the counters name an adapter that DXGI does not list, a session in use does not say whether it is full screen, or the last sample is older than 15 seconds.
+
+| In `/run/htc-wsl/owner` | |
+|---|---|
+| `GPUMeasurementOK` | whether the owner's use can be told |
+| `GPUMeasurementReason` | why not, when not |
+| `OwnerGPUIdleSeconds` | since heavy use last ended, or since the service started; 0 while it cannot be told |
+| `OwnerFullScreen` | a session shows a program full screen |
+| `GPUTotalMemoryMB` | the GPU's dedicated memory |
+| `OwnerGPULoad`, `OwnerGPULoadPeak` | the owner's load: the mean over a minute, and the highest sample in it (0 to 1) |
+| `OwnerGPUVideoLoad` | the owner's video load, the mean over a minute |
+| `OwnerGPUMemoryMB`, `FleetGPUMemoryMB` | the owner's memory on the GPU (as above) and the jobs' |
+
+Without an NVIDIA GPU, with several, or with `ZYGOTE_WSL_GPU = False`, the report has `GPUMeasurementOK = False` and the reason only. While the measurement fails, the load and memory lines are left out. `htc-wsl status` shows the same, and the jobs' load.
+
+`watch` passes these on, and `owner-probe` publishes `GpuJobsMayStart` once `OwnerGPUIdleSeconds` reaches `StartIdleTime` with `GPUMeasurementOK = True` and `OwnerFullScreen = False`, and `GpuJobsMustLeave` when `OwnerGPUIdleSeconds` is below 60 or the measurement fails; what is missing counts as use. From a game's start, a job with the GPU is told to leave after two samples and the report's way through the service, `watch`, `owner-probe` and the startd, each every 5 seconds: within about 25 seconds.
+
+Not measured: NVML's device totals as a cross-check, the display's power state, and `DISPLAY` power requests.
 
 ## Sleep and power
 
@@ -330,17 +375,25 @@ To find out on a Windows 11 PC, in this order:
 5. Whether `defaultVhdSize` applies to `wsl --import`.
 6. How long a new VPN's routes are reachable before `guard` blocks them.
 7. Whether `GetLastInputInfo` in a locked session sees input at the lock screen.
-8. Whether `vmwp.exe` and `vmmemWSL` of htc-fleet's machine run as its virtual account, and whether that account is on `ext4.vhdx` while it runs (WSL's source says so; Windows' behaviour is not documented): the log says when the machine's processes are not found.
+8. Whether `vmwp.exe` and `vmmemWSL` of htc-fleet's machine run as its virtual account, and whether that account is on `ext4.vhdx` while it runs (WSL's source says so; Windows' behaviour is not documented): the log says when the machine's processes are not found, and `htc-wsl status` gives it as the GPU's reason.
 9. Whether the helper starts in a signed-in session from session 0 on `winsta0\default`.
-10. On a PC with an NVIDIA GPU, everything in [The GPU](#the-gpu): `/usr/lib/wsl` in htc-zygote's namespace, `--gpus` in Docker, `condor_gpu_discovery`, CUDA and Apptainer in a job.
-11. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
+10. On a PC with an NVIDIA GPU, everything in [The GPU](#the-gpu): `/usr/lib/wsl` in htc-zygote's namespace, `--gpus` in Docker, `condor_gpu_discovery`, CUDA and Apptainer in a job, with nobody signed in.
+11. On that PC, the owner's use of the GPU:
+    - `typeperf "\GPU Engine(*)\Utilization Percentage" "\GPU Process Memory(*)\Local Usage" -si 2 -sc 300 -f CSV`, run as SYSTEM (`psexec -s`): that the counters exist for a service, and their instance names. Record an idle desktop, a locked one, a video, a game, a CUDA job in htc-fleet's distribution and one in the owner's own WSL or Docker Desktop, as fixtures for `MeasureGPU`.
+    - With a CUDA job running: `htc-wsl status` shows the jobs' load and memory and the owner's near 0. If the owner's load rises with the job's, the work is charged to a process that `FindVM` does not count as ours; find which (`vmmemWSL` or `vmwp.exe`).
+    - The same CUDA job in the owner's own WSL counts as the owner's.
+    - A game, windowed and full screen (borderless and exclusive): heavy within 4 seconds, `OwnerFullScreen` for full screen, and the job vacated; the log's line when heavy use starts.
+    - A video in a browser: `OwnerGPUVideoLoad` rises and the owner's load stays below 25%.
+    - Calibrate the thresholds from the fixtures, and the memory of `dwm.exe` and of browsers.
+    - The self-test with the NVIDIA container toolkit removed: CPU jobs run, and `GpuJobsReason` says why the GPU was dropped.
+12. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.
 
 ## Tests
 
 | | Where | Covers |
 |---|---|---|
-| `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in, the setup program's address check, wait and address of the code |
-| `python3 -m unittest discover tests` in `spark` | any machine | `watch`, `firewall`, `guard`, `owner-probe` and `tools/release` with `/run/htc-wsl` |
+| `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, finding htc-fleet's machine among the owner's, the GPU's counters and when the owner uses it, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in, the setup program's address check, wait and address of the code |
+| `python3 -m unittest discover tests` in `spark` | any machine | `watch`, `firewall`, `guard`, `owner-probe`, `self-test` and `tools/release` with `/run/htc-wsl` |
 | `GOOS=windows` vet and golangci-lint | any machine | that the Windows code builds and lints |
 | `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; htc-zygote installed in the distribution, running, with the service's address; `htc-wsl enroll` started and stopped twice; restarting the service; uninstalling, and that nothing stays. The setup program, in a job beside it: an http address refused before anything is installed; `/quiet` with `SERVICE`; the settings with that address and the build's keys; one entry in Settings, Apps; `htc-wsl connect` waiting and asking the service; uninstalling with `/uninstall`, and that nothing stays |
 | `e2e/wsl`, in `.github/workflows/windows.yml` | `windows-2025`, on `main` and on pull requests that touch the Windows side | the MSI installed with the address of a test htc-fleetd, which runs in a WSL distribution of the test's own; `AUTH_SSL_CLIENT_CAFILE` naming the test's certificate authority, and refused while `Users` may change its file; enrolling with `htc-wsl enroll` and the device flow; the latest published `chtc-wsl`, signed with the CI key, assigned by a profile; and, from the service, every component running, the machine's state, its Windows build, host name and pool token, and each field that the machine page's test (`web/src/testdata/machines/wsl.json`) has |

@@ -67,10 +67,14 @@ With `HTC_EP_LENDING_HOURS` from the profile or the PC's page in the service,
 jobs run only in those hours of the week, in Windows' time zone.
 
 With `HTC_EP_SHARE_GPU = true`, likewise, jobs may use the PC's NVIDIA GPU;
-jobs that need no GPU run beside them. A job with the GPU starts only while
-Windows reports that nobody has used the GPU for `StartIdleTime`, and leaves
-when somebody does. Windows does not report that yet, so no such job starts.
-The GPU needs NVIDIA's driver for Windows.
+jobs that need no GPU run beside them. A job with the GPU starts only once
+nobody has used the GPU on Windows for `StartIdleTime`, and leaves within
+half a minute when somebody does. Using the GPU means a program full screen, a
+GPU engine busy (25% for 4 seconds, or 10% over a minute), or 1 GB of the
+GPU's memory, or 15% of it if more. Watching a video does not count. When Windows
+cannot tell, no job uses the GPU. A PC with two NVIDIA GPUs lends neither.
+The GPU needs NVIDIA's driver for Windows. `htc-wsl status` shows what
+Windows sees of the GPU.
 
 ## Commands
 
