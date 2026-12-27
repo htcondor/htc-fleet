@@ -1,0 +1,565 @@
+package ownerprobe
+
+import (
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/htcondor/htc-fleet/internal/lending"
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+var (
+	none = value{}
+	cst  = int64(-6 * 3600)
+	cdt  = int64(-5 * 3600)
+)
+
+const nights = "Mon-Fri 18:00-08:00, Sat-Sun"
+
+func testLimits(more ...string) map[string]string {
+	out := map[string]string{"IDLE_SECONDS": "900", "OWNER_DISK_MB": "1000", "START_FREE_MB": "300", "EVICT_FREE_MB": "200",
+		"HURRY_FREE_MB": "100"}
+	for i := 0; i+1 < len(more); i += 2 {
+		out[more[i]] = more[i+1]
+	}
+	return out
+}
+
+// away is the watcher's report of an owner who is away, with changes.
+func away(changes map[string]value) map[string]value {
+	out := map[string]value{"OwnerPaused": boolValue(false), "OwnerIdleSeconds": wholeValue(1000), "OwnerGpuProcs": wholeValue(0),
+		"OwnerLoad": decimalValue(0.5), "HostMemAvailableMb": wholeValue(5000)}
+	for k, v := range changes {
+		out[k] = v
+	}
+	return out
+}
+
+func r(category, text string) htcep.Reason { return htcep.Reason{Category: category, Text: text} }
+
+// at is the seconds since 1970 at a local time in the week of Monday 21
+// December 2026.
+func at(day, hour, minute int, offset int64) float64 {
+	return float64(time.Date(2026, 12, 21+day, hour, minute, 0, 0, time.FixedZone("", int(offset))).Unix())
+}
+
+// args are what decide and reasons take besides the report.
+type args struct {
+	disk      int64
+	fault     string
+	draining  bool
+	limits    map[string]string
+	connected bool
+	now       float64
+}
+
+func defaults() args {
+	return args{disk: 5000, limits: testLimits(), connected: true, now: at(0, 12, 0, cst)}
+}
+
+func (a args) reasons(t *testing.T, seen map[string]value) ([]htcep.Reason, []htcep.Reason) {
+	t.Helper()
+	leave, wait, err := reasons(seen, a.disk, a.fault, a.draining, a.limits, a.connected, a.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leave, wait
+}
+
+func (a args) decide(t *testing.T, seen map[string]value) decision {
+	t.Helper()
+	d, err := decide(seen, a.disk, a.fault, a.draining, a.limits, a.connected, a.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// The hours when the machine is lent, HTC_EP_LENDING_HOURS.
+
+func hoursReasons(t *testing.T, now float64, hours *string, offset value, changes map[string]value) ([]htcep.Reason, []htcep.Reason) {
+	t.Helper()
+	a := defaults()
+	a.now = now
+	if hours != nil {
+		a.limits = testLimits("LENDING_HOURS", *hours)
+	}
+	if changes == nil {
+		changes = map[string]value{}
+	}
+	changes["HostUtcOffset"] = offset
+	return a.reasons(t, away(changes))
+}
+
+func ptr(s string) *string { return &s }
+
+func TestMinuteOfWeek(t *testing.T) {
+	for _, c := range []struct {
+		local float64
+		want  int
+	}{
+		{0, 3 * lending.Day}, // Thursday 1 January 1970, 00:00
+		{at(0, 0, 0, 0), 0},
+		{at(6, 23, 59, 0), lending.Week - 1},
+		{at(0, 18, 30, 0) + 59, 18*60 + 30},
+		{at(0, 18, 30, 0) - 3e-7, 18*60 + 29},
+		{-1, 3*lending.Day - 1},
+		{1e300, -1}, // far beyond any clock, but a minute all the same
+	} {
+		got, err := minuteOfWeek(c.local)
+		if err != nil || c.want >= 0 && got != c.want || got < 0 || got >= lending.Week {
+			t.Errorf("minuteOfWeek(%v) = %d, %v; want %d", c.local, got, err, c.want)
+		}
+	}
+	if _, err := minuteOfWeek(math.Inf(1)); err == nil {
+		t.Error("an infinite time has a minute")
+	}
+}
+
+func TestAtTheEdges(t *testing.T) {
+	outside := r("schedule", "outside the hours this machine is lent, until Mon 18:00")
+	for _, c := range []struct {
+		now   float64
+		leave []htcep.Reason
+	}{
+		{at(0, 17, 59, cst), []htcep.Reason{outside}}, {at(0, 18, 0, cst), nil}, {at(1, 7, 59, cst), nil},
+		{at(1, 8, 0, cst), []htcep.Reason{r("schedule", "outside the hours this machine is lent, until Tue 18:00")}},
+		{at(4, 18, 0, cst), nil}, {at(6, 23, 59, cst), nil}, {at(7, 0, 0, cst), []htcep.Reason{outside}},
+	} {
+		leave, wait := hoursReasons(t, c.now, ptr(nights), wholeValue(cst), nil)
+		if !reflect.DeepEqual(leave, c.leave) || wait != nil {
+			t.Errorf("at %v: %v, %v; want %v", time.Unix(int64(c.now), 0).UTC(), leave, wait, c.leave)
+		}
+	}
+}
+
+func TestPastMidnightIntoMonday(t *testing.T) {
+	for _, c := range []struct {
+		now    float64
+		inside bool
+	}{{at(6, 21, 59, cst), false}, {at(6, 22, 0, cst), true}, {at(7, 5, 59, cst), true}, {at(7, 6, 0, cst), false}} {
+		leave, _ := hoursReasons(t, c.now, ptr("Sun 22:00-06:00"), wholeValue(cst), nil)
+		if (len(leave) == 0) != c.inside {
+			t.Errorf("at %v: %v", c.now, leave)
+		}
+	}
+	leave, _ := hoursReasons(t, at(7, 6, 0, cst), ptr("Sun 22:00-06:00"), wholeValue(cst), nil)
+	if leave[0].Text != "outside the hours this machine is lent, until Sun 22:00" {
+		t.Errorf("%q", leave[0].Text)
+	}
+}
+
+func TestInTheMachinesTimeZone(t *testing.T) {
+	// 17:30 in Chicago is 23:30 in UTC, which is outside.
+	leave, _ := hoursReasons(t, at(0, 23, 30, 0), ptr(nights), wholeValue(cst), nil)
+	if len(leave) == 0 || leave[0].Category != "schedule" {
+		t.Errorf("in Chicago: %v", leave)
+	}
+	if leave, _ := hoursReasons(t, at(0, 23, 30, 0), ptr(nights), wholeValue(0), nil); leave != nil {
+		t.Errorf("in UTC: %v", leave)
+	}
+}
+
+func TestWhenTheClocksChange(t *testing.T) {
+	zone, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Skip(err)
+	}
+	offset := func(now float64) int64 {
+		_, o := time.Unix(int64(now), 0).In(zone).Zone()
+		return int64(o)
+	}
+	utc := func(s string) float64 {
+		when, err := time.Parse("2006-01-02T15:04", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return float64(when.Unix())
+	}
+	// The clocks go forward on Sunday 8 March 2026 at 2:00 and back on
+	// Sunday 1 November at 2:00.
+	for _, c := range []struct {
+		utc  string
+		want int64
+	}{{"2026-03-08T07:59", cst}, {"2026-03-08T08:00", cdt}, {"2026-11-01T06:59", cdt}, {"2026-11-01T07:00", cst}} {
+		if got := offset(utc(c.utc)); got != c.want {
+			t.Errorf("%s: %d, want %d", c.utc, got, c.want)
+		}
+	}
+	// 14:30 UTC is 8:30 in winter and 9:30 in summer.
+	for _, c := range []struct {
+		utc    string
+		inside bool
+	}{{"2026-03-07T14:30", false}, {"2026-03-09T14:30", true}, {"2026-10-31T14:30", true}, {"2026-11-02T14:30", false}} {
+		now := utc(c.utc)
+		leave, _ := hoursReasons(t, now, ptr("Mon-Sun 09:00-17:00"), wholeValue(offset(now)), nil)
+		if (len(leave) == 0) != c.inside {
+			t.Errorf("%s: %v", c.utc, leave)
+		}
+	}
+}
+
+func TestNoHoursIsEveryHour(t *testing.T) {
+	for _, hours := range []*string{nil, ptr(""), ptr("  ")} {
+		if leave, wait := hoursReasons(t, at(0, 12, 0, cst), hours, none, nil); leave != nil || wait != nil {
+			t.Errorf("%v: %v, %v", hours, leave, wait)
+		}
+	}
+}
+
+func TestNever(t *testing.T) {
+	leave, _ := hoursReasons(t, at(0, 12, 0, cst), ptr("never"), wholeValue(cst), nil)
+	if !reflect.DeepEqual(leave, []htcep.Reason{r("schedule", "this machine is never lent")}) {
+		t.Errorf("%v", leave)
+	}
+}
+
+func TestFailsSafe(t *testing.T) {
+	leave, _ := hoursReasons(t, at(0, 20, 0, cst), ptr("Mon-Fry"), wholeValue(cst), nil)
+	want := []htcep.Reason{r("fault", `HTC_EP_LENDING_HOURS cannot be read: "Fry" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun`)}
+	if !reflect.DeepEqual(leave, want) {
+		t.Errorf("%v", leave)
+	}
+	leave, _ = hoursReasons(t, at(0, 20, 0, cst), ptr(nights), none, nil)
+	if !reflect.DeepEqual(leave, []htcep.Reason{r("unseen", "the machine's local time cannot be seen")}) {
+		t.Errorf("%v", leave)
+	}
+}
+
+func TestDecidedByTheHours(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("LENDING_HOURS", nights)
+	a.now = at(2, 12, 0, cst)
+	seen := away(map[string]value{"HostUtcOffset": wholeValue(cst)})
+	want := decision{mustLeave: true, why: "outside the hours this machine is lent, until Wed 18:00"}
+	if got := a.decide(t, seen); got != want {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+	a.now = at(2, 20, 0, cst)
+	if !a.decide(t, seen).mayStart {
+		t.Error("no job may start in the hours")
+	}
+}
+
+func TestWhatDecidesTheStateInTheHours(t *testing.T) {
+	leave, wait := hoursReasons(t, at(0, 12, 0, cst), ptr(nights), wholeValue(cst), map[string]value{"OwnerIdleSeconds": wholeValue(120)})
+	if got := blockedBy(leave, wait); !reflect.DeepEqual(got, []string{"schedule", "owner"}) {
+		t.Errorf("%v", got)
+	}
+	if got := htcep.FirstBlocked(append(leave, wait...)); !reflect.DeepEqual(got,
+		[]htcep.Reason{r("schedule", "outside the hours this machine is lent, until Mon 18:00")}) {
+		t.Errorf("%v", got)
+	}
+	leave, wait = hoursReasons(t, at(0, 12, 0, cst), ptr(nights), wholeValue(cst), map[string]value{"OwnerLoad": none})
+	if got := htcep.FirstBlocked(append(leave, wait...)); !reflect.DeepEqual(got, []htcep.Reason{r("unseen", "the owner's load is unknown")}) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestTheOffsetFromTheWatch(t *testing.T) {
+	text := "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = 0\nOwnerLoad = 0.1\nHostUtcOffset = -21600\nTime = 100\n"
+	if got := seenByWatch(text, true)["HostUtcOffset"]; got != wholeValue(-21600) {
+		t.Errorf("%v", got)
+	}
+}
+
+// The decisions.
+
+func TestAway(t *testing.T) {
+	want := decision{mayStart: true, why: "idle for 16 min, load 0.5, 5000 MB of memory and 5000 MB of disk free"}
+	if got := defaults().decide(t, away(nil)); got != want {
+		t.Errorf("%+v", got)
+	}
+}
+
+// change is a change to the report, or to what decide takes besides.
+type change struct {
+	seen map[string]value
+	args func(*args)
+}
+
+func seen(name string, v value) change { return change{seen: map[string]value{name: v}} }
+
+func with(f func(*args)) change { return change{args: f} }
+
+func (c change) apply() (args, map[string]value) {
+	a := defaults()
+	if c.args != nil {
+		c.args(&a)
+	}
+	return a, away(c.seen)
+}
+
+func TestWhatKeepsJobsWaiting(t *testing.T) {
+	for _, c := range []struct {
+		change change
+		why    string
+	}{
+		{seen("OwnerIdleSeconds", wholeValue(900)), "active 15 min ago"}, {seen("OwnerIdleSeconds", wholeValue(60)), "active 1 min ago"},
+		{seen("OwnerLoad", decimalValue(2.1)), "load is 2.1"}, {seen("OwnerLoad", none), "load is unknown"},
+		{seen("HostMemAvailableMb", wholeValue(300)), "300 MB of memory"}, {seen("HostMemAvailableMb", wholeValue(200)), "200 MB of memory"},
+		{seen("HostMemAvailableMb", none), "memory is unknown"}, {with(func(a *args) { a.draining = true }), "no more jobs"},
+		{with(func(a *args) { a.connected = false }), "no connection"}, {seen("NetworkMetered", boolValue(true)), "the network is metered"},
+	} {
+		a, s := c.change.apply()
+		d := a.decide(t, s)
+		if d.mayStart || d.mustLeave || d.mustDie || !strings.Contains(d.why, c.why) {
+			t.Errorf("%v: %+v", c.why, d)
+		}
+	}
+}
+
+func TestWhatMakesJobsLeave(t *testing.T) {
+	for _, c := range []struct {
+		change change
+		why    string
+	}{
+		{seen("OwnerIdleSeconds", wholeValue(59)), "active 59 s ago"}, {seen("OwnerIdleSeconds", none), "cannot be seen"},
+		{seen("OwnerGpuProcs", wholeValue(2)), "2 processes"}, {seen("OwnerGpuProcs", none), "cannot be seen"},
+		{seen("OwnerPaused", boolValue(true)), "paused"}, {seen("OwnerPaused", none), "cannot be seen"},
+		{seen("OwnerOnBattery", boolValue(true)), "battery"},
+		{seen("HostMemAvailableMb", wholeValue(199)), "199 MB of memory"}, {with(func(a *args) { a.disk = 1000 }), "1000 MB of disk"},
+		{with(func(a *args) { a.fault = "there is no network x" }), "no network x"},
+		{with(func(a *args) { a.limits = map[string]string{} }), "not configured"},
+	} {
+		a, s := c.change.apply()
+		d := a.decide(t, s)
+		if d.mayStart || !d.mustLeave || d.mustDie || !strings.Contains(d.why, c.why) {
+			t.Errorf("%v: %+v", c.why, d)
+		}
+	}
+}
+
+func TestANetworkNotKnownToBeMeteredIsNot(t *testing.T) {
+	for _, metered := range []value{boolValue(false), none} {
+		if !defaults().decide(t, away(map[string]value{"NetworkMetered": metered})).mayStart {
+			t.Errorf("%v", metered)
+		}
+	}
+}
+
+func TestWhatTheCacheMayStillTakeIsNotTheOwners(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("OWNER_DISK_MB", "3000", "CACHE_DISK_MB", "2000")
+	a.disk = 1001
+	if !a.decide(t, away(nil)).mayStart {
+		t.Error("1001 MB")
+	}
+	a.disk = 1000
+	if !a.decide(t, away(nil)).mustLeave {
+		t.Error("1000 MB")
+	}
+	a.limits["CACHE_DISK_MB"] = "lots"
+	if _, err := decide(away(nil), a.disk, a.fault, a.draining, a.limits, a.connected, a.now); err == nil {
+		t.Error("CACHE_DISK_MB that is not a number was read")
+	}
+}
+
+func TestCategories(t *testing.T) {
+	blocked := func(c change) []string {
+		a, s := c.apply()
+		return blockedBy(a.reasons(t, s))
+	}
+	if got := blocked(change{}); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+	both := func(a, b change) change {
+		out := change{seen: map[string]value{}, args: func(x *args) {
+			if a.args != nil {
+				a.args(x)
+			}
+			if b.args != nil {
+				b.args(x)
+			}
+		}}
+		for k, v := range a.seen {
+			out.seen[k] = v
+		}
+		for k, v := range b.seen {
+			out.seen[k] = v
+		}
+		return out
+	}
+	for _, c := range []struct {
+		change change
+		want   []string
+	}{
+		{both(seen("OwnerIdleSeconds", wholeValue(30)), seen("OwnerGpuProcs", wholeValue(1))), []string{"owner"}},
+		{seen("OwnerPaused", boolValue(true)), []string{"owner"}},
+		{both(seen("OwnerIdleSeconds", none), seen("OwnerLoad", none)), []string{"unseen"}},
+		{seen("HostMemAvailableMb", wholeValue(250)), []string{"memory"}},
+		{with(func(a *args) { a.disk = 10 }), []string{"disk"}},
+		{seen("OwnerLoad", decimalValue(3.0)), []string{"load"}},
+		{with(func(a *args) { a.fault = "no network x" }), []string{"fault"}},
+		{with(func(a *args) { a.connected = false }), []string{"vpn"}},
+		{with(func(a *args) { a.draining = true }), []string{"draining"}},
+		{with(func(a *args) { a.limits = map[string]string{} }), []string{"fault"}},
+		{seen("NetworkMetered", boolValue(true)), []string{"metered"}},
+		{both(seen("NetworkMetered", boolValue(true)), seen("OwnerOnBattery", boolValue(true))), []string{"owner", "metered"}},
+		{both(both(seen("OwnerIdleSeconds", wholeValue(120)), seen("HostMemAvailableMb", wholeValue(150))),
+			with(func(a *args) { a.draining = true })), []string{"memory", "owner", "draining"}},
+	} {
+		if got := blocked(c.change); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%v: %v, want %v", c.change.seen, got, c.want)
+		}
+	}
+}
+
+func TestWhatDecidesTheState(t *testing.T) {
+	first := func(c change) []htcep.Reason {
+		a, s := c.apply()
+		leave, wait := a.reasons(t, s)
+		return htcep.FirstBlocked(append(leave, wait...))
+	}
+	if got := first(change{}); got != nil {
+		t.Errorf("%v", got)
+	}
+	for _, c := range []struct {
+		change change
+		want   []htcep.Reason
+	}{
+		{change{seen: map[string]value{"OwnerIdleSeconds": wholeValue(120), "HostMemAvailableMb": wholeValue(250)}},
+			[]htcep.Reason{r("owner", "the owner was active 2 min ago"), r("memory", "only 250 MB of memory are free")}},
+		{change{seen: map[string]value{"OwnerIdleSeconds": wholeValue(120)}, args: func(a *args) { a.draining = true }},
+			[]htcep.Reason{r("draining", "no more jobs are wanted")}},
+		{change{seen: map[string]value{"OwnerLoad": none}, args: func(a *args) { a.draining, a.fault = true, "no network x" }},
+			[]htcep.Reason{r("fault", "no network x"), r("unseen", "the owner's load is unknown")}},
+	} {
+		if got := first(c.change); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%v", got)
+		}
+	}
+}
+
+func TestOwnerBack(t *testing.T) {
+	back := func(c change) bool {
+		a, s := c.apply()
+		a.draining = false
+		leave, _ := a.reasons(t, s)
+		return ownerBack(leave)
+	}
+	if back(change{}) {
+		t.Error("back while away")
+	}
+	for _, c := range []change{seen("OwnerIdleSeconds", wholeValue(59)), seen("OwnerIdleSeconds", none),
+		seen("OwnerGpuProcs", wholeValue(1)), seen("OwnerPaused", boolValue(true)), seen("OwnerOnBattery", boolValue(true))} {
+		if !back(c) {
+			t.Errorf("not back: %v", c.seen)
+		}
+	}
+	// Not the owner's: waiting for the owner to stay away, or what jobs must
+	// leave for otherwise.
+	for _, c := range []change{seen("OwnerIdleSeconds", wholeValue(120)), seen("OwnerLoad", decimalValue(3.0)),
+		seen("HostMemAvailableMb", wholeValue(150)), with(func(a *args) { a.disk = 10 }),
+		with(func(a *args) { a.fault = "no network x" })} {
+		if back(c) {
+			t.Errorf("back: %v", c.seen)
+		}
+	}
+}
+
+func TestWhatKillsJobs(t *testing.T) {
+	d := defaults().decide(t, away(map[string]value{"HostMemAvailableMb": wholeValue(99)}))
+	if d.mayStart || !d.mustLeave || !d.mustDie {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestAnOldReportSaysNothing(t *testing.T) {
+	text := "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
+	for _, c := range []struct {
+		fresh bool
+		want  []value
+	}{
+		{true, []value{boolValue(false), wholeValue(70), none, decimalValue(0.1), none, none, none, none}},
+		{false, []value{none, none, none, none, none, none, none, none}},
+	} {
+		got := seenByWatch(text, c.fresh)
+		for i, name := range fromWatch {
+			if got[name] != c.want[i] {
+				t.Errorf("fresh %v: %s = %v, want %v", c.fresh, name, got[name], c.want[i])
+			}
+		}
+	}
+}
+
+func TestOutput(t *testing.T) {
+	a := defaults()
+	s := away(map[string]value{"OwnerIdleSeconds": wholeValue(120), "HostUtcOffset": wholeValue(cst)})
+	leave, wait := a.reasons(t, s)
+	got := output(s, a.disk, a.decide(t, s), leave, wait)
+	want := "OwnerPaused = False\nOwnerIdleSeconds = 120\nOwnerGpuProcs = 0\nOwnerLoad = 0.5\nHostMemAvailableMb = 5000\n" +
+		"OwnerOnBattery = undefined\nNetworkMetered = undefined\nHostUtcOffset = -21600\nHostDiskFreeMb = 5000\n" +
+		"JobsMayStart = False\nJobsMustLeave = False\nOwnerBack = False\nJobsMustDie = False\n" +
+		"JobsReason = \"the owner was active 2 min ago\"\nJobsBlockedBy = \"owner\"\n" +
+		"JobsBlockedReason = \"the owner was active 2 min ago\"\n-\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestValuesOfAnyKind(t *testing.T) {
+	// Whatever the watcher writes for a name is read as what it is.
+	for _, c := range []struct {
+		seen map[string]value
+		why  string
+	}{
+		{map[string]value{"OwnerIdleSeconds": decimalValue(100.5)}, "the owner was active 1.0 min ago"},
+		{map[string]value{"OwnerIdleSeconds": boolValue(true)}, "the owner was active True s ago"},
+		{map[string]value{"OwnerLoad": wholeValue(3)}, "the owner's load is 3.0"},
+		{map[string]value{"HostMemAvailableMb": decimalValue(250.5)}, "only 250.5 MB of memory are free"},
+		{map[string]value{"OwnerPaused": wholeValue(5)}, "jobs are paused"},
+		{map[string]value{"OwnerLoad": boolValue(false)}, "idle for 16 min, load 0.0, 5000 MB of memory and 5000 MB of disk free"},
+	} {
+		if got := defaults().decide(t, away(c.seen)); got.why != c.why {
+			t.Errorf("%v: %q, want %q", c.seen, got.why, c.why)
+		}
+	}
+}
+
+func TestTheLogSaysWhatChanged(t *testing.T) {
+	may := decision{mayStart: true, why: "idle for 16 min"}
+	leave := decision{mustLeave: true, why: "the owner was active 3 s ago"}
+	wait := decision{why: "the network is metered"}
+	for _, c := range []struct {
+		log  string
+		d    decision
+		want string
+	}{
+		{"", may, "jobs may start: idle for 16 min"},
+		{"12/16/26 17:53:31 jobs may start: idle for 15 min\n", may, ""},
+		{"12/16/26 17:53:31 jobs may start: x\n12/16/26 17:53:36 jobs must leave: y\n", may, "jobs may start: idle for 16 min"},
+		{"12/16/26 17:53:31 jobs may start: x\n", leave, "jobs must leave: the owner was active 3 s ago"},
+		{"12/16/26 17:53:31 no job may start: x", wait, ""},
+		{"jobs may start: x\n", may, "jobs may start: idle for 16 min"}, // not after a time
+	} {
+		if got := logLine(c.log, c.d); got != c.want {
+			t.Errorf("%q, %+v: %q, want %q", c.log, c.d, got, c.want)
+		}
+	}
+}
+
+func TestAnswer(t *testing.T) {
+	in := inputs{
+		seen: away(map[string]value{"HostUtcOffset": wholeValue(cst)}), disk: 5000,
+		env:   testLimits("JOB_NETWORK", "vpn"),
+		fault: func(string) string { return "" },
+		vpn:   "Time = 1\nConnected = True\n",
+		now:   at(0, 12, 0, cst),
+	}
+	out, d, err := answer(in)
+	if err != nil || !d.mayStart || !strings.Contains(out, "JobsMayStart = True\n") {
+		t.Errorf("%q, %+v, %v", out, d, err)
+	}
+	in.vpn = "Connected = True\n"
+	if _, d, _ := answer(in); d.why != "the VPN has no connection to its other end" {
+		t.Errorf("not connected: %+v", d)
+	}
+	in.env["JOB_NETWORK"] = "bogus"
+	if _, d, _ := answer(in); !d.mustLeave || d.why != "this machine is not configured" {
+		t.Errorf("no network: %+v", d)
+	}
+}
