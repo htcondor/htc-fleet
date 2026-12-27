@@ -1,5 +1,5 @@
 // Command jobsocket serves the Docker socket of one component with
-// docker_jobs, as htc-zygote does, for tests/agent:
+// docker_jobs, as htc-zygote does, for tests/testagent:
 //
 //	jobsocket [-gpus] [-apparmor PROFILE] [-dir DIR] COMPONENT.json
 //

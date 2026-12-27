@@ -1,4 +1,4 @@
-# The settings of the chtc-spark releases, in the format of HTCondor's param_info.in. tools/release
+# The settings of the chtc-spark releases, in the format of HTCondor's param_info.in. htc-ep-release
 # writes them into release.json. values= lists what a setting may be; pattern= is a regular
 # expression for the whole value; type=expr is a ClassAd expression that may refer to itself.
 # A change of a setting with reload=true reloads the execution point's configuration; a change of

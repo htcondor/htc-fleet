@@ -202,12 +202,10 @@ func TestTheVPNReleaseHasNoOtherNetworkForJobs(t *testing.T) {
 	eq(t, []any{jobs["networks"], jobs["dns"]}, []any{[]string{"none", "chtc-vpn"}, []string{"10.77.0.1"}})
 }
 
-// wrapperHas reports whether the docker wrapper's source has text, in the
-// image's files or in its Go package.
+// wrapperHas reports whether the docker wrapper's source has text.
 func wrapperHas(t *testing.T, text string) bool {
 	t.Helper()
 	sources, _ := filepath.Glob("../dockerwrap/*.go") //nolint:errcheck // a fixed pattern
-	sources = append(sources, "../files/docker")
 	for _, s := range sources {
 		if strings.HasSuffix(s, "_test.go") {
 			continue
