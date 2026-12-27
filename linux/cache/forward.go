@@ -29,7 +29,7 @@ func forward(r io.Reader, out io.Writer) {
 				count = 1
 			}
 			minute = now
-			line := logs.Clean("pelican", strings.TrimRight(decode(raw), "\n"))
+			line := logs.Clean("pelican", strings.ToValidUTF8(strings.TrimRight(string(raw), "\n"), "\uFFFD"))
 			if line != "" && count <= perMinute {
 				_, _ = fmt.Fprintf(out, "pelican: %s\n", line)
 			}

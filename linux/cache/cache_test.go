@@ -6,11 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,13 +37,13 @@ func shortDir(t *testing.T) string {
 
 type seen struct {
 	method, path string
-	headers      map[string]string
+	headers      http.Header
 }
 
 // pelican is Pelican's side of the socket: it has some objects and can
 // download others.
 type pelican struct {
-	ln      net.Listener
+	srv     *http.Server
 	have    map[string]int64
 	offered map[string]int64
 	mu      sync.Mutex
@@ -56,17 +57,10 @@ func newPelican(t *testing.T, path string) *pelican {
 		t.Fatal(err)
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
-	p := &pelican{ln: ln, have: map[string]int64{"/public/here": 5}, offered: map[string]int64{"/public/small": 5, "/public/large": 300 * mb}}
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go p.answer(c)
-		}
-	}()
-	t.Cleanup(func() { _ = ln.Close() })
+	p := &pelican{have: map[string]int64{"/public/here": 5, "/public/cut": 10}, offered: map[string]int64{"/public/small": 5, "/public/large": 300 * mb}}
+	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: time.Minute}
+	go func() { _ = p.srv.Serve(ln) }()
+	t.Cleanup(func() { _ = p.srv.Close() })
 	return p
 }
 
@@ -76,58 +70,36 @@ func (p *pelican) Seen() []seen {
 	return slices.Clone(p.seen)
 }
 
-func (p *pelican) answer(c net.Conn) {
-	defer func() { _ = c.Close() }()
-	r := bufio.NewReader(c)
-	first, err := r.ReadString('\n')
-	if err != nil {
-		return
-	}
-	words := strings.Fields(first)
-	if len(words) != 3 {
-		return
-	}
-	method, path := words[0], words[1]
-	headers := map[string]string{}
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			break
-		}
-		name, value, _ := strings.Cut(line, ": ")
-		if name != "Host" && name != "Connection" {
-			headers[name] = value
-		}
-	}
+func (p *pelican) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := r.Header.Clone()
+	h.Del("Connection")
 	p.mu.Lock()
-	p.seen = append(p.seen, seen{method, path, headers})
-	size, ok := p.have[path]
-	if !ok && headers["Cache-Control"] == "only-if-cached" {
+	p.seen = append(p.seen, seen{r.Method, r.RequestURI, h})
+	size, ok := p.have[r.URL.Path]
+	if !ok && r.Header.Get("Cache-Control") == "only-if-cached" {
 		p.mu.Unlock()
-		empty200(c, 504, 0)
+		w.WriteHeader(http.StatusGatewayTimeout)
 		return
 	}
 	if !ok {
-		size, ok = p.offered[path]
+		size, ok = p.offered[r.URL.Path]
 	}
 	p.mu.Unlock()
 	switch {
 	case !ok:
-		empty200(c, 404, 0)
-	case method != "GET":
-		empty200(c, 200, size)
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method != http.MethodGet:
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	case r.URL.Path == "/public/cut":
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "hel")
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
 	default:
-		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nTrailer: X-Transfer-Status\r\nTransfer-Encoding: chunked\r\n\r\n"+
-			"5\r\nhello\r\n0\r\nX-Transfer-Status: 200: OK\r\n\r\n")
+		w.Header().Set("Trailer", "X-Transfer-Status")
+		_, _ = io.WriteString(w, "hello")
+		w.Header().Set("X-Transfer-Status", "200: OK")
 	}
-}
-
-func empty200(c net.Conn, status int, size int64) {
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n", status, phrase(status), size)
 }
 
 type doorTest struct {
@@ -150,8 +122,15 @@ func newDoorTest(t *testing.T) *doorTest {
 	return &doorTest{t: t, path: filepath.Join(dir, "door"), pelican: p, door: d}
 }
 
-// ask is the whole answer to a request.
-func (d *doorTest) ask(method, target string, headers ...string) []byte {
+// answer is the door's answer to a request.
+type answer struct {
+	status  int
+	body    string
+	trailer http.Header
+}
+
+// ask is the answer to a request.
+func (d *doorTest) ask(method, target string, headers ...string) answer {
 	var dialer net.Dialer
 	c, err := dialer.DialContext(context.Background(), "unix", d.path)
 	if err != nil {
@@ -160,38 +139,65 @@ func (d *doorTest) ask(method, target string, headers ...string) []byte {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
 	request := strings.Join(append([]string{method + " " + target + " HTTP/1.1", "Host: x"}, append(headers, "", "")...), "\r\n")
-	if _, err := c.Write(latin1Bytes(request)); err != nil {
+	if _, err := io.WriteString(c, request); err != nil {
 		d.t.Fatal(err)
 	}
-	b, err := io.ReadAll(c)
+	resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: method})
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	return b
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return answer{resp.StatusCode, string(body), resp.Trailer}
 }
 
 func (d *doorTest) status(method, target string, headers ...string) int {
-	f := strings.Fields(string(d.ask(method, target, headers...)))
-	if len(f) < 2 {
-		return 0
-	}
-	n, _ := strconv.Atoi(f[1])
-	return n
+	return d.ask(method, target, headers...).status
 }
 
 func TestTheAnswerIsHandedOnWithItsTrailer(t *testing.T) {
 	d := newDoorTest(t)
 	for _, target := range []string{"/public/here", "/public/small"} {
-		if got := d.ask("GET", target); !bytes.HasSuffix(got, []byte("\r\n\r\n5\r\nhello\r\n0\r\nX-Transfer-Status: 200: OK\r\n\r\n")) {
-			t.Errorf("%s: %q", target, got)
+		if a := d.ask("GET", target); a.status != 200 || a.body != "hello" || a.trailer.Get("X-Transfer-Status") != "200: OK" {
+			t.Errorf("%s: %+v", target, a)
 		}
+	}
+}
+
+func TestAPartIsNotHandedOnAsTheWhole(t *testing.T) {
+	d := newDoorTest(t)
+	var dialer net.Dialer
+	c, err := dialer.DialContext(context.Background(), "unix", d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = io.WriteString(c, "GET /public/cut HTTP/1.1\r\nHost: x\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err == nil {
+		t.Errorf("%q, with no error", body)
+	}
+}
+
+func TestPelicanGetsThePathOfTheObject(t *testing.T) {
+	d := newDoorTest(t)
+	d.ask("HEAD", "/public/./x/../a%20b//c%3Fd?e=f")
+	if got := d.pelican.Seen(); len(got) != 1 || got[0].path != "/public/a%20b/c%3Fd" {
+		t.Errorf("%v", got)
 	}
 }
 
 func TestWhatIsCachedIsNotLookedForElsewhere(t *testing.T) {
 	d := newDoorTest(t)
 	d.ask("GET", "/public/here", "Range: bytes=1-")
-	want := []seen{{"HEAD", "/public/here", map[string]string{"Cache-Control": "only-if-cached"}}, {"GET", "/public/here", map[string]string{"Range": "bytes=1-"}}}
+	want := []seen{{"HEAD", "/public/here", http.Header{"Cache-Control": {"only-if-cached"}}}, {"GET", "/public/here", http.Header{"Range": {"bytes=1-"}}}}
 	if got := d.pelican.Seen(); !sameSeen(got, want) {
 		t.Errorf("%v", got)
 	}
@@ -199,7 +205,7 @@ func TestWhatIsCachedIsNotLookedForElsewhere(t *testing.T) {
 
 func sameSeen(a, b []seen) bool {
 	return slices.EqualFunc(a, b, func(x, y seen) bool {
-		return x.method == y.method && x.path == y.path && maps.Equal(x.headers, y.headers)
+		return x.method == y.method && x.path == y.path && maps.EqualFunc(x.headers, y.headers, slices.Equal)
 	})
 }
 
@@ -207,7 +213,7 @@ func TestPelicanGetsOnlyTheHeadersThatAreKnown(t *testing.T) {
 	d := newDoorTest(t)
 	d.ask("HEAD", "/public/here?x=y", "Cookie: a", "X-Forwarded-For: 1.2.3.4", "X-Pelican-JobId: x", "X-Pelican-Timeout: 9.5s",
 		"TE: trailers", "X-Transfer-Status: true", "Cache-Control: no-store", "Range: bytes=0-1,5-6")
-	want := []seen{{"HEAD", "/public/here", map[string]string{"X-Pelican-Timeout": "9.5s", "TE": "trailers", "X-Transfer-Status": "true"}}}
+	want := []seen{{"HEAD", "/public/here", http.Header{"X-Pelican-Timeout": {"9.5s"}, "Te": {"trailers"}, "X-Transfer-Status": {"true"}}}}
 	if got := d.pelican.Seen(); !sameSeen(got, want) {
 		t.Errorf("%v", got)
 	}
@@ -224,6 +230,7 @@ func TestWhatIsRefused(t *testing.T) {
 		{403, "GET", "/public/here?authz=x", nil}, {403, "GET", "/public/here?a=b&authz=", nil},
 		{403, "GET", "/pelican/api/v1.0/evict?path=/public/here", nil}, {403, "GET", "//pelican/./api/v1.0/prestage", nil},
 		{403, "GET", "/a/..%2fpelican/%61pi/v1.0/prestage", nil}, {403, "GET", "/api/v1.0/health", nil},
+		{403, "GET", "/PELICAN/ap%C4%B1", nil}, {403, "GET", "http://x/api", nil},
 		{403, "PROPFIND", "/public", []string{"Depth: 1"}}, {403, "PROPFIND", "/public", nil},
 		{400, "GET", "/public/here", []string{"Content-Length: 3"}}, {400, "GET", "/public/a%0d%0ab", nil}, {400, "GET", "/public/%ff", nil},
 		{400, "GET", "public", nil},
@@ -310,9 +317,44 @@ func TestADownloadWhoseClientWentAwayCountsUntilItIsCached(t *testing.T) {
 	}
 }
 
+func TestAtMost64ConnectionsAtOnce(t *testing.T) {
+	d := newDoorTest(t)
+	dial := func() net.Conn {
+		var dialer net.Dialer
+		c, err := dialer.DialContext(context.Background(), "unix", d.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c
+	}
+	var held []net.Conn
+	for range connections {
+		held = append(held, dial())
+	}
+	if n, err := dial().Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("one too many: %d, %v", n, err)
+	}
+	_ = held[0].Close()
+	for tries := 0; ; tries++ {
+		c := dial()
+		_, _ = io.WriteString(c, "HEAD /public/here HTTP/1.1\r\nHost: x\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "HEAD"})
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if tries == 100 {
+			t.Fatalf("once one is closed: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestWithoutPelican(t *testing.T) {
 	d := newDoorTest(t)
-	_ = d.pelican.ln.Close()
+	_ = d.pelican.srv.Close()
 	if got := d.status("GET", "/public/here"); got != 503 {
 		t.Errorf("%d", got)
 	}
@@ -544,8 +586,8 @@ func TestWithoutTheProgram(t *testing.T) {
 	if c.entrance != nil {
 		_ = c.entrance.Close()
 	}
-	if got := pyError(err); got != "[Errno 2] No such file or directory: 'pelican-server'" {
-		t.Errorf("%v: %s", err, got)
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("%v", err)
 	}
 }
 

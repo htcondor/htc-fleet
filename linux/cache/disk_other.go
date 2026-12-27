@@ -2,8 +2,11 @@
 
 package cache
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 func device(string) (uint64, error) { return 0, errors.New("no devices here") }
 
-func blocks(string) int64 { return 0 }
+func blocks(os.FileInfo) int64 { return 0 }
