@@ -275,7 +275,8 @@ func TestDecide(t *testing.T) {
 		t.Errorf("metered: %+v", o)
 	}
 	r := Owner{IdleSeconds: -1, Load: -1, Sessions: 2}.Report()
-	if r.Text() != "OwnerIdleSeconds = undefined\nOwnerLoad = undefined\nOwnerOnBattery = False\nNetworkMetered = False\nSessions = 2\n" {
+	if r.Text() != "OwnerIdleSeconds = undefined\nOwnerLoad = undefined\nOwnerOnBattery = False\nNetworkMetered = False\nSessions = 2\n"+
+		"GPUMeasurementOK = False\nGPUMeasurementReason = the GPU is not measured\n" {
 		t.Error(r.Text())
 	}
 	if r := (Owner{Metered: true}).Report(); !strings.Contains(r.Text(), "\nNetworkMetered = True\n") {
