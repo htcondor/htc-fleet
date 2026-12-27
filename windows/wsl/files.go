@@ -20,7 +20,8 @@ const LinkProgram = "/usr/lib/htc-wsl/htc-wsl-link"
 // generated starts each file that htc-wsl writes.
 const generated = "# Written by htc-wsl from its settings each time it starts the distribution. Do not edit.\n"
 
-// DistroConf is the distribution's /etc/wsl.conf. Nothing in it is a setting.
+// DistroConf is the distribution's /etc/wsl.conf. Nothing in it is a setting:
+// gpuSupport in .wslconfig decides whether there is a GPU.
 func DistroConf() string {
 	return generated + `[boot]
 systemd=true
@@ -31,7 +32,7 @@ mountFsTab=false
 enabled=false
 appendWindowsPath=false
 [gpu]
-enabled=false
+enabled=true
 [user]
 default=root
 `
@@ -54,7 +55,8 @@ func VMConfig(s *Settings, totalMB int) string {
 	fmt.Fprintf(&b, "swap=%dMB\n", s.SwapMB)
 	fmt.Fprintf(&b, "defaultVhdSize=%dGB\n", s.DiskGB)
 	fmt.Fprintf(&b, "vmIdleTimeout=%d\n", s.VMIdleTimeout)
-	b.WriteString("networkingMode=nat\nlocalhostForwarding=false\nguiApplications=false\nnestedVirtualization=false\ngpuSupport=false\n")
+	b.WriteString("networkingMode=nat\nlocalhostForwarding=false\nguiApplications=false\nnestedVirtualization=false\n")
+	fmt.Fprintf(&b, "gpuSupport=%t\n", s.GPU)
 	b.WriteString("[general]\n")
 	fmt.Fprintf(&b, "instanceIdleTimeout=%d\n", s.InstanceIdleTimeout)
 	b.WriteString("[experimental]\n")

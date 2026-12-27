@@ -47,10 +47,11 @@ func TestSettingsDefaults(t *testing.T) {
 	}
 	if !s.WhileLoggedIn || s.OnBattery || !s.KeepAwake || !s.UsersMayPause || s.SelfUpdate || s.MemoryMB != 0 ||
 		s.Processors != 0 || s.SwapMB != 0 || s.DiskGB != 64 || s.MemoryReclaim != "dropCache" ||
-		s.VMIdleTimeout != 60000 || s.InstanceIdleTimeout != -1 {
+		s.VMIdleTimeout != 60000 || s.InstanceIdleTimeout != -1 || !s.GPU {
 		t.Errorf("%+v", s)
 	}
-	if !strings.Contains(s.Text(), "# from the default\nZYGOTE_WSL_DISK_GB = 64\n") {
+	if !strings.Contains(s.Text(), "# from the default\nZYGOTE_WSL_DISK_GB = 64\n") ||
+		!strings.Contains(s.Text(), "# from the default\nZYGOTE_WSL_GPU = True\n") {
 		t.Error(s.Text())
 	}
 }
@@ -80,6 +81,7 @@ func TestSettingsRefusals(t *testing.T) {
 		"unknown":    "ZYGOTE_WSL_MEMORY = 1\n",
 		"subsystem":  "ZYGOTE.ZYGOTE_WSL_MEMOR_MB = 1\n",
 		"boolean":    "ZYGOTE_WSL_ON_BATTERY = yes\n",
+		"gpu":        "ZYGOTE_WSL_GPU = 1\n",
 		"small":      "ZYGOTE_WSL_MEMORY_MB = 12\n",
 		"word":       "ZYGOTE_WSL_DISK_GB = lots\n",
 		"reclaim":    "ZYGOTE_WSL_MEMORY_RECLAIM = sometimes\n",
@@ -133,11 +135,23 @@ func TestWSLConfig(t *testing.T) {
 	if strings.Contains(text, "processors=") {
 		t.Error(text)
 	}
+	if !strings.Contains(text, "\ngpuSupport=true\n") {
+		t.Error(text)
+	}
 	s.Processors, s.MemoryMB = 4, 2048
 	if text := VMConfig(s, 16384); !strings.Contains(text, "memory=2048MB\nprocessors=4\n") {
 		t.Error(text)
 	}
-	for _, want := range []string{"systemd=true", "[automount]\nenabled=false", "[interop]\nenabled=false", "default=root"} {
+	w := newConfWorld(t)
+	w.write("50-site.conf", "ZYGOTE_WSL_GPU = false\n")
+	if s, err = Load(w.p); err != nil {
+		t.Fatal(err)
+	}
+	if text := VMConfig(s, 16384); !strings.Contains(text, "\ngpuSupport=false\n") || strings.Contains(text, "gpuSupport=true") {
+		t.Error(text)
+	}
+	// The distribution always lets programs at the GPU; .wslconfig decides whether there is one.
+	for _, want := range []string{"systemd=true", "[automount]\nenabled=false", "[interop]\nenabled=false", "[gpu]\nenabled=true\n", "default=root"} {
 		if !strings.Contains(DistroConf(), want) {
 			t.Error(want)
 		}

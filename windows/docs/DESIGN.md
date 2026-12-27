@@ -51,6 +51,7 @@ The settings are HTCondor configuration: `C:\ProgramData\htc-fleet\htc-fleet.con
 | `ZYGOTE_WSL_MEMORY_RECLAIM` | `dropCache` | `disabled`, `gradual` or `dropCache`: how the virtual machine gives cached memory back |
 | `ZYGOTE_WSL_VM_IDLE_TIMEOUT` | `60000` | Milliseconds that the virtual machine runs without a distribution |
 | `ZYGOTE_WSL_INSTANCE_IDLE_TIMEOUT` | `-1` | Milliseconds that the distribution runs without a WSL command; `-1` is forever |
+| `ZYGOTE_WSL_GPU` | `True` | `False`: the virtual machine has no GPU, whatever the owner sets |
 
 An empty value is the default. Each of these files is copied into the distribution when `htc-wsl` starts and within 30 seconds of a change: `htc-fleet.conf` as `/etc/htc-zygote/config.d/20-windows-00-htc-fleet.conf`, and `config.d\NAME` as `20-windows-10-NAME`. htc-zygote reads them as on Linux, `FLEETD_URL` and `FLEET_RELEASE_KEYS` among them, and leaves the `ZYGOTE_WSL_` settings to `htc-wsl`. The certificate authorities of `AUTH_SSL_CLIENT_CAFILE` go to `/etc/htc-zygote/windows-ca.pem`, and `20-windows-90-ca.conf` names that file for htc-zygote, after the files from Windows; both go when the setting does. `htc-wsl`'s own reports to fleetd trust them too. The release's settings (`StartIdleTime`, `HTC_EP_JOB_NETWORK` and the others of `spark/release/variables.info`) are set in the machine's profile in fleetd.
 
@@ -80,7 +81,7 @@ mountFsTab=false
 enabled=false
 appendWindowsPath=false
 [gpu]
-enabled=false
+enabled=true
 [user]
 default=root
 ```
@@ -98,7 +99,7 @@ networkingMode=nat
 localhostForwarding=false
 guiApplications=false
 nestedVirtualization=false
-gpuSupport=false
+gpuSupport=<ZYGOTE_WSL_GPU>
 [general]
 instanceIdleTimeout=<ZYGOTE_WSL_INSTANCE_IDLE_TIMEOUT>
 [experimental]

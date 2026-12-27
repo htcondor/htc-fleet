@@ -51,6 +51,7 @@ settings change that:
 | `ZYGOTE_WSL_KEEP_AWAKE` | `True` | Keep the PC awake while a job runs |
 | `ZYGOTE_WSL_MEMORY_MB` | half the PC's memory | Memory for jobs |
 | `ZYGOTE_WSL_PROCESSORS` | all | Processors for jobs |
+| `ZYGOTE_WSL_GPU` | `True` | `False`: jobs never get the GPU, whatever the PC's page says |
 
 A PC that sleeps takes no jobs; its power plan sets when it sleeps.
 
