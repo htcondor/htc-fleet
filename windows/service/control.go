@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -209,10 +210,32 @@ func (s *Service) status() []string {
 	default:
 		out = append(out, "Owner: here ("+s.reason+")")
 	}
+	if s.known {
+		out = append(out, gpuStatus(s.gpu)...)
+	}
 	if s.vmStale || s.state.known && !s.state.wslConfCurrent {
 		out = append(out, "Restart: waiting for jobs to finish, for new settings")
 	}
 	return out
+}
+
+// gpuStatus is the owner's use of the GPU, for "htc-wsl status".
+func gpuStatus(g wsl.GPU) []string {
+	switch {
+	case !g.Lent:
+		return []string{"GPU: not lent (" + g.Reason + ")"}
+	case !g.OK:
+		return []string{"GPU: lent; whether the owner uses it cannot be told (" + g.Reason + ")"}
+	}
+	out := []string{fmt.Sprintf("GPU: lent; the owner last used it %s ago", time.Duration(g.IdleSeconds)*time.Second)}
+	if g.FullScreen {
+		out = append(out, "  A program is full screen")
+	}
+	return append(out,
+		fmt.Sprintf("  Owner's load: %.2f over a minute, %.2f at most (%s); video %.2f", g.Load, g.LoadPeak,
+			cmp.Or(g.Engine, "no engine"), g.VideoLoad),
+		fmt.Sprintf("  Memory: the owner's %d MB, the jobs' %d MB, of %d MB", g.MemoryMB, g.FleetMemoryMB, g.TotalMemoryMB),
+		fmt.Sprintf("  Jobs' load: %.2f", g.FleetLoad))
 }
 
 var urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)

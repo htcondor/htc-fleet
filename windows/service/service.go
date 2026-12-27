@@ -101,6 +101,7 @@ type Service struct {
 	heard     time.Time // when a link last said something
 	reason    string    // why the owner counts as here, as last logged
 	known     bool      // whether reason is known yet
+	gpu       wsl.GPU   // the owner's use of the GPU, as last reported
 	nextID    int
 	waiters   map[string]*waiter
 	distress  time.Time     // when fleetd may hear of the link again
@@ -489,7 +490,7 @@ func (s *Service) reports(settings *wsl.Settings) []*wsl.Report {
 	owner := s.P.Owner(settings)
 	s.mu.Lock()
 	changed := !s.known || owner.Reason != s.reason
-	s.reason, s.known = owner.Reason, true
+	s.reason, s.known, s.gpu = owner.Reason, true, owner.GPU
 	s.mu.Unlock()
 	if changed {
 		if owner.Reason == "" {
