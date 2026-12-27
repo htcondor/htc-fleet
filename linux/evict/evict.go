@@ -24,9 +24,10 @@ var jobs = "/host/cgroup/htc-jobs.slice"
 
 // daemons are what keeps running, as the kernel shortens their names. The
 // startd must tell the job's access point that the job is gone, or it waits
-// out a lease of 40 minutes.
+// out a lease of 40 minutes. A program here run as "htc-ep NAME", not by its
+// link, is named htc-ep.
 var daemons = map[string]bool{
-	"ep": true, "evict": true, "logs": true, "vpn-check": true, "sleep": true, "condor_master": true,
+	"ep": true, "evict": true, "logs": true, "vpn-check": true, "htc-ep": true, "sleep": true, "condor_master": true,
 	"condor_procd": true, "condor_shared_p": true, "condor_startd": true, "htc-ccb": true,
 }
 
