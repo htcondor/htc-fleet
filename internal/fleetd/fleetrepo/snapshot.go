@@ -223,6 +223,35 @@ func Parse(commit string, files map[string][]byte, trusted []*mldsa.PublicKey) (
 	return ParseFor(commit, files, trusted, "", time.Now())
 }
 
+// readConfProfiles reads each profile in HTCondor configuration on its own,
+// by name.
+func readConfProfiles(files map[string][]byte) map[string]*confProfile {
+	confs := map[string]*confProfile{}
+	for file, data := range files {
+		if base, ok := strings.CutPrefix(file, profileDir); ok && path.Ext(base) == confExt {
+			confs[strings.TrimSuffix(base, confExt)] = readConfProfile(data)
+		}
+	}
+	return confs
+}
+
+// parseProfile reads the profile in file, and finds its release.
+func parseProfile(name, ext, file string, confs map[string]*confProfile, files map[string][]byte,
+	releases map[string]*Release) (*Profile, *Release, error) {
+	if ext == confExt {
+		return parseConfProfile(name, confs, files, releases)
+	}
+	p := &Profile{}
+	if err := strict(files[file], p); err != nil {
+		return nil, nil, err
+	}
+	r := releases[p.Release]
+	if r == nil {
+		return nil, nil, fmt.Errorf("release %q is not in this commit", p.Release)
+	}
+	return p, r, nil
+}
+
 // ParseFor checks a commit's files and returns what they hold, for the
 // service at the address, at now: each release is signed by one of trusted,
 // or by a key that an endorsement of the commit endorses for its name. The
@@ -283,12 +312,7 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, Endorsed: d}
 	}
 	forms := map[string]string{} // the file of each profile
-	confs := map[string]*confProfile{}
-	for _, file := range names {
-		if base, ok := strings.CutPrefix(file, profileDir); ok && path.Ext(base) == confExt {
-			confs[strings.TrimSuffix(base, confExt)] = readConfProfile(files[file])
-		}
-	}
+	confs := readConfProfiles(files)
 	for _, file := range names {
 		base, ok := strings.CutPrefix(file, profileDir)
 		if !ok {
@@ -306,26 +330,12 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 			continue
 		}
 		forms[name] = file
-		var p *Profile
-		var r *Release
-		if ext == confExt {
-			var err error
-			if p, r, err = parseConfProfile(name, confs, files, s.Releases); err != nil {
-				bad(file, err)
-				continue
-			}
-		} else {
-			p = &Profile{}
-			if err := strict(files[file], p); err != nil {
-				bad(file, err)
-				continue
-			}
-			if r = s.Releases[p.Release]; r == nil {
-				bad(file, fmt.Errorf("release %q is not in this commit", p.Release))
-				continue
-			}
+		p, r, err := parseProfile(name, ext, file, confs, files, s.Releases)
+		if err != nil {
+			bad(file, err)
+			continue
 		}
-		if err := p.check(r.Release); err != nil {
+		if err = p.check(r.Release); err != nil {
 			bad(file, err)
 			continue
 		}
