@@ -164,9 +164,52 @@ class Decide(unittest.TestCase):
 
     def test_an_old_report_says_nothing(self):
         text = "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
-        for uptime, want in ((110, [False, 70, None, 0.1, None, None, None, None]), (200, [None] * 8)):
+        for uptime, want in ((110, [False, 70, None, 0.1] + [None] * 6), (200, [None] * 10)):
             with mock.patch.object(cs, "read", return_value=text), mock.patch.object(cs, "uptime", return_value=uptime):
                 self.assertEqual(list(probe.seen_by_watch().values()), want)
+
+
+class GpuJobs(unittest.TestCase):
+    """In WSL, jobs with the GPU that Windows lends wait for Windows to say the owner leaves it free."""
+
+    LIMITS = {"IDLE_SECONDS": "900"}
+
+    def test_what_cannot_be_seen_counts_as_use(self):
+        for seen in ({}, {"OwnerGPUIdleSeconds": 5000, "GPUMeasurementOK": None},
+                     {"OwnerGPUIdleSeconds": 5000, "GPUMeasurementOK": False},
+                     {"OwnerGPUIdleSeconds": None, "GPUMeasurementOK": True}):
+            self.assertEqual(probe.gpu_jobs(seen, self.LIMITS), (False, True, "the owner's use of the GPU cannot be seen"), seen)
+
+    def test_the_owners_use(self):
+        for idle, want in ((10, (False, True, "the owner used the GPU 10 s ago")),
+                           (600, (False, False, "the owner used the GPU 10 min ago")),
+                           (901, (True, False, "the owner has not used the GPU for 15 min"))):
+            self.assertEqual(probe.gpu_jobs({"OwnerGPUIdleSeconds": idle, "GPUMeasurementOK": True}, self.LIMITS), want)
+        self.assertEqual(probe.gpu_jobs({"OwnerGPUIdleSeconds": 901, "GPUMeasurementOK": True}, {})[:2], (False, True))
+
+    def output(self, dxg, shared):
+        report = ("OwnerPaused = False\nOwnerIdleSeconds = 4000\nOwnerGpuProcs = 0\nOwnerLoad = 0.1\n"
+                  "HostMemAvailableMb = 9000\nTime = 100\n")
+        files = {cs.SHARED + "/owner": report, cs.LIMITS: f"SHARE_GPU = {shared}\n"}
+        env = {"IDLE_SECONDS": "900", "OWNER_DISK_MB": "1", "START_FREE_MB": "1", "EVICT_FREE_MB": "1",
+               "HURRY_FREE_MB": "1", "JOB_NETWORK": "none"}
+        out = io.StringIO()
+        with mock.patch.object(cs, "read", side_effect=files.get), mock.patch.object(cs, "uptime", return_value=101), \
+                mock.patch.object(cs.os.path, "exists", side_effect=lambda p: dxg and p == "/dev/dxg"), \
+                mock.patch.object(cs, "program", return_value=mock.Mock(machine_fault=lambda s: None)), \
+                mock.patch.object(cs, "log"), mock.patch.object(probe, "disk_free_mb", return_value=10**6), \
+                mock.patch.dict(probe.os.environ, env, clear=True), mock.patch("sys.stdout", out):
+            probe.main()
+        return out.getvalue()
+
+    def test_only_where_the_gpu_is_shared(self):
+        out = self.output(True, "true")
+        self.assertIn('GpuJobsMayStart = False\nGpuJobsMustLeave = True\nGpuJobsReason = "the owner\'s use of the GPU cannot be seen"\n-\n', out)
+        self.assertIn("JobsMayStart = True\n", out, "jobs without the GPU run")
+        for dxg, shared in ((True, "false"), (False, "true")):
+            out = self.output(dxg, shared)
+            self.assertNotIn("GpuJobs", out)
+            self.assertTrue(out.endswith("\n-\n"))
 
 
 class FarEnd(unittest.TestCase):

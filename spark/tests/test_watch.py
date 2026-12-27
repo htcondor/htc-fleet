@@ -192,15 +192,26 @@ class WindowsOwner(unittest.TestCase):
         text = ("OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nNetworkMetered = True\n"
                 "Sessions = 1\nTime = 95.5\n")
         self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 600, "OwnerLoad": 0.25, "OwnerOnBattery": False,
-                                            "NetworkMetered": True})
+                                            "NetworkMetered": True, "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None})
+
+    def test_the_owners_use_of_the_gpu(self):
+        """What htc-wsl is to report of the owner's use of the GPU, when it measures it."""
+        base = "OwnerIdleSeconds = 600\nTime = 99\n"
+        for lines, idle, ok in (("OwnerGPUIdleSeconds = 1834\nGPUMeasurementOK = True\n", 1834, True),
+                                ("OwnerGPUIdleSeconds = 0\nGPUMeasurementOK = False\n", 0, False),
+                                ("OwnerGPUIdleSeconds = -1\nGPUMeasurementOK = true\n", None, None),
+                                ("", None, None)):
+            got = self.owner(base + lines)
+            self.assertEqual((got["OwnerGPUIdleSeconds"], got["GPUMeasurementOK"]), (idle, ok), lines)
 
     def test_undefined_values(self):
         text = "OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"
         self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 0, "OwnerLoad": None, "OwnerOnBattery": True,
-                                            "NetworkMetered": None})
+                                            "NetworkMetered": None, "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None})
 
     def test_missing_old_or_from_the_future_is_unknown(self):
-        unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None}
+        unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None,
+                   "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None}
         for text in (None, "OwnerIdleSeconds = 600\nTime = 80\n", "OwnerIdleSeconds = 600\nTime = 101\n",
                      "OwnerIdleSeconds = 600\n", "OwnerIdleSeconds = 600\nTime = soon\n"):
             self.assertEqual(self.owner(text), unknown, text)

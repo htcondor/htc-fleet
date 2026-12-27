@@ -137,11 +137,15 @@ class Release(unittest.TestCase):
         self.assertNotIn("HTC_EP_SHARE_GPU", spark["variables"])
 
     def test_the_wsl_releases_gpu(self):
-        """HTCondor counts the GPU only where the owner shares it."""
+        """The Spark's policy is untouched; a PC runs jobs without the GPU too, and jobs with it only as
+        owner-probe allows."""
         out, _ = self.write("u", "--wsl")
         with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nendif\n", text)
+        self.assertIn("\nWantsThisMachine = (TARGET.is_resumable ?: False)\n", text)
+        self.assertIn("\nSTART = ($(START)) && ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\n", text)
+        self.assertIn("\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False)\n", text)
         with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
             self.assertIn("((TARGET.RequestGPUs ?: 0) > 0 || (MY.TotalGPUs ?: 0) == 0))", f.read())
 
