@@ -11,8 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/htcondor/htc-fleet/linux/firewall"
 	"golang.org/x/sys/unix"
+
+	"github.com/htcondor/htc-fleet/linux/firewall"
 )
 
 // From linux/rtnetlink.h and linux/netfilter/nfnetlink.h

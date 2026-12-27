@@ -13,18 +13,18 @@
 package ownerprobe
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
 	"math/big"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/htcondor/htc-fleet/linux/dockerwrap"
 
 	"github.com/htcondor/htc-fleet/internal/lending"
 	"github.com/htcondor/htc-fleet/linux/htcep"
@@ -42,8 +42,6 @@ var limitNames = []string{"IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVI
 // busy is the OwnerLoad above which no job starts.
 const busy = 2.0
 
-// docker is the Docker client.
-const docker = "/usr/bin/docker"
 
 var days = [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
@@ -425,28 +423,12 @@ func decide(seen map[string]value, disk int64, fault string, draining bool, limi
 	}, nil
 }
 
-// machineFault is why no job may start at the moment, or "".
+// machineFault is why no job may start at the moment, or "". A report that
+// cannot be read is a fault too.
 func machineFault(network string) string {
-	if _, ok := htcep.BlockedNetworks(); !ok {
-		return "the firewall is not in place"
+	why, err := dockerwrap.MachineFault(network)
+	if why == "" && err != nil {
+		return err.Error()
 	}
-	if network == "vpn" {
-		if text, _ := htcep.Read(filepath.Join(htcep.Local, "vpn")); !htcep.Fresh(text, 15) {
-			return "the VPN is not running"
-		}
-	}
-	n := htcep.Networks[network]
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, docker, //nolint:gosec // the network's name is one of htcep.Networks' "network", "inspect", "-f",
-		`{{.Driver}} {{index .Options "com.docker.network.bridge.name"}}`, n.Name)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return "there is no network " + n.Name
-	}
-	if strings.TrimSpace(string(out)) == strings.TrimSpace(n.Driver+" "+n.Bridge) {
-		return ""
-	}
-	return "network " + n.Name + " is not ours"
+	return why
 }

@@ -6,48 +6,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
 // Addresses and networks are read as Python's ipaddress reads them, which
 // accepts what the settings and reports of earlier releases hold.
-
-// Repr is a string as Python's repr writes it, which is how the messages
-// that earlier releases wrote quote what they could not read.
-func Repr(s string) string {
-	q := '\''
-	if strings.ContainsRune(s, '\'') && !strings.ContainsRune(s, '"') {
-		q = '"'
-	}
-	var b strings.Builder
-	b.WriteRune(q)
-	for _, r := range s {
-		switch {
-		case r == q || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r < ' ' || r == 0x7f:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		case r < 0x7f || unicode.IsPrint(r):
-			b.WriteRune(r)
-		case r <= 0xff:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		case r <= 0xffff:
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
-		}
-	}
-	b.WriteRune(q)
-	return b.String()
-}
 
 // addr4 reads an IPv4 address in dotted decimal, each octet with no leading
 // zero.
@@ -158,7 +121,7 @@ func ParseAddr(s string) (netip.Addr, error) {
 	if a, ok := addr6(s); ok {
 		return a, nil
 	}
-	return netip.Addr{}, fmt.Errorf("%s does not appear to be an IPv4 or IPv6 address", Repr(s))
+	return netip.Addr{}, fmt.Errorf("%s does not appear to be an IPv4 or IPv6 address", Quote(s))
 }
 
 // ParseNetwork reads a network as Python's ipaddress.ip_network does with
@@ -187,7 +150,7 @@ func ParseNetwork(s string) (netip.Prefix, error) {
 			}
 		}
 	}
-	return netip.Prefix{}, fmt.Errorf("%s does not appear to be an IPv4 or IPv6 network", Repr(s))
+	return netip.Prefix{}, fmt.Errorf("%s does not appear to be an IPv4 or IPv6 network", Quote(s))
 }
 
 // prefixLength reads a prefix length of ASCII digits, leading zeros allowed.

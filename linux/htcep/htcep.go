@@ -163,7 +163,7 @@ func Registry(image string) (string, int) {
 func LocalName(image string) (string, error) {
 	ref, ok := ParseImage(image)
 	if !ok {
-		return "", fmt.Errorf("%s is not the name of an image", Repr(truncate(image, 200)))
+		return "", fmt.Errorf("%s is not the name of an image", Quote(Prefix(image, 200)))
 	}
 	path := ref.Path
 	if ref.Host != "" {
@@ -177,17 +177,6 @@ func LocalName(image string) (string, error) {
 		tag = "latest"
 	}
 	return strings.ToLower(strings.ReplaceAll(path, ":", "_")) + ":" + tag, nil
-}
-
-// truncate is at most n characters of s.
-func truncate(s string, n int) string {
-	for i := range s {
-		if n == 0 {
-			return s[:i]
-		}
-		n--
-	}
-	return s
 }
 
 // Read is the text of a file, with \r\n and \r read as \n, and false if
@@ -211,7 +200,7 @@ func GPUArgs() []string {
 		return nil
 	}
 	text, _ := Read(filepath.Join(Lib, "gpu-args"))
-	return strings.Fields(text)
+	return Fields(text)
 }
 
 // Log adds a line to one of the logs that "logs" forwards. What cannot be
@@ -221,7 +210,7 @@ func Log(name, text string) {
 	if err != nil {
 		return
 	}
-	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(Fields(text), " "))
 	_ = f.Close()
 }
 

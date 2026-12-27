@@ -272,4 +272,4 @@ func comparePrefix(a, b netip.Prefix) int {
 }
 
 // quote is a string as Python's repr writes it.
-func quote(s string) string { return htcep.Repr(s) }
+func quote(s string) string { return htcep.Quote(s) }

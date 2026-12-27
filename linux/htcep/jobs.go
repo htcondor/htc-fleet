@@ -121,27 +121,11 @@ func checkBlocked(report string, fresh func(string, float64) (bool, error)) ([]n
 	if m == nil {
 		return nil, false, nil
 	}
-	nets, err := CheckNets(m[1])
+	nets, err := Nets(m[1])
 	if err != nil {
 		return nil, false, err
 	}
 	return nets, true, nil
-}
-
-// CheckNets is Nets, with an error that quotes the network it cannot read.
-func CheckNets(text string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for n := range strings.SplitSeq(text, ",") {
-		if n == "" {
-			continue
-		}
-		p, err := Net(n)
-		if err != nil {
-			return nil, fmt.Errorf("%s does not appear to be an IPv4 or IPv6 network", Quote(n))
-		}
-		out = append(out, p)
-	}
-	return out, nil
 }
 
 // Whole is a regular expression that matches only the whole of a text.

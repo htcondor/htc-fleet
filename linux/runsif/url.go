@@ -7,8 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/htcondor/htc-fleet/linux/htcep"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 // schemes are those whose URLs may have parameters after a semicolon.

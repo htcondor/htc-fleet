@@ -236,7 +236,7 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 		if image, err = imageOf(ad); err != nil {
 			return nil, err
 		}
-		allowed, err := htcep.CheckNets(setting["ALLOW_NETS"])
+		allowed, err := htcep.Nets(setting["ALLOW_NETS"])
 		if err != nil {
 			return nil, err
 		}
