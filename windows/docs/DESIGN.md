@@ -1,6 +1,6 @@
 # Lending Windows PCs to HTCondor
 
-A Windows PC that nobody is using runs HTCondor jobs in a Linux virtual machine of WSL 2. When somebody comes back, the jobs leave. This is the Linux execution point of the Spark release, inside a WSL distribution of its own, with a small Windows service beside it. GPUs are not lent.
+A Windows PC that nobody is using runs HTCondor jobs in a Linux virtual machine of WSL 2. When somebody comes back, the jobs leave. This is the [Linux execution point](../../linux/README.md), inside a WSL distribution of its own, with a small Windows service beside it. GPUs are not lent.
 
 Status: built; runs in CI on Windows Server 2025, not yet on Windows 11. [Facts and guesses](#facts-and-guesses) says which statements about Windows and WSL come from Microsoft's documentation and which are still guesses; [Tests](#tests) says what has run where.
 
@@ -275,7 +275,7 @@ Each time it starts, the service makes its pipe under a new random name, `\\.\pi
 
 ## What the other parts need
 
-- `tools/release --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
+- `htc-ep-release render --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
 - htc-zygote reports `Host = wsl`, and the serial number, model, host name, Windows build and reporting key of `/run/htc-wsl/machine`; it sends `/run/htc-wsl/log` as the log of `windows`.
 - fleetd serves `install.ps1` with the release's MSI, offers a Windows PC only releases for Windows PCs and `FLEET_DEFAULT_PROFILE_WSL` as its first profile, takes distress reports, and shows the reports and the Windows build on the machine's page.
 
@@ -318,7 +318,7 @@ To find out on a Windows 11 PC, in this order:
 | | Where | Covers |
 |---|---|---|
 | `go test ./windows/... ./installer/` | any machine | settings, the files `htc-wsl` writes, the report format, the owner, Windows' routes, the link, the service against the real link over pipes (restarts, commands, distress), `install.ps1`'s filling in, the setup program's address check, wait and address of the code |
-| `python3 -m unittest discover tests` in `spark` | any machine | `watch`, `firewall`, `guard`, `owner-probe` and `tools/release` with `/run/htc-wsl` |
+| `go test ./linux/...` | any machine | `watch`, `firewall`, `guard`, `owner-probe` and `htc-ep-release` with `/run/htc-wsl` |
 | `GOOS=windows` vet and golangci-lint | any machine | that the Windows code builds and lints |
 | `.github/workflows/windows.yml` | `windows-2025` | the Go tests on Windows, `winsvc`'s calls into Windows among them; `make windows`; the MSI; `irm .../install.ps1 \| iex` from a local server with WSL already there; the service importing the distribution and starting `wsl.exe` as `htc-fleet`; the link's reports; htc-zygote installed in the distribution, running, with the service's address; `htc-wsl enroll` started and stopped twice; restarting the service; uninstalling, and that nothing stays. The setup program, in a job beside it: an http address refused before anything is installed; `/quiet` with `SERVICE`; the settings with that address and the build's keys; one entry in Settings, Apps; `htc-wsl connect` waiting and asking the service; uninstalling with `/uninstall`, and that nothing stays |
 | `e2e/wsl`, in `.github/workflows/windows.yml` | `windows-2025`, on `main` and on pull requests that touch the Windows side | the MSI installed with the address of a test htc-fleetd, which runs in a WSL distribution of the test's own; `AUTH_SSL_CLIENT_CAFILE` naming the test's certificate authority, and refused while `Users` may change its file; enrolling with `htc-wsl enroll` and the device flow; the latest published `chtc-wsl`, signed with the CI key, assigned by a profile; and, from the service, every component running, the machine's state, its Windows build, host name and pool token, and each field that the machine page's test (`web/src/testdata/machines/wsl.json`) has |

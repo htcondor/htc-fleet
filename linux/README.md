@@ -1,9 +1,9 @@
-# The Spark release
+# The Linux execution point
 
-An [htc-fleet](https://github.com/htcondor/htc-fleet) release that lends an
-NVIDIA DGX Spark, or another GB10 machine, to the
-[CHTC](https://chtc.cs.wisc.edu) pool while its owner is away. Every job runs in
-a Docker container of its own.
+`htc-ep` is the image of an [htc-fleet](https://github.com/htcondor/htc-fleet)
+release that lends a Linux machine with Docker, such as an NVIDIA DGX Spark, to
+an HTCondor pool while its owner is away. Every job runs in a Docker container
+of its own.
 
 | Component | |
 |---|---|
@@ -13,9 +13,12 @@ a Docker container of its own.
 | `cache` | Keeps public objects of the [OSDF](https://osg-htc.org/services/osdf) that jobs download, if it is given disk space |
 | `ep` | HTCondor's execution point |
 
-All of them run one image, `htc-ep`. Two releases are made from it: `chtc-spark`, and
-`chtc-spark-vpn`, which needs a broker. [docs/DESIGN.md](docs/DESIGN.md)
-explains how the parts work together.
+Every component runs the image, and each of its programs is one Go program,
+[`htc-ep`](cmd/htc-ep): `htc-ep guard`, or `/usr/local/lib/htc-ep/guard`, which
+is a link to it. CHTC's releases `chtc-spark` and `chtc-spark-vpn`, which needs
+a broker, are made from it, and so are `chtc-wsl` and `chtc-wsl-vpn` for
+[Windows](../windows/docs/DESIGN.md). [docs/DESIGN.md](docs/DESIGN.md) explains
+how the parts work together.
 
 ## What the owner should know
 
@@ -35,7 +38,7 @@ explains how the parts work together.
 - Jobs share the machine's kernel and GPU driver. A flaw in either could let a
   job out.
 
-The machine needs Linux on ARM, Docker 23 or later with the NVIDIA Container
+The machine needs Linux on ARM or x86-64, Docker 23 or later with the NVIDIA Container
 Toolkit, systemd, cgroup v2 and nftables. Jobs never reach the machine's
 networks, including its own VPNs. The exceptions: the execution point reaches
 the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
@@ -212,25 +215,29 @@ pre- and post-commands.
 
 ## Build and release
 
+From the top of the repository:
+
 ```sh
-. ./ccb.env; . ./pelican.env
+. linux/ccb.env; . linux/pelican.env
 docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/htc-ep:1.2 \
     --build-arg CCB_VERSION=$CCB_VERSION \
     --build-arg CCB_SHA256_ARM64=$CCB_SHA256_ARM64 --build-arg CCB_SHA256_AMD64=$CCB_SHA256_AMD64 \
     --build-arg PELICAN_VERSION=$PELICAN_VERSION \
-    --build-arg PELICAN_SHA256_ARM64=$PELICAN_SHA256_ARM64 --build-arg PELICAN_SHA256_AMD64=$PELICAN_SHA256_AMD64 .
-tools/release       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
-tools/release --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
-tools/release --wsl --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-wsl    # and --wsl --vpn
-tools/release --mac --version 1.2 --epoch 1 out/chtc-mac
-htc-release check out/chtc-spark
+    --build-arg PELICAN_SHA256_ARM64=$PELICAN_SHA256_ARM64 --build-arg PELICAN_SHA256_AMD64=$PELICAN_SHA256_AMD64 \
+    -f linux/Dockerfile .
+make tools
+bin/tools/htc-ep-release render       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
+bin/tools/htc-ep-release render --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
+bin/tools/htc-ep-release render --wsl --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-wsl    # and --wsl --vpn
+bin/tools/htc-ep-release render --mac --version 1.2 --epoch 1 out/chtc-mac
+bin/tools/htc-release check out/chtc-spark
 ```
 
 The `CCB_` arguments name a [golang-ccb](https://github.com/bbockelm/golang-ccb)
 release and the SHA-256 of its `linux` archives, from [`ccb.env`](ccb.env). Without them the image builds
 but has no VPN, and only `chtc-spark` can be used. The `PELICAN_` arguments do the
 same for `pelican-server`, from [`pelican.env`](pelican.env); without them there is
-no cache. `tools/release` writes a
+no cache. `htc-ep-release render` writes a
 finished directory; nothing in it is edited by hand.
 
 The broker at the far end of the VPN is an `htc-ccb` with `CCB_CARRIER_LISTEN`,
@@ -249,18 +256,18 @@ published, then reads what else changes since the last signed release, as shown
 by:
 
 ```sh
-tools/release-diff LAST-SIGNED-RELEASE out/chtc-spark    # or "none" for the first
+bin/tools/htc-ep-release diff LAST-SIGNED-RELEASE out/chtc-spark    # or "none" for the first
 ```
 
 ## Test
 
 | | Needs | Takes |
 |---|---|---|
-| `python3 -m unittest discover tests` | Python 3 | 1 s |
-| `shellcheck tests/*.sh files/ep` | shellcheck | 1 s |
+| `go test ./linux/...`, from the top | Go 1.27 | 10 s |
+| `shellcheck tests/*.sh` | shellcheck | 1 s |
 | `tests/firewall.sh` | Docker | 20 s |
 | `tests/cache.sh` | Docker | 2 min |
-| `tests/e2e.sh` | Docker, Go 1.27, Python 3 | 20 min |
+| `tests/e2e.sh` | Docker, Go 1.27 | 20 min |
 
 `tests/firewall.sh` runs the real guard and sends traffic through its rules
 while the machine's networks, routes and rules change. `tests/cache.sh` runs the
