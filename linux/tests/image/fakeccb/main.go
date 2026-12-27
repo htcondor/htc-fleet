@@ -32,8 +32,8 @@ func main() {
 	switch name := filepath.Base(os.Args[0]); name {
 	case "htc-ccb":
 		err = broker(brokerSocket)
-		if err == nil {
-			select {}
+		for err == nil {
+			time.Sleep(time.Hour)
 		}
 	case "htc-ccb-vpn":
 		err = serveDriver(driverSocket)

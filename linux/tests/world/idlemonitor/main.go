@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
@@ -61,5 +62,7 @@ func main() {
 	if reply != dbus.RequestNameReplyPrimaryOwner {
 		log.Fatalf("%s is taken", name)
 	}
-	select {}
+	for {
+		time.Sleep(time.Hour)
+	}
 }
