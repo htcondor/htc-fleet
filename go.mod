@@ -16,8 +16,8 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/google/nftables v0.3.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
-	github.com/htcondor/cedar v0.7.30
-	github.com/htcondor/golang-htcondor v0.39.0
+	github.com/htcondor/cedar v0.7.31
+	github.com/htcondor/golang-htcondor v0.42.0
 	github.com/mdlayher/netlink v1.7.3-0.20250113171957-fbb4dce95f42
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/net v0.65.0

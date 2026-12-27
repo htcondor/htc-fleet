@@ -12,13 +12,11 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/htcondor/cedar/ccb"
@@ -63,7 +61,10 @@ func runDaemon(args []string) error {
 	if err != nil {
 		return fmt.Errorf("loading the configuration: %w", err)
 	}
-	d, err := daemon.New(daemon.Options{Subsys: subsys, LocalName: localName, Config: cfg})
+	// condor_master stops the relay fast, with SIGQUIT, when it stops the
+	// startd fast; the startd's last invalidations need the Drain.
+	d, err := daemon.New(daemon.Options{Subsys: subsys, LocalName: localName, Config: cfg,
+		FastShutdownGrace: relayDrain + time.Second})
 	if err != nil {
 		return err
 	}
@@ -130,7 +131,8 @@ func runDaemon(args []string) error {
 	dialer := func(ctx context.Context, address string, command int) (*stream.Stream, error) {
 		return dial.Load().Dial(ctx, address, command)
 	}
-	relay, err := collectorrelay.New(collectorrelay.Options{Upstreams: upstreams, Dial: dialer, StateFile: stateFile, Log: log})
+	relay, err := collectorrelay.New(collectorrelay.Options{Upstreams: upstreams, Dial: dialer, StateFile: stateFile, Log: log,
+		Linger: relayLinger, Drain: relayDrain})
 	if err != nil {
 		return err
 	}
@@ -161,17 +163,6 @@ func runDaemon(args []string) error {
 		log.Info("collectors changed", "collectors", u, "brokers", b)
 	})
 
-	// condor_master stops it fast with SIGQUIT.
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGQUIT)
-	defer signal.Stop(quit)
-	go func() {
-		if _, ok := <-quit; ok {
-			log.Info("received SIGQUIT; shutting down")
-			d.Shutdown()
-		}
-	}()
-
 	serve := az.Serve(srv, log)
 	return d.Serve(ctx, ln, func(ctx context.Context, ln net.Listener) error {
 		done := make(chan struct{})
@@ -194,8 +185,11 @@ func runDaemon(args []string) error {
 	})
 }
 
-// relayLinger is the Relay's default Linger.
-const relayLinger = 2 * time.Second
+// relayLinger and relayDrain are the Relay's Linger and Drain.
+const (
+	relayLinger = 2 * time.Second
+	relayDrain  = 5 * time.Second
+)
 
 // notSelf refuses collectors that name this relay, at its shared-port id sock.
 func notSelf(upstreams []string, sock string) error {
