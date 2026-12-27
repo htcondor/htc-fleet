@@ -98,9 +98,9 @@ const (
 	imageHost = `[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*`
 )
 
-// Image matches the whole of an image reference, with the groups host, path,
+// imageRef matches the whole of an image reference, with the groups host, path,
 // tag and digest.
-var Image = regexp.MustCompile(`^(?:(?P<host>` + imageHost + `(?::[0-9]{1,5})?)/)?(?P<path>` + imagePart + `(?:/` + imagePart + `)*)` +
+var imageRef = regexp.MustCompile(`^(?:(?P<host>` + imageHost + `(?::[0-9]{1,5})?)/)?(?P<path>` + imagePart + `(?:/` + imagePart + `)*)` +
 	`(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9._-]{0,127}))?(?:@sha256:(?P<digest>[0-9a-f]{64}))?$`)
 
 // ImageRef is an image reference, split.
@@ -110,11 +110,11 @@ type ImageRef struct {
 
 // ParseImage splits an image reference, or reports that it is not one.
 func ParseImage(image string) (ImageRef, bool) {
-	m := Image.FindStringSubmatch(image)
+	m := imageRef.FindStringSubmatch(image)
 	if m == nil {
 		return ImageRef{}, false
 	}
-	g := func(name string) string { return m[Image.SubexpIndex(name)] }
+	g := func(name string) string { return m[imageRef.SubexpIndex(name)] }
 	return ImageRef{Host: g("host"), Path: g("path"), Tag: g("tag"), Digest: g("digest")}, true
 }
 
@@ -189,9 +189,9 @@ var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
 // that its reaper knows of, so that it does not reap the command first.
 var Output = func(cmd *exec.Cmd) ([]byte, error) { return cmd.Output() }
 
-// Config is HTCondor's configuration here, with names in upper case, or an
+// config is HTCondor's configuration here, with names in upper case, or an
 // empty map if it cannot be read.
-func Config() map[string]string {
+func config() map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := Output(exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded"))
@@ -221,7 +221,7 @@ var settingKnobs = [][2]string{
 
 // Settings is what the programs take from the release's settings, by the
 // names they use. What is not set is missing.
-func Settings() map[string]string { return settingsOf(Config()) }
+func Settings() map[string]string { return settingsOf(config()) }
 
 func settingsOf(found map[string]string) map[string]string {
 	out := map[string]string{}
