@@ -1,0 +1,454 @@
+// Package dockerwrap is Docker, as HTCondor on this machine may use it.
+//
+// HTCondor runs it in place of the docker command. A job's container is
+// created from a fixed set of options; only its name, size, environment,
+// sandbox, image and command come from the starter, and an option not
+// expected here is refused. Images are downloaded from inside this
+// container, behind the guard's rules, because the Docker daemon could be
+// redirected to the owner's network.
+package dockerwrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+const (
+	ours      = "chtc-job/"     // jobs' images on this machine
+	annotated = "htcondor.org/" // HTCondor's second tag on each, which names the user
+	firstUID  = "1900000000"
+	label     = "edu.wisc.chtc.htc-ep.job=true" // job_label in release.json
+)
+
+// docker is the Docker command that this one stands in for.
+var docker = "/usr/bin/docker"
+
+var (
+	container = htcep.Whole(`HTCJob[0-9]+_[0-9]+_[A-Za-z0-9_]*_PID[0-9]+`)
+	sandboxes = htcep.Whole(regexp.QuoteMeta(htcep.Execute) + `/dir_[0-9]+(/scratch)?`)
+)
+
+// options are what the starter passes to "docker create", and whether each
+// has a value.
+var options = map[string]bool{
+	"--cpuset-cpus": true, "--cpu-shares": true, "--memory": true, "--cap-drop": true, "--cap-add": true,
+	"--security-opt": true, "--init": false, "--name": true, "--label": true, "--log-driver": true,
+	"-e": true, "--volume": true, "--device": true, "--workdir": true, "--user": true, "--group-add": true,
+	"--network": true, "--hostname": true, "--shm-size": true, "--entrypoint": true,
+}
+
+// A refusal is why a command may not run. It is logged.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+func refusef(format string, a ...any) error { return refusal(fmt.Sprintf(format, a...)) }
+
+// A failure is a command that could not be carried out. It is not logged.
+type failure string
+
+func (f failure) Error() string { return string(f) }
+
+// wrapper is what decides a command: the settings, and how it sees this
+// container.
+type wrapper struct {
+	setting     map[string]string
+	read        func(path string) (string, bool)
+	exists      func(path string) bool
+	cacheSocket string
+	// fault is why no job may start at the moment, or "", for a setting of
+	// HTC_EP_JOB_NETWORK.
+	fault func(ctx context.Context, network string) (string, error)
+	sleep func(ctx context.Context, d time.Duration) bool
+}
+
+// Main runs a docker command for HTCondor, or refuses it.
+func Main(args []string) int {
+	w := wrapper{
+		setting:     htcep.Settings(),
+		read:        htcep.Read,
+		exists:      exists,
+		cacheSocket: htcep.CacheSocket,
+		fault:       machineFault,
+		sleep:       sleep,
+	}
+	return w.main(args)
+}
+
+func (w wrapper) main(args []string) int {
+	if _, ok := htcep.Networks[w.setting["JOB_NETWORK"]]; !ok || w.setting["IMAGE"] == "" {
+		return report(refusal("no settings"))
+	}
+	command, rest := "", []string(nil)
+	if len(args) > 0 {
+		command, rest = args[0], args[1:]
+	}
+	var err error
+	switch command {
+	case "create":
+		return w.create(rest)
+	case "pull":
+		ctx, stop := dieWithParent()
+		defer stop()
+		if len(rest) == 0 {
+			return report(failure("docker pull names no image"))
+		}
+		return w.pull(ctx, rest[len(rest)-1])
+	}
+	if args, err = w.translate(args); err != nil {
+		return report(err)
+	}
+	return run(args)
+}
+
+// run runs Docker in place of this program.
+func run(args []string) int {
+	argv := append([]string{docker}, args...)
+	if err := syscall.Exec(docker, argv, os.Environ()); err != nil { //nolint:gosec // the options are checked
+		fmt.Fprintf(os.Stderr, "htc-ep: %s: %v\n", docker, err)
+	}
+	return 1
+}
+
+// create creates a job's container once the machine is ready for it.
+func (w wrapper) create(args []string) int {
+	ctx, stop := dieWithParent()
+	defer stop()
+	out, err := w.createCommand(args)
+	if err != nil {
+		return report(err)
+	}
+	// The startd evicts the job over the same fault, and then it runs
+	// elsewhere. Failing at once would put it on hold.
+	var fault string
+	for range 90 {
+		if fault, err = w.fault(ctx, w.setting["JOB_NETWORK"]); err != nil {
+			return report(refusal(err.Error()))
+		}
+		if fault == "" || !w.sleep(ctx, time.Second) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return 1
+	}
+	if fault != "" {
+		return report(refusal(fault))
+	}
+	return run(out[1:])
+}
+
+// translate is a command other than create and pull as Docker gets it: with
+// the names that images have on this machine, or as it is if it changes
+// nothing.
+func (w wrapper) translate(args []string) ([]string, error) {
+	command, rest := "", []string(nil)
+	if len(args) > 0 {
+		command, rest = args[0], args[1:]
+	}
+	switch {
+	case command == "tag" && len(rest) == 2:
+		from, err := w.local(rest[0])
+		if err != nil {
+			return nil, err
+		}
+		to, err := w.local(rest[1])
+		return []string{"tag", from, to}, err
+	case command == "rmi" && len(rest) == 1 && rest[0] != w.setting["IMAGE"]:
+		name, err := w.local(rest[0])
+		return []string{"rmi", name}, err
+	case command == "images" && len(rest) == 2 && rest[0] == "-q":
+		name, err := w.local(rest[1])
+		return []string{"images", "-q", name}, err
+	case command == "inspect" && len(rest) == 3 && rest[0] == "--format" && rest[1] == "{{.Architecture}}":
+		name, err := w.local(rest[2])
+		return []string{args[0], args[1], args[2], name}, err
+	case len(args) >= 3 && args[0] == "container" && args[1] == "prune" && args[2] == "-f":
+		ctx := context.Background()
+		logResults(ctx, leftBehind(ctx))
+		return append(slices.Clone(args), "--filter=label="+label), nil // the owner may use HTCondor too
+	case command == "rm":
+		var named []string
+		for _, a := range rest {
+			if container.MatchString(a) {
+				named = append(named, a)
+			}
+		}
+		logResults(context.Background(), named)
+		return args, nil
+	case slices.Contains([]string{"start", "kill", "pause", "unpause", "inspect", "images", "info", "-v"}, command):
+		return args, nil
+	}
+	return nil, refusef("docker %s is not allowed", command)
+}
+
+// report says why a command did not run, and logs a refusal.
+func report(err error) int {
+	if _, ok := errors.AsType[refusal](err); ok {
+		htcep.Log("ContainerLog", "refused: "+err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "htc-ep: %s\n", err)
+	return 1
+}
+
+// parseCreate reads the starter's options by name, the image, and the
+// command.
+func parseCreate(args []string) (map[string][]string, string, []string, error) {
+	found := map[string][]string{}
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		name, value, set := strings.Cut(args[0], "=")
+		args = args[1:]
+		valued, known := options[name]
+		if !known || set && !valued {
+			return nil, "", nil, refusef("docker create %s is not allowed", name)
+		}
+		if valued && !set {
+			if len(args) == 0 {
+				return nil, "", nil, refusef("docker create %s has no value", name)
+			}
+			value, args = args[0], args[1:]
+		}
+		found[name] = append(found[name], value)
+	}
+	if len(args) == 0 {
+		return nil, "", nil, refusal("docker create names no image")
+	}
+	return found, args[0], args[1:], nil
+}
+
+// one is the only value of an option, which must match a pattern.
+func one(found map[string][]string, name string, pattern *regexp.Regexp) (string, error) {
+	values := found[name]
+	if len(values) != 1 || !pattern.MatchString(values[0]) {
+		return "", refusef("docker create %s %s is not allowed", name, htcep.QuoteList(values))
+	}
+	return values[0], nil
+}
+
+var (
+	numbers  = htcep.Whole(`[0-9]+:[0-9]+`)
+	absolute = htcep.Whole(`/[^:]*`)
+	megs     = htcep.Whole(`[0-9]+m`)
+	anything = regexp.MustCompile(`(?s)^.+$`)
+	shares   = htcep.Whole(`[0-9]+`)
+	cpus     = htcep.Whole(`[0-9,-]+`)
+	hostname = htcep.Whole(`[A-Za-z0-9][A-Za-z0-9._-]*`)
+)
+
+// sandboxOf is the job's sandbox, the shortest of the volumes, which must all
+// be in it.
+func sandboxOf(volumes []string) (string, error) {
+	shortest := ""
+	for i, volume := range volumes {
+		path, _, _ := strings.Cut(volume, ":")
+		if !sandboxes.MatchString(path) || volume != path+":"+path {
+			return "", refusef("docker create --volume %s is not allowed", volume)
+		}
+		if i == 0 || len(path) < len(shortest) {
+			shortest = path
+		}
+	}
+	if shortest == "" || slices.ContainsFunc(volumes, func(v string) bool { return !strings.HasPrefix(v, shortest) }) {
+		return "", refusal("the job has no sandbox, or more than one")
+	}
+	return shortest, nil
+}
+
+// userOf is the slot user and its group that a job runs as.
+func userOf(found map[string][]string) (string, string, error) {
+	both, err := one(found, "--user", numbers)
+	if err != nil {
+		return "", "", err
+	}
+	uid, gid, _ := strings.Cut(both, ":")
+	if !slotUser(uid) || !slotUser(gid) {
+		return "", "", refusef("user %s:%s is not a slot user", uid, gid)
+	}
+	return uid, gid, nil
+}
+
+// createCommand is the docker command for a job's container.
+func (w wrapper) createCommand(args []string) ([]string, error) {
+	found, image, command, err := parseCreate(args)
+	if err != nil {
+		return nil, err
+	}
+	network := htcep.Networks[w.setting["JOB_NETWORK"]].Name
+	if asked, ok := found["--network"]; !ok || len(asked) != 1 || asked[0] != network {
+		got := "None"
+		if ok {
+			got = htcep.QuoteList(asked)
+		}
+		return nil, refusef("a job asked for network %s", got)
+	}
+	sandbox, err := sandboxOf(found["--volume"])
+	if err != nil {
+		return nil, err
+	}
+	uid, gid, err := userOf(found)
+	if err != nil {
+		return nil, err
+	}
+	workdir, err := one(found, "--workdir", absolute)
+	if err != nil {
+		return nil, err
+	}
+	if !sandboxes.MatchString(workdir) || !strings.HasPrefix(workdir, sandbox) {
+		return nil, refusef("docker create --workdir %s is not allowed", workdir)
+	}
+	memory, err := one(found, "--memory", megs)
+	if err != nil {
+		return nil, err
+	}
+	name, err := one(found, "--name", container)
+	if err != nil {
+		return nil, err
+	}
+
+	out := append([]string{docker, "create"}, w.confinement(image == w.setting["IMAGE"])...)
+	out = append(out, "--name="+name, "--network="+network, "--memory="+memory, "--memory-swap="+memory,
+		"--volume="+sandbox+":"+sandbox, "--workdir="+workdir, "--user="+uid+":"+gid)
+	if network == "chtc-vpn" {
+		out = append(out, "--dns=10.77.0.1")
+	}
+	for _, o := range []struct {
+		name    string
+		pattern *regexp.Regexp
+	}{{"--cpu-shares", shares}, {"--cpuset-cpus", cpus}, {"--hostname", hostname}} {
+		if _, ok := found[o.name]; ok {
+			value, err := one(found, o.name, o.pattern)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, o.name+"="+value)
+		}
+	}
+	for _, variable := range found["-e"] {
+		// The NVIDIA runtime takes orders from these.
+		if strings.Contains(variable, "=") && !strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
+			out = append(out, "--env="+variable)
+		}
+	}
+	if folder := filepath.Dir(w.cacheSocket); network != "none" && w.exists(w.cacheSocket) {
+		// For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
+		out = append(out, fmt.Sprintf("--mount=type=bind,source=%s,target=%s,readonly", folder, folder),
+			"--env=HTC_EP_PELICAN_CACHE=unix://"+w.cacheSocket+",+")
+	}
+	if _, ok := found["--entrypoint"]; ok {
+		entrypoint, err := one(found, "--entrypoint", anything)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, "--entrypoint="+entrypoint)
+	}
+	local, err := w.local(image)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(out, local), command...), nil
+}
+
+// slotUser is whether a number, in decimal, is that of a slot user or more.
+func slotUser(n string) bool {
+	n = strings.TrimLeft(n, "0")
+	return len(n) > len(firstUID) || len(n) == len(firstUID) && n >= firstUID
+}
+
+// apparmor is the option for the AppArmor profile this container runs
+// under, which also lets Apptainer work. On a host without AppArmor,
+// /proc/self/attr/current has the label of another module, such as
+// SELinux's system_u:system_r:spc_t:s0, which names no profile.
+func (w wrapper) apparmor() []string {
+	text, _ := w.read("/proc/self/attr/apparmor/current")
+	if text == "" {
+		text, _ = w.read("/proc/self/attr/current")
+	}
+	m := profile.FindStringSubmatch(strings.Trim(text, "\x00\n"))
+	if m == nil || m[1] == "unconfined" || m[1] == "docker-default" {
+		return nil
+	}
+	return []string{"--security-opt", "apparmor=" + m[1]}
+}
+
+var profile = htcep.Whole(`([^` + htcep.SpaceClass + `]+) \((?:enforce|complain|kill|unconfined|prompt)\)`)
+
+// confinement are the options that hold every job's container.
+func (w wrapper) confinement(forApptainer bool) []string {
+	parent, _ := w.read(htcep.Local + "/cgroup-parent")
+	out := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
+		"--label=org.htcondorproject=True", "--label=" + label, "--pull=never", "--restart=no", "--ipc=private",
+		"--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000", "--cgroup-parent=" + htcep.TrimSpace(parent)}
+	if forApptainer {
+		out = append(out, "--security-opt", "seccomp="+htcep.Lib+"/seccomp.json", "--device=/dev/fuse")
+		out = append(out, w.apparmor()...)
+	}
+	return append(out, w.gpuArgs()...)
+}
+
+// gpuArgs are the options that give a job's container the GPU, if this
+// container has one.
+func (w wrapper) gpuArgs() []string {
+	if !w.exists("/dev/nvidiactl") {
+		return nil
+	}
+	text, _ := w.read(htcep.Lib + "/gpu-args")
+	return htcep.Fields(text)
+}
+
+// local is what an image is called on this machine.
+func (w wrapper) local(image string) (string, error) {
+	if image == w.setting["IMAGE"] {
+		return image, nil
+	}
+	if rest, ok := strings.CutPrefix(image, annotated); ok {
+		// A digest cannot be part of a tag.
+		user, rest, _ := strings.Cut(rest, "/")
+		name, err := localName(rest)
+		return annotated + user + "/" + name, err
+	}
+	name, err := localName(image)
+	return ours + name, err
+}
+
+func localName(image string) (string, error) {
+	if _, ok := htcep.ParseImage(image); !ok {
+		return "", refusef("%s is not the name of an image", htcep.Quote(htcep.Prefix(image, 200)))
+	}
+	return htcep.LocalName(image)
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// sleep waits, and reports whether it was not stopped.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// output is what a command writes, if it succeeds within its time.
+func output(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // Docker, with a container's name
+	return string(out), err
+}
