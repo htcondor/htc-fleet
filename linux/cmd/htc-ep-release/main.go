@@ -1,0 +1,158 @@
+// Command htc-ep-release writes the releases of the execution point, ready
+// for "htc-release sign", and shows what changes between two of them.
+//
+//	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--vpn] [--wsl] OUTDIR
+//	htc-ep-release render --mac --version 1.2 --epoch 3 OUTDIR
+//	htc-ep-release diff OLD NEW
+//	htc-ep-release seccomp DOCKER-PROFILE
+//
+// render writes a finished release directory. --source names the release's
+// source and --files the image's files; they are linux/release and
+// linux/files of the repository that holds the working directory.
+//
+// diff shows in Markdown what changes between two releases, for the person
+// who approves the new one. Each is a release directory or a signed release.
+// OLD may be "none", for the first release. Signatures are not checked.
+//
+// seccomp prints Docker's default seccomp profile, given as a file, plus the
+// calls Apptainer makes to set up a job unprivileged: linux/files/seccomp.json.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/htcondor/htc-fleet/linux/releases"
+)
+
+const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--vpn] [--wsl] [--mac]
+                              [--source DIR] [--files DIR] OUTDIR
+       htc-ep-release diff OLD NEW
+       htc-ep-release seccomp DOCKER-PROFILE
+`
+
+func say(w io.Writer, a ...any)                 { _, _ = fmt.Fprint(w, a...) }
+func sayln(w io.Writer, a ...any)               { _, _ = fmt.Fprintln(w, a...) }
+func sayf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		say(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "render":
+		return render(args[1:], stderr)
+	case "diff":
+		if len(args) != 3 {
+			say(stderr, usage)
+			return 1
+		}
+		return diff(args[1], args[2], stdout, stderr)
+	case "seccomp":
+		if len(args) != 2 {
+			say(stderr, usage)
+			return 2
+		}
+		data, err := os.ReadFile(args[1]) //nolint:gosec // the profile that the user names
+		if err == nil {
+			data, err = releases.Seccomp(data)
+		}
+		if err == nil {
+			_, err = stdout.Write(data)
+		}
+		if err != nil {
+			sayln(stderr, "htc-ep-release seccomp:", err)
+			return 1
+		}
+		return 0
+	}
+	say(stderr, usage)
+	return 2
+}
+
+func render(args []string, stderr io.Writer) int {
+	o, positional, err := releases.ParseFlags(args)
+	if err == nil && len(positional) != 1 {
+		err = errors.New("want one OUTDIR")
+	}
+	if err != nil {
+		sayf(stderr, "%shtc-ep-release render: error: %s\n", usage, err)
+		return 2
+	}
+	out := positional[0]
+	if o.Source == "" || o.Files == "" {
+		top, err := repository()
+		if err != nil {
+			sayln(stderr, "htc-ep-release render:", err)
+			return 1
+		}
+		if o.Source == "" {
+			o.Source = filepath.Join(top, "linux", "release")
+		}
+		if o.Files == "" {
+			o.Files = filepath.Join(top, "linux", "files")
+		}
+	}
+	r, err := releases.Build(o)
+	if err == nil {
+		err = r.Validate()
+	}
+	if err == nil {
+		err = r.Write(out)
+	}
+	if err != nil {
+		sayln(stderr, "htc-ep-release render:", err)
+		return 1
+	}
+	sayf(stderr, "%s %s, epoch %d: %s\n", r.Name(), o.Version, o.Epoch, out)
+	return 0
+}
+
+// repository is the directory, the working directory or one above it, that
+// has linux/release/release.json.
+func repository() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "linux", "release", "release.json")); err == nil {
+			return dir, nil
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return "", errors.New("no linux/release here or above; give --source and --files")
+		}
+		dir = up
+	}
+}
+
+func diff(oldPath, newPath string, stdout, stderr io.Writer) int {
+	old, err := releases.Load(oldPath)
+	if err != nil {
+		sayln(stderr, "htc-ep-release diff:", err)
+		return 1
+	}
+	newer, err := releases.Load(newPath)
+	if err != nil {
+		sayln(stderr, "htc-ep-release diff:", err)
+		return 1
+	}
+	text, err := releases.Diff(old, newer)
+	if err != nil {
+		sayln(stderr, err)
+		return 1
+	}
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return 1
+	}
+	return 0
+}
