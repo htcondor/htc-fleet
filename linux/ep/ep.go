@@ -221,14 +221,19 @@ func (e *ep) installToken() int {
 }
 
 // install copies a file, and gives the copy an owner and a mode before
-// anything is written to it.
+// anything is written to it. What was at the destination is replaced, not
+// written through, as install(1) does.
 func install(from, to string, uid, gid int, mode os.FileMode) bool {
 	text, err := os.ReadFile(from) //nolint:gosec // a fixed file
 	if err != nil {
 		complain("install", "cannot stat", from, err)
 		return false
 	}
-	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // a fixed file
+	if err := os.Remove(to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		complain("install", "cannot remove", to, err)
+		return false
+	}
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a fixed file
 	if err != nil {
 		complain("install", "cannot create regular file", to, err)
 		return false

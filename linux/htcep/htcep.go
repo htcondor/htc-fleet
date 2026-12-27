@@ -216,12 +216,17 @@ func Log(name, text string) {
 
 var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
 
+// Output runs a command and gives its standard output. The container's
+// first process, which reaps every process left to it, replaces it with one
+// that its reaper knows of, so that it does not reap the command first.
+var Output = func(cmd *exec.Cmd) ([]byte, error) { return cmd.Output() }
+
 // Config is HTCondor's configuration here, with names in upper case, or an
 // empty map if it cannot be read.
 func Config() map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded").Output()
+	out, err := Output(exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded"))
 	if err != nil {
 		return map[string]string{}
 	}

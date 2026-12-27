@@ -50,7 +50,9 @@ func (c *container) pause(d time.Duration) {
 // loop runs one of the programs here again and again, after each a pause.
 func (c *container) loop(name string, every time.Duration) {
 	for {
-		_ = c.children.run(exec.CommandContext(context.Background(), c.lib+"/"+name)) //nolint:gosec // a fixed program
+		cmd := exec.CommandContext(context.Background(), c.lib+"/"+name) //nolint:gosec // a fixed program
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		_ = c.children.run(cmd)
 		time.Sleep(every)
 	}
 }
@@ -128,6 +130,12 @@ func (e *ep) start() int {
 	// The first process is not stopped by the signals that it does not
 	// handle.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
+	htcep.Output = func(cmd *exec.Cmd) ([]byte, error) {
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		err := e.children.run(cmd)
+		return out.Bytes(), err
+	}
 	go e.children.reap()
 	go func() {
 		for range asked {
