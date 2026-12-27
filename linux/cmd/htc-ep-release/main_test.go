@@ -1,0 +1,86 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var image = "ghcr.io/x/htc-ep@sha256:" + strings.Repeat("a", 64)
+
+func TestRender(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "r")
+	var stderr bytes.Buffer
+	// Flags may follow OUTDIR, and the epoch is read as Python reads an int.
+	if code := run([]string{"render", "--version", "1.2", out, "--image=" + image, "--epoch", " 0_3", "--vpn"}, nil, &stderr); code != 0 {
+		t.Fatalf("%d: %s", code, stderr.String())
+	}
+	if want := "chtc-spark-vpn 1.2, epoch 3: " + out + "\n"; stderr.String() != want {
+		t.Errorf("%q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(out, "ep.vpn.conf")); err != nil {
+		t.Error(err)
+	}
+	// It does not write over a release.
+	if code := run([]string{"render", "--image", image, "--version", "1.2", "--epoch", "3", out}, nil, &stderr); code != 1 {
+		t.Errorf("%d", code)
+	}
+}
+
+func TestBadArguments(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "x")
+	for _, args := range [][]string{
+		{"--image", "ghcr.io/x/y:1", "--version", "1", "--epoch", "1"},
+		{"--image", image + " ", "--version", "1", "--epoch", "1"},
+		{"--image", image, "--version", `a"b`, "--epoch", "1"},
+		{"--image", image, "--version", "1", "--epoch", "-1"},
+		{"--image", image, "--version", "1", "--epoch", "x"},
+		{"--image", image, "--version", "1"},
+		{"--version", "1", "--epoch", "1"},
+		{"--mac", "--image", image, "--version", "1", "--epoch", "1"},
+		{"--mac", "--vpn", "--version", "1", "--epoch", "1"},
+		{"--mac", "--wsl", "--version", "1", "--epoch", "1"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(append(append([]string{"render"}, args...), out), nil, &stderr); code != 2 {
+			t.Errorf("%v: %d %s", args, code, stderr.String())
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Fatalf("%v: %s was made", args, out)
+		}
+	}
+}
+
+func TestDiff(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "mac")
+	if code := run([]string{"render", "--mac", "--version", "1", "--epoch", "1", out}, nil, &bytes.Buffer{}); code != 0 {
+		t.Fatal(code)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"diff", "none", out}, &stdout, &stderr); code != 0 {
+		t.Fatalf("%d: %s", code, stderr.String())
+	}
+	if !strings.HasPrefix(stdout.String(), "## chtc-mac 1, epoch 1\n\n| | Was | Will be |\n|---|---|---|\n| Image | none | none |\n") {
+		t.Errorf("%s", stdout.String())
+	}
+	if code := run([]string{"diff", out}, &stdout, &stderr); code != 1 {
+		t.Errorf("%d", code)
+	}
+}
+
+// TestSeccomp: the profile in the image's files is what seccomp writes.
+func TestSeccomp(t *testing.T) {
+	var stdout bytes.Buffer
+	if code := run([]string{"seccomp", "../../tools/docker-seccomp.json"}, &stdout, &bytes.Buffer{}); code != 0 {
+		t.Fatal(code)
+	}
+	want, err := os.ReadFile("../../files/seccomp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), want) {
+		t.Error("not linux/files/seccomp.json")
+	}
+}

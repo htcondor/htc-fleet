@@ -1,5 +1,6 @@
 # The release's image with the hardware replaced: a simulated GPU, an owner whose GPU
-# processes are listed in a file, and a VPN driver that fails.
+# processes are listed in a file, and a VPN driver that fails. Its context is the one that
+# e2e.sh makes, with tests/image/fakeccb built in it as htc-ccb and htc-ccb-vpn.
 ARG IMAGE
 FROM ${IMAGE}
 COPY nvidia-smi /usr/bin/nvidia-smi

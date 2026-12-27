@@ -5,7 +5,7 @@
 #
 # ZYGOTE is the htc-zygote module. CCB holds htc-ccb and htc-ccb-vpn for Linux; without
 # them the VPN is only tested with a driver that fails.
-# Needs Docker, Go and Python 3. The GPU is simulated, and so are the owner, a local
+# Needs Docker and Go. The GPU is simulated, and so are the owner, a local
 # network and the internet, with routes on the Docker host. STRICT=1 fails when a check
 # cannot be made on this kernel instead of skipping it, unless the reason contains MAY_SKIP.
 set -euo pipefail
@@ -22,7 +22,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/spark-e2e.XXXXXX")
 image=
 rendered=$work/rendered.json
 
-agent() { "$here/agent" "$@"; }
+agent() { "$work/agent" "$@"; }
 host() { agent host "$image" <<< "$1"; }
 pid() { docker inspect -f '{{.State.Pid}}' "$1"; }
 cleanup() {
@@ -141,20 +141,34 @@ render() { # more -set options; the whole configuration of this test
 }
 
 step "Images, a registry and a release"
-(cd "$zygote" && go build -o "$work/htc-release" ./cmd/htc-release)
-# The execution point's socket for its jobs, as htc-zygote serves it, for tests/agent
+(cd "$zygote" && go build -o "$work/htc-release" ./cmd/htc-release && go build -o "$work/htc-ep-release" ./linux/cmd/htc-ep-release &&
+    go build -o "$work/agent" ./linux/tests/testagent)
+release() { "$work/htc-ep-release" render --source "$top/release" --files "$top/files" "$@"; }
 case $(docker info -f '{{.Architecture}}') in
     x86_64|amd64) goarch=amd64 ;;
     aarch64|arm64) goarch=arm64 ;;
     *) die "Docker runs on an architecture that this test does not know" ;;
 esac
-(cd "$zygote" && CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -o "$work/jobsocket" ./spark/tests/jobsocket)
+linux_build() { # output, package: a program for the Docker host
+    (cd "$zygote" && CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -o "$1" "$2")
+}
+# The execution point's socket for its jobs, as htc-zygote serves it, for tests/testagent
+linux_build "$work/jobsocket" ./linux/tests/jobsocket
 export SPARK_JOBSOCKET=$work/jobsocket
+# The world's programs, and the image's stand-ins for htc-ccb and htc-ccb-vpn
+mkdir "$work/world" "$work/image"
+cp "$here/world/Dockerfile.desktop" "$work/world/"
+linux_build "$work/world/idlemonitor" ./linux/tests/world/idlemonitor
+linux_build "$work/world/dnsserver" ./linux/tests/world/dnsserver
+linux_build "$work/world/registryauth" ./linux/tests/world/registryauth
+cp "$here/image/Dockerfile" "$here/image/99-test.conf" "$here/image/nvidia-smi" "$here/image/registries.conf" "$work/image/"
+linux_build "$work/image/htc-ccb" ./linux/tests/image/fakeccb
+cp "$work/image/htc-ccb" "$work/image/htc-ccb-vpn"
 # shellcheck source=/dev/null
 . "$top/pelican.env"
 docker build -q -t spark-test-image --build-arg PELICAN_VERSION="$PELICAN_VERSION" --build-arg PELICAN_SHA256_ARM64="$PELICAN_SHA256_ARM64" \
     --build-arg PELICAN_SHA256_AMD64="$PELICAN_SHA256_AMD64" "$top" >/dev/null
-docker build -q -t spark-test-desktop -f "$here/world/Dockerfile.desktop" "$here/world" >/dev/null
+docker build -q -t spark-test-desktop -f "$work/world/Dockerfile.desktop" "$work/world" >/dev/null
 docker rm -f -v spark-federation spark-ep spark-cache spark-watch spark-vpn spark-guard spark-cm spark-lan spark-desktop spark-registry spark-images \
     spark-published spark-service >/dev/null 2>&1 || true
 docker network rm htc-ep chtc-jobs chtc-vpn >/dev/null 2>&1 || true
@@ -165,9 +179,9 @@ publish() { # folder, tag, build options; sets published to the image's name in 
     for _ in 1 2 3 4 5; do docker push -q "$name" >/dev/null 2>&1 && break; sleep 1; done
     published=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$name" | grep "^$name@" | head -1)
 }
-publish "$here/image" test --build-arg IMAGE=spark-test-image; image=$published
-"$top/tools/release" --image "$image" --version test --epoch 1 "$work/release"
-"$top/tools/release" --vpn --image "$image" --version test --epoch 1 "$work/release-vpn"
+publish "$work/image" test --build-arg IMAGE=spark-test-image; image=$published
+release --image "$image" --version test --epoch 1 "$work/release"
+release --vpn --image "$image" --version test --epoch 1 "$work/release-vpn"
 "$work/htc-release" check "$work/release"
 "$work/htc-release" check "$work/release-vpn"
 ok "both releases are well formed"
@@ -216,7 +230,7 @@ host "
     printf 'UID=1000\nUSER=owner\nACTIVE=1\nSTATE=active\nTYPE=wayland\nCLASS=user\n' > /host/run/systemd/sessions/spark-test"
 docker exec -d spark-cm sh -c 'mkdir -p /srv/www; echo hello from the internet > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /internet.log 2>&1'
 docker exec -d spark-lan sh -c 'mkdir -p /srv/www; echo private > /srv/www/index.html; cd /srv/www; exec python3 -u -m http.server 80 > /lan.log 2>&1'
-docker cp -q "$here/world/registry" spark-cm:/registry
+docker cp -q "$work/world/registryauth" spark-cm:/registry
 docker exec -d spark-cm sh -c "exec /registry $lan > /registry.log 2>&1"
 docker run -d --name spark-published -p 5098:80 spark-test-desktop python3 -m http.server 80 >/dev/null
 docker run -d --name spark-service --network host spark-test-desktop python3 -m http.server 5097 >/dev/null
@@ -731,7 +745,7 @@ RUN printf 'CCB_CARRIER_CA_FILE = /etc/condor/exit.crt\\nCCB_VPN_DNS = $cm\\n' >
 DOCKERFILE
 publish "$work/vpn" vpn; with_vpn=$published
 docker cp -q "$CCB/htc-ccb" spark-cm:/usr/local/bin/htc-ccb
-docker cp -q "$here/world/dns" spark-cm:/dns
+docker cp -q "$work/world/dnsserver" spark-cm:/dns
 docker exec -d spark-cm sh -c "exec /dns $cm > /tmp/dns.out 2>&1"
 serving spark-cm 53 /tmp/dns.out
 as_root_file() { docker exec -i spark-cm sh -c "cat > $1"; }
@@ -757,7 +771,7 @@ exit_broker() {
     serving spark-cm 443 /var/log/condor/ExitLog
 }
 exit_broker
-"$top/tools/release" --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
+release --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
 render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-real"
 up
 wait_for "the slot in the pool" 120 attached vpn

@@ -15,7 +15,7 @@ func TestWithoutUserns(t *testing.T) {
 		t.Errorf("withoutUserns:\n%s\nwant:\n%s", got, want)
 	}
 
-	data, err := os.ReadFile("../../spark/release/ep.apparmor")
+	data, err := os.ReadFile("../../linux/release/ep.apparmor")
 	if err != nil {
 		t.Fatal(err)
 	}

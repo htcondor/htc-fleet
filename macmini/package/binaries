@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the package's programs for arm64 into DIR, which must not exist:
 # htc-mac, htc-mac-gpu, htc-zygote, htc-collector-relay, htc-fleet-app, the Mac
-# app's program, and htc-ccb, from the golang-ccb release that spark/ccb.env
+# app's program, and htc-ccb, from the golang-ccb release that linux/ccb.env
 # names.
 #
 #   package/binaries VERSION DIR
@@ -35,8 +35,8 @@ build "$repo" 0 "$out/htc-zygote" ./cmd/htc-zygote \
     -ldflags="-s -w -X $module/version.Version=$version -X $module/version.Commit=${COMMIT:-}"
 build "$repo" 0 "$out/htc-collector-relay" ./cmd/htc-collector-relay -ldflags="-s -w"
 # htc-ccb from the module's source, which the Go checksum database vouches for.
-ccb=$(sed -n 's/^CCB_VERSION=\(v[0-9A-Za-z.-]*\)$/\1/p' "$repo/spark/ccb.env")
-[ -n "$ccb" ] || { echo "spark/ccb.env names no CCB_VERSION"; exit 1; }
+ccb=$(sed -n 's/^CCB_VERSION=\(v[0-9A-Za-z.-]*\)$/\1/p' "$repo/linux/ccb.env")
+[ -n "$ccb" ] || { echo "linux/ccb.env names no CCB_VERSION"; exit 1; }
 (cd "$tmp" && env -i PATH="$PATH" HOME="$tmp/home" TMPDIR="$tmp" GOMODCACHE="$modcache" GOCACHE="$cache" GOBIN="$out" \
     GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go install -trimpath -ldflags="-s -w" "github.com/bbockelm/golang-ccb/cmd/htc-ccb@$ccb")
 swift=(swift build -c release --arch arm64 --package-path "$here/../app" --scratch-path "$tmp/swift" --product htc-fleet-app)
