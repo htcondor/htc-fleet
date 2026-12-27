@@ -45,6 +45,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 const (
@@ -95,7 +97,7 @@ func NewState(pool []string, routes []Route, links map[int32]Link, broker Broker
 	s := &State{Network: NetworkState(routes, links, farEnds)}
 	found := map[netip.Addr]bool{}
 	for _, p := range pool {
-		a, err := ParseAddr(p)
+		a, err := htcep.ParseAddr(p)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +130,7 @@ func NewState(pool []string, routes []Route, links map[int32]Link, broker Broker
 	refused := s.Refused()
 	addresses := map[netip.Addr]bool{}
 	for _, b := range broker.Addresses {
-		a, err := ParseAddr(b)
+		a, err := htcep.ParseAddr(b)
 		if err != nil {
 			return nil, err
 		}

@@ -162,7 +162,7 @@ func Registry(image string) (string, int) {
 func LocalName(image string) (string, error) {
 	ref, ok := ParseImage(image)
 	if !ok {
-		return "", fmt.Errorf("%s is not the name of an image", quote(image, 200))
+		return "", fmt.Errorf("%s is not the name of an image", Repr(truncate(image, 200)))
 	}
 	path := ref.Path
 	if ref.Host != "" {
@@ -178,12 +178,15 @@ func LocalName(image string) (string, error) {
 	return strings.ToLower(strings.ReplaceAll(path, ":", "_")) + ":" + tag, nil
 }
 
-// quote is at most n bytes of s, quoted.
-func quote(s string, n int) string {
-	if len(s) > n {
-		s = s[:n]
+// truncate is at most n characters of s.
+func truncate(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
 	}
-	return strconv.Quote(s)
+	return s
 }
 
 // Read is the text of a file, and whether it could be read.
@@ -418,36 +421,18 @@ func vpnWaiting(setting map[string]string, report string, now float64) string {
 	return ""
 }
 
-// Nets reads networks separated by commas, as Python's ip_network with
-// strict=False does: an address alone is a network of one, and the bits of a
-// network's address beyond its prefix are dropped.
+// Nets reads networks separated by commas, each as ParseNetwork does.
 func Nets(text string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for n := range strings.SplitSeq(text, ",") {
 		if n == "" {
 			continue
 		}
-		p, err := Net(n)
+		p, err := ParseNetwork(n)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, nil
-}
-
-// Net reads one network, as Nets does.
-func Net(n string) (netip.Prefix, error) {
-	if !strings.Contains(n, "/") {
-		a, err := netip.ParseAddr(n)
-		if err != nil || a.Zone() != "" {
-			return netip.Prefix{}, fmt.Errorf("%q does not appear to be an IPv4 or IPv6 network", n)
-		}
-		return netip.PrefixFrom(a, a.BitLen()), nil
-	}
-	p, err := netip.ParsePrefix(n)
-	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("%q does not appear to be an IPv4 or IPv6 network", n)
-	}
-	return p.Masked(), nil
 }

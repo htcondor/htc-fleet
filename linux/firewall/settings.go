@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/htcondor/htc-fleet/linux/htcep"
+
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -65,7 +67,7 @@ func Setting(name string) []string {
 func Networks(texts []string, version int) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, t := range texts {
-		n, err := ParseNetwork(t)
+		n, err := htcep.ParseNetwork(t)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +231,7 @@ func checkBracketed(netloc string) error {
 		}
 		return nil
 	}
-	a, err := ParseAddr(host)
+	a, err := htcep.ParseAddr(host)
 	if err != nil {
 		return err
 	}
@@ -382,7 +384,7 @@ func Resolvers() []netip.Addr {
 		if len(words) < 2 || words[0] != "nameserver" {
 			continue
 		}
-		if a, err := ParseAddr(words[1]); err == nil && a.Is4() && a.As4()[0] != 127 {
+		if a, err := htcep.ParseAddr(words[1]); err == nil && a.Is4() && a.As4()[0] != 127 {
 			found[a] = true
 		}
 	}
