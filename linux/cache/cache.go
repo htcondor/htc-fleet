@@ -11,17 +11,16 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
-	"math/big"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,14 +115,14 @@ func statusPath() string { return filepath.Join(filepath.Dir(htcep.CacheSocket),
 
 func (c *Cache) say(text string) { _, _ = fmt.Fprintf(c.out, "cache: %s\n", text) }
 
-var setting = regexp.MustCompile(`(?m)^([A-Z_]+)=(.*)$`)
-
 // settings are the size of the cache and what is reserved for the owner, in
 // MB, and whether the configuration has both.
 func settings(text string) (size, reserved int64, ok bool) {
 	found := map[string]string{}
-	for _, m := range setting.FindAllStringSubmatch(text, -1) {
-		found[m[1]] = m[2]
+	for _, line := range strings.Split(text, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			found[name] = value
+		}
 	}
 	s, ok1 := found["SIZE"]
 	r, ok2 := found["RESERVED_DISK"]
@@ -137,65 +136,36 @@ func settings(text string) (size, reserved int64, ok bool) {
 
 // megabytes reads an integer, as large as it may usefully be.
 func megabytes(s string) (int64, bool) {
-	n, ok := integer(s)
-	if !ok {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
 	const most = 1 << 60
-	switch {
-	case n.Cmp(big.NewInt(most)) > 0:
-		return most, true
-	case n.Cmp(big.NewInt(-most)) < 0:
-		return -most, true
-	}
-	return n.Int64(), true
+	return max(-most, min(n, most)), true
 }
 
 // configuration is Pelican's own configuration. JSON is YAML as well.
-func configuration(dir string, sizeMB int64) string {
+func configuration(dir string, sizeMB int64) []byte {
 	at := func(names ...string) string { return filepath.Join(append([]string{dir}, names...)...) }
-	socket := at("run", "pelican.sock")
-	return jsonIndented(object{
-		{"Federation", object{{"DiscoveryUrl", "https://" + htcep.Federation()}}},
-		{"Logging", object{{"Level", "warning"}}},
-		{"RuntimeDir", at("run")},
-		{"LocalCache", object{{"RunLocation", at("run", "cache")}, {"DataLocation", at("objects")}, {"Socket", socket},
-			{"Size", fmt.Sprintf("%dMB", sizeMB)}}},
+	type obj = map[string]any
+	b, err := json.MarshalIndent(obj{
+		"Federation": obj{"DiscoveryUrl": "https://" + htcep.Federation()},
+		"Logging":    obj{"Level": "warning"},
+		"RuntimeDir": at("run"),
+		"LocalCache": obj{"RunLocation": at("run", "cache"), "DataLocation": at("objects"), "Socket": at("run", "pelican.sock"),
+			"Size": fmt.Sprintf("%dMB", sizeMB)},
 		// Use the federation's caches as any client does, not its origins.
-		{"Cache", object{{"EnableSiteLocalMode", true}}},
+		"Cache": obj{"EnableSiteLocalMode": true},
 		// It wants a web server, which nothing uses.
-		{"Server", object{{"WebHost", "127.0.0.1"}, {"WebPort", 8444}, {"Hostname", "localhost"},
-			{"ExternalWebUrl", "https://localhost:8444"}, {"EnableUI", false}, {"DbLocation", at("etc", "server.sqlite")}}},
-		{"Monitoring", object{{"DataLocation", at("run", "monitoring")}, {"EnablePrometheus", false}}},
-		{"Shoveler", object{{"Enable", false}}},
-	}, "")
-}
-
-// object is a JSON object whose members keep their order.
-type object []struct {
-	key   string
-	value any
-}
-
-// jsonIndented is a value in JSON with one space of indentation for each
-// level.
-func jsonIndented(v any, indent string) string {
-	switch v := v.(type) {
-	case object:
-		inner := indent + " "
-		parts := make([]string, len(v))
-		for i, m := range v {
-			parts[i] = inner + jsonString(m.key) + ": " + jsonIndented(m.value, inner)
-		}
-		return "{\n" + strings.Join(parts, ",\n") + "\n" + indent + "}"
-	case string:
-		return jsonString(v)
-	case bool:
-		return strconv.FormatBool(v)
-	case int:
-		return strconv.Itoa(v)
+		"Server": obj{"WebHost": "127.0.0.1", "WebPort": 8444, "Hostname": "localhost",
+			"ExternalWebUrl": "https://localhost:8444", "EnableUI": false, "DbLocation": at("etc", "server.sqlite")},
+		"Monitoring": obj{"DataLocation": at("run", "monitoring"), "EnablePrometheus": false},
+		"Shoveler":   obj{"Enable": false},
+	}, "", " ")
+	if err != nil {
+		panic(err) // strings, numbers and booleans only
 	}
-	panic(fmt.Sprintf("no JSON for %T", v))
+	return b
 }
 
 // start starts Pelican with room for so many MB.
@@ -206,11 +176,11 @@ func (c *Cache) start(room int64) error {
 		}
 	}
 	path := filepath.Join(c.data, "etc", "pelican.yaml")
-	if err := os.WriteFile(path, []byte(configuration(c.data, room)), 0o666); err != nil { //nolint:gosec // the umask decides, as with Python's open
+	if err := os.WriteFile(path, configuration(c.data, room), 0o600); err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(context.Background(), "pelican-server", "serve", "--module", "localcache", "--config", path) //nolint:gosec // our own configuration file
-	cmd.Env = withEnv(os.Environ(), "HOME="+filepath.Join(c.data, "home"), "XDG_RUNTIME_DIR="+filepath.Join(c.data, "run"), "GOMEMLIMIT=1GiB")
+	cmd.Env = append(os.Environ(), "HOME="+filepath.Join(c.data, "home"), "XDG_RUNTIME_DIR="+filepath.Join(c.data, "run"), "GOMEMLIMIT=1GiB")
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -247,30 +217,6 @@ func (c *Cache) start(room int64) error {
 	}
 	c.answered = time.Now()
 	return nil
-}
-
-// withEnv is an environment with each name once, the first time it is
-// there, and these settings in place of what it had.
-func withEnv(environ []string, set ...string) []string {
-	var out []string
-	at := map[string]int{}
-	for _, e := range environ {
-		name, _, ok := strings.Cut(e, "=")
-		if _, seen := at[name]; !ok || seen {
-			continue
-		}
-		at[name] = len(out)
-		out = append(out, e)
-	}
-	for _, e := range set {
-		name, _, _ := strings.Cut(e, "=")
-		if i, ok := at[name]; ok {
-			out[i] = e
-		} else {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // exitCode is the exit code of a process that has ended, negative for the
@@ -348,7 +294,7 @@ func (c *Cache) watch(ch *child, room int64) (why string, del, ready bool, err e
 			return fmt.Sprintf("only %d MB of disk are free; deleting what the cache holds", free), true, ready, nil
 		}
 		// Pelican refuses OPTIONS, and that is an answer.
-		if _, _, _, err := ask(c.socket, "/", nil, "OPTIONS"); err == nil {
+		if _, _, err := ask(context.Background(), c.entrance.client, http.MethodOptions, "/", nil); err == nil {
 			c.answered = now
 			if !ready {
 				c.say(fmt.Sprintf("ready, with %d MB", room))
@@ -459,23 +405,12 @@ func (c *Cache) report(size, used int64, ready bool) error {
 	if ready {
 		r = "True"
 	}
-	text := fmt.Sprintf("Time = %s\nSizeMb = %d\nUsedMb = %d\nReady = %s\nDevice = %d\n", float(c.uptime()), size, used, r, dev)
+	now := strconv.FormatFloat(c.uptime(), 'f', -1, 64)
+	text := fmt.Sprintf("Time = %s\nSizeMb = %d\nUsedMb = %d\nReady = %s\nDevice = %d\n", now, size, used, r, dev)
 	if err := os.WriteFile(c.status+".new", []byte(text), 0o666); err != nil { //nolint:gosec // other components read the status
 		return err
 	}
 	return os.Rename(c.status+".new", c.status)
-}
-
-// float is a number as Python writes a float: with ".0" if it is whole.
-func float(v float64) string {
-	if a := math.Abs(v); a != 0 && (a < 1e-4 || a >= 1e16) {
-		return strconv.FormatFloat(v, 'e', -1, 64)
-	}
-	s := strconv.FormatFloat(v, 'f', -1, 64)
-	if !strings.Contains(s, ".") {
-		s += ".0"
-	}
-	return s
 }
 
 // empty deletes what is in a folder.
@@ -488,8 +423,8 @@ func empty(folder string) error {
 		path := filepath.Join(folder, e.Name())
 		if e.IsDir() {
 			_ = os.RemoveAll(path)
-		} else if err := syscall.Unlink(path); err != nil {
-			return &os.PathError{Op: "unlink", Path: path, Err: err}
+		} else if err := os.Remove(path); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -498,8 +433,8 @@ func empty(folder string) error {
 // clearOld deletes what an earlier cache left.
 func clearOld(door, status, folder string) error {
 	for _, path := range []string{door, status} {
-		if err := syscall.Unlink(path); err != nil && !errors.Is(err, syscall.ENOENT) {
-			return &os.PathError{Op: "unlink", Path: path, Err: err}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	return empty(folder)
@@ -508,60 +443,27 @@ func clearOld(door, status, folder string) error {
 // usedMB is what the files in a folder take up on the disk.
 func usedMB(folder string) int64 {
 	var total int64
-	_ = filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(folder, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if fi, err := os.Stat(path); err == nil && fi.IsDir() {
-				return nil
-			}
+		if fi, err := d.Info(); err == nil { // not if evicted meanwhile
+			total += blocks(fi) * 512
 		}
-		total += blocks(path) * 512 // 0 if evicted meanwhile
 		return nil
 	})
 	return total >> 20
 }
 
-// pyError is an error as a Python program would have written it.
-func pyError(err error) string {
-	var execErr *exec.Error
-	if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
-		return fmt.Sprintf("[Errno %d] %s: %s", syscall.ENOENT, strerror(syscall.ENOENT), repr(execErr.Name))
-	}
-	var errno syscall.Errno
-	if !errors.As(err, &errno) {
-		return err.Error()
-	}
-	text := fmt.Sprintf("[Errno %d] %s", int(errno), strerror(errno))
-	var pathErr *os.PathError
-	var linkErr *os.LinkError
-	switch {
-	case errors.As(err, &pathErr):
-		text += ": " + repr(pathErr.Path)
-	case errors.As(err, &linkErr):
-		text += ": " + repr(linkErr.Old) + " -> " + repr(linkErr.New)
-	}
-	return text
-}
-
-func strerror(errno syscall.Errno) string {
-	s := errno.Error()
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
 // Main runs the cache, if this machine has one, until SIGTERM or SIGINT.
 func Main([]string) int {
-	text, _ := htcep.Read(conf)
-	size, reserved, found := settings(text)
+	text, _ := os.ReadFile(conf)
+	size, reserved, found := settings(string(text))
 	_, lookErr := exec.LookPath("pelican-server")
 	signals := make(chan os.Signal, 1)
 	if !found || size <= 0 || lookErr != nil {
 		if err := clearOld(htcep.CacheSocket, statusPath(), data); err != nil {
-			fmt.Fprintf(os.Stderr, "cache: %s\n", pyError(err))
+			fmt.Fprintf(os.Stderr, "cache: %v\n", err)
 			return 1
 		}
 		signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
@@ -586,7 +488,7 @@ func Main([]string) int {
 			}
 			// Such as a full disk.
 			c.stop()
-			c.say(fmt.Sprintf("%s; starting again in %d s", pyError(err), lastPause))
+			c.say(fmt.Sprintf("%v; starting again in %d s", err, lastPause))
 			if c.sleep(lastPause*time.Second) != nil {
 				return
 			}

@@ -21,10 +21,9 @@ func device(path string) (uint64, error) {
 }
 
 // blocks is the number of 512-byte blocks that a file takes up, or 0.
-func blocks(path string) int64 {
-	var st syscall.Stat_t
-	if syscall.Lstat(path, &st) != nil {
-		return 0
+func blocks(fi os.FileInfo) int64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Blocks
 	}
-	return st.Blocks
+	return 0
 }
