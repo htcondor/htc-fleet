@@ -3,8 +3,8 @@
 # download through it with HTCondor's plugin. IMAGE=NAME uses an image that is built.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
-name=spark-cache-test
-work=$(mktemp -d "${TMPDIR:-/tmp}/spark-cache.XXXXXX")
+name=htc-ep-cache-test
+work=$(mktemp -d "${TMPDIR:-/tmp}/htc-ep-cache.XXXXXX")
 image=${IMAGE:-}
 cleanup() {
     status=$?

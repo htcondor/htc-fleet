@@ -1,0 +1,284 @@
+package pelicanplugin
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestMain runs the test binary as a fake of HTCondor's plugin when it is
+// called "plugin", and as this program when HTC_EP_TEST_WRAPPER says where
+// the plugin and the door are.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "plugin" {
+		os.Exit(fake(os.Args[1:]))
+	}
+	if w := os.Getenv("HTC_EP_TEST_WRAPPER"); w != "" {
+		plugin, cacheSocket, _ = strings.Cut(w, " ")
+		os.Exit(Main(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+var fakeURL = regexp.MustCompile(`Url = "([^"]*)"`)
+
+// fake fails for the URLs in FAIL_WITH_CACHE if it was told of the cache,
+// and for those in FAIL always.
+func fake(args []string) int {
+	cached, told := os.LookupEnv("PELICAN_CLIENT_PREFERREDCACHES")
+	var c any
+	if told {
+		c = cached
+	}
+	line, _ := json.Marshal([]any{args, c})
+	f, err := os.OpenFile(os.Getenv("CALLS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return 3
+	}
+	fmt.Fprintf(f, "%s\n", line)
+	_ = f.Close()
+	if !slices.Contains(args, "-infile") {
+		return 0
+	}
+	fail := strings.Fields(os.Getenv("FAIL"))
+	if cached != "" {
+		fail = append(fail, strings.Fields(os.Getenv("FAIL_WITH_CACHE"))...)
+	}
+	in, _ := os.ReadFile(args[1])
+	out, code := "", 0
+	for _, m := range fakeURL.FindAllStringSubmatch(string(in), -1) {
+		bad := slices.Contains(fail, m[1])
+		if bad {
+			code = 1
+		}
+		out += fmt.Sprintf("[ TransferUrl = \"%s\"; TransferSuccess = %t; Cached = %t ]\n", m[1], !bad, cached != "")
+	}
+	if err := os.WriteFile(args[3], []byte(out), 0o644); err != nil {
+		return 3
+	}
+	return code
+}
+
+type call struct {
+	args   []string
+	cached *string
+}
+
+type setup struct {
+	t        *testing.T
+	tmp      string
+	listener net.Listener
+}
+
+func newSetup(t *testing.T) *setup {
+	// Short, because a socket's path is at most some 100 characters long.
+	tmp, err := os.MkdirTemp("/tmp", "plugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(tmp, "plugin")); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Join(tmp, "door"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	t.Cleanup(func() { _ = l.Close() })
+	return &setup{t: t, tmp: tmp, listener: l}
+}
+
+// run runs the program in a process of its own: its exit code, the results,
+// and each call of the plugin.
+func (s *setup) run(urls []string, more []string, environ ...string) (int, string, []call) {
+	t := s.t
+	var in strings.Builder
+	for n, u := range urls {
+		fmt.Fprintf(&in, `[ LocalFileName = "/x/[%d"; Url = "%s" ]`, n, u)
+	}
+	if err := os.WriteFile(filepath.Join(s.tmp, "in"), []byte(in.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"out", "calls"} {
+		_ = os.Remove(filepath.Join(s.tmp, name))
+	}
+	args := slices.Clone(more)
+	if len(urls) > 0 {
+		args = append([]string{"-infile", filepath.Join(s.tmp, "in"), "-outfile", filepath.Join(s.tmp, "out")}, more...)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), "HTC_EP_TEST_WRAPPER="+filepath.Join(s.tmp, "plugin")+" "+filepath.Join(s.tmp, "door"),
+		"CALLS="+filepath.Join(s.tmp, "calls"))
+	cmd.Env = append(cmd.Env, environ...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatal(err)
+		}
+		code = exit.ExitCode()
+	}
+	f, err := os.Open(filepath.Join(s.tmp, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var calls []call
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		var raw []json.RawMessage
+		var c call
+		if err := json.Unmarshal(sc.Bytes(), &raw); err != nil || len(raw) != 2 {
+			t.Fatalf("a call: %s", sc.Text())
+		}
+		_ = json.Unmarshal(raw[0], &c.args)
+		_ = json.Unmarshal(raw[1], &c.cached)
+		calls = append(calls, c)
+	}
+	entries, _ := os.ReadDir(s.tmp)
+	for _, e := range entries {
+		if !slices.Contains([]string{"plugin", "door", "in", "out", "calls"}, e.Name()) {
+			t.Errorf("left behind: %s", e.Name())
+		}
+	}
+	out, _ := os.ReadFile(filepath.Join(s.tmp, "out"))
+	return code, string(out), calls
+}
+
+func cachedOf(calls []call) []string {
+	var out []string
+	for _, c := range calls {
+		if c.cached == nil {
+			out = append(out, "None")
+		} else {
+			out = append(out, *c.cached)
+		}
+	}
+	return out
+}
+
+func TestTheCacheComesBeforeTheFederations(t *testing.T) {
+	s := newSetup(t)
+	for _, u := range []string{"osdf:///a/b", "OSDF://a/b", "stash:///a", "pelican://osg-htc.org/a/b", "osdf:///a/model?recursive"} {
+		code, _, calls := s.run([]string{u}, nil)
+		want := []string{"unix://" + s.tmp + "/door,+"}
+		if code != 0 || !slices.Equal(cachedOf(calls), want) {
+			t.Errorf("%s: %d, %v", u, code, cachedOf(calls))
+		}
+	}
+}
+
+func TestWhenThePluginRunsAsItWould(t *testing.T) {
+	s := newSetup(t)
+	for _, c := range []struct {
+		urls, more, environ []string
+	}{
+		{[]string{"pelican://itb.osg-htc.org/a"}, nil, nil},
+		{[]string{"osdf:///a", "pelican://x.org/a"}, nil, nil},
+		{[]string{"pelican://osg-htc.org.x.org/a"}, nil, nil},
+		{[]string{"pelican://osg-htc.org@x.org/a"}, nil, nil},
+		{[]string{"osdf:///a"}, []string{"-upload"}, nil},
+		{nil, []string{"-classad"}, nil},
+		{[]string{"osdf:///a"}, nil, []string{"PELICAN_NEAREST_CACHE=https://x"}},
+		{[]string{"osdf:///a"}, nil, []string{"PELICAN_FEDERATION_DISCOVERYURL=x"}},
+	} {
+		code, _, calls := s.run(c.urls, c.more, c.environ...)
+		if code != 0 || len(calls) != 1 || calls[0].cached != nil {
+			t.Errorf("%v %v %v: %d, %v", c.urls, c.more, c.environ, code, cachedOf(calls))
+		}
+	}
+	_, _, calls := s.run([]string{"osdf:///a"}, nil, "PELICAN_CLIENT_PREFERREDCACHES=https://mine")
+	if got := cachedOf(calls); !slices.Equal(got, []string{"https://mine"}) {
+		t.Errorf("a job's own cache: %v", got)
+	}
+	_ = s.listener.Close()
+	_, _, calls = s.run([]string{"osdf:///a"}, nil)
+	if len(calls) != 1 || calls[0].cached != nil {
+		t.Errorf("without the door: %v", cachedOf(calls))
+	}
+}
+
+func TestWhatFailsIsDownloadedAgainWithoutTheCache(t *testing.T) {
+	s := newSetup(t)
+	code, out, calls := s.run([]string{"osdf:///a", "osdf:///b"}, nil, "FAIL_WITH_CACHE=osdf:///b")
+	if code != 0 || len(calls) != 2 || calls[1].cached != nil {
+		t.Fatalf("%d, %v", code, cachedOf(calls))
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		first, _, _ := strings.Cut(line, "; ")
+		last := line[strings.LastIndex(line, "; ")+2:]
+		got = append(got, first+" "+last)
+	}
+	want := []string{`[ TransferUrl = "osdf:///a" Cached = true ]`, `[ TransferUrl = "osdf:///b" Cached = false ]`}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestWhatFailsInAnyCaseIsReported(t *testing.T) {
+	s := newSetup(t)
+	code, out, calls := s.run([]string{"osdf:///a", "osdf:///b"}, nil, "FAIL=osdf:///b")
+	if code != 1 || len(calls) != 2 {
+		t.Fatalf("%d, %d calls", code, len(calls))
+	}
+	for _, want := range []string{`[ TransferUrl = "osdf:///a"; TransferSuccess = true`, `[ TransferUrl = "osdf:///b"; TransferSuccess = false; Cached = false ]`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q not in %q", want, out)
+		}
+	}
+}
+
+func TestTheSameURLTwice(t *testing.T) {
+	s := newSetup(t)
+	code, out, calls := s.run([]string{"osdf:///a", "osdf:///a"}, nil, "FAIL_WITH_CACHE=osdf:///a")
+	if code != 0 || len(calls) != 2 || strings.Count(out, "Cached = false") != 2 {
+		t.Errorf("%d, %d calls, %q", code, len(calls), out)
+	}
+}
+
+func TestTheAdsInAText(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want []string
+	}{
+		{`[a = "]["; b = [c = 1]][d = "\"]"]` + "\n [ ]", []string{`[a = "]["; b = [c = 1]]`, `[d = "\"]"]`, "[ ]"}},
+		{"] [a = 1]", nil},
+		{"", nil},
+	} {
+		if got := ads(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("ads(%q) = %q", c.text, got)
+		}
+	}
+}
+
+func TestAURLThatIsNotTheFiles(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in")
+	for _, ad := range []string{`[ Url = "osdf:///a"; PluginData = [ Url = "x" ] ]`, `[ LocalFileName = "x" ]`, `[ Url = "osdf:///a\"b" ]`} {
+		if err := os.WriteFile(in, []byte(ad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if wanted([]string{"-infile", in, "-outfile", "x"}, nil, func() bool { return true }) {
+			t.Errorf("wanted for %s", ad)
+		}
+	}
+}
