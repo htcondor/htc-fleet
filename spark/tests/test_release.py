@@ -142,7 +142,8 @@ class Release(unittest.TestCase):
         out, _ = self.write("u", "--wsl")
         with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
             text = f.read()
-        self.assertIn("if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nendif\n", text)
+        self.assertIn("if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nelif $(HTC_EP_GPU_BROKEN:false)\n"
+                      "    STARTD_DETECT_GPUS = false\nendif\n", text)
         self.assertIn("\nWantsThisMachine = (TARGET.is_resumable ?: False)\n", text)
         self.assertIn("\nSTART = ($(START)) && ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\n", text)
         self.assertIn("\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False)\n", text)

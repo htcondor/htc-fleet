@@ -129,11 +129,13 @@ def reasons(seen, disk, fault, draining, limits, connected=True, now=None):
     return leave, wait
 
 
-def gpu_jobs(seen, limits):
+def gpu_jobs(seen, limits, broken=None):
     """For the GPU that Windows lends: whether a job with it may start, whether one must
     leave, and why. A job starts once the owner has left the GPU alone for StartIdleTime with
     nothing full screen, and leaves within a minute of the owner using it. The owner's use of
-    it that cannot be seen counts as use."""
+    it that cannot be seen counts as use. broken: why the self-test dropped the GPU."""
+    if broken:
+        return False, True, broken
     try:
         wait = int(limits["IDLE_SECONDS"])
     except (KeyError, ValueError):
@@ -205,7 +207,7 @@ def main():
           f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n"
           f"JobsBlockedReason = \"{first}\"")
     if cs.wsl_gpu() and cs.gpu_shared():
-        gpu_start, gpu_leave, gpu_why = gpu_jobs(seen, os.environ)
+        gpu_start, gpu_leave, gpu_why = gpu_jobs(seen, os.environ, (cs.read(cs.GPU_BROKEN) or "").strip())
         print(f"GpuJobsMayStart = {gpu_start}\nGpuJobsMustLeave = {gpu_leave}\n"
               f"GpuJobsReason = {classad_string(gpu_why)}")
     print("-")

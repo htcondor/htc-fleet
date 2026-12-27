@@ -195,16 +195,20 @@ class GpuJobs(unittest.TestCase):
             self.assertEqual(probe.gpu_jobs({**self.SEEN, "OwnerGPUIdleSeconds": idle}, self.LIMITS), want)
         self.assertEqual(probe.gpu_jobs(self.SEEN, {})[:2], (False, True))
 
+    def test_a_gpu_the_self_test_dropped(self):
+        self.assertEqual(probe.gpu_jobs(self.SEEN, self.LIMITS, "a job's container does not see the GPU"),
+                         (False, True, "a job's container does not see the GPU"))
+
     def test_full_screen(self):
         """A program full screen keeps jobs with the GPU from starting; htc-wsl's idle time,
         which it resets, makes them leave."""
         self.assertEqual(probe.gpu_jobs({**self.SEEN, "OwnerFullScreen": True}, self.LIMITS),
                          (False, False, "a program is full screen on Windows"))
 
-    def output(self, dxg, shared, gpu=""):
+    def output(self, dxg, shared, gpu="", broken=None):
         report = ("OwnerPaused = False\nOwnerIdleSeconds = 4000\nOwnerGpuProcs = 0\nOwnerLoad = 0.1\n"
                   "HostMemAvailableMb = 9000\n" + gpu + "Time = 100\n")
-        files = {cs.SHARED + "/owner": report, cs.LIMITS: f"SHARE_GPU = {shared}\n"}
+        files = {cs.SHARED + "/owner": report, cs.LIMITS: f"SHARE_GPU = {shared}\n", cs.GPU_BROKEN: broken}
         env = {"IDLE_SECONDS": "900", "OWNER_DISK_MB": "1", "START_FREE_MB": "1", "EVICT_FREE_MB": "1",
                "HURRY_FREE_MB": "1", "JOB_NETWORK": "none"}
         out = io.StringIO()
@@ -232,6 +236,10 @@ class GpuJobs(unittest.TestCase):
         out = self.output(True, "true", "OwnerGPUIdleSeconds = 1000\nGPUMeasurementOK = True\nOwnerFullScreen = False\n")
         self.assertIn("GpuJobsMayStart = True\nGpuJobsMustLeave = False\n", out)
         self.assertIn("\nOwnerFullScreen = False\n", out)
+        out = self.output(True, "true", "OwnerGPUIdleSeconds = 1000\nGPUMeasurementOK = True\nOwnerFullScreen = False\n",
+                          "a job's container does not see the GPU\n")
+        self.assertIn('GpuJobsMayStart = False\nGpuJobsMustLeave = True\nGpuJobsReason = "a job\'s container does not see the GPU"\n', out)
+        self.assertIn("JobsMayStart = True\n", out, "jobs without the GPU run")
 
 
 class FarEnd(unittest.TestCase):

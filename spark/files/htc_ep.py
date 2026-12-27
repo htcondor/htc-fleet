@@ -11,6 +11,7 @@ import time
 LIB = os.path.dirname(os.path.abspath(__file__))
 SHARED = "/run/htc-ep"        # written by guard and watch, read-only here
 LOCAL = "/run/htc-ep-local"   # written when this container starts
+GPU_BROKEN = LOCAL + "/gpu-broken"   # in WSL: why the self-test dropped the GPU
 EXECUTE = "/var/lib/htc-ep/execute"
 LOGS = "/var/log/condor"
 GUARD_REPORT = SHARED + "/guard"
