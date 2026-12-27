@@ -135,8 +135,13 @@ func imageOf(ad map[string]string) (string, error) {
 	return "", refusal{hold, "the job names no container image"}
 }
 
-// lookup are the addresses of a host.
+// lookup are the addresses of a host. An IPv4 address in any form that the
+// C library reads, such as 127.1 or 0x7f000001, is that address, as skopeo,
+// which downloads the image, would read it.
 func lookup(host string, _ int) ([]netip.Addr, error) {
+	if a, ok := inetAton(host); ok {
+		return []netip.Addr{a}, nil
+	}
 	found, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
 	if err != nil {
 		return nil, err
@@ -152,6 +157,45 @@ func lookup(host string, _ int) ([]netip.Addr, error) {
 		}
 	}
 	return out, nil
+}
+
+// inetAton reads an IPv4 address as inet_aton(3) does: one to four numbers,
+// each decimal, octal after 0 or hexadecimal after 0x, the last filling the
+// bytes that the others leave.
+func inetAton(s string) (netip.Addr, bool) {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	var n [4]uint64
+	for i, p := range parts {
+		base := 10
+		switch {
+		case len(p) > 1 && (p[:2] == "0x" || p[:2] == "0X"):
+			base, p = 16, p[2:]
+		case len(p) > 1 && p[0] == '0':
+			base, p = 8, p[1:]
+		}
+		v, err := strconv.ParseUint(p, base, 32)
+		if p == "" || err != nil || strings.ContainsAny(p, "+-_") {
+			return netip.Addr{}, false
+		}
+		n[i] = v
+	}
+	last := len(parts) - 1
+	for i := range last {
+		if n[i] > 0xff {
+			return netip.Addr{}, false
+		}
+	}
+	if n[last] >= 1<<(8*(4-last)) {
+		return netip.Addr{}, false
+	}
+	v := n[last]
+	for i := range last {
+		v |= n[i] << (8 * (3 - i))
+	}
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true //nolint:gosec // the bytes of 32 bits
 }
 
 // checkRegistry refuses a registry on this machine or near it.

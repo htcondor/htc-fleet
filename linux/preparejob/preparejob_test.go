@@ -176,3 +176,21 @@ func TestLinesEndAsTheStarterMayEndThem(t *testing.T) {
 		t.Errorf("%q", ad)
 	}
 }
+
+func TestInetAton(t *testing.T) {
+	for in, want := range map[string]string{
+		"127.1": "127.0.0.1", "10.1": "10.0.0.1", "0x7f000001": "127.0.0.1", "0177.0.0.1": "127.0.0.1",
+		"10.0.0.1": "10.0.0.1", "1.2.3": "1.2.0.3", "4294967295": "255.255.255.255", "0x7f.1": "127.0.0.1",
+		"registry.example.org": "", "256.1": "", "1.2.3.4.5": "", "4294967296": "", "08.1": "", "1..2": "", "": "",
+		"1.2.65536": "", "0x": "",
+	} {
+		a, ok := inetAton(in)
+		got := ""
+		if ok {
+			got = a.String()
+		}
+		if got != want {
+			t.Errorf("inetAton(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
