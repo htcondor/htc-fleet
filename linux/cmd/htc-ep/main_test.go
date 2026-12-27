@@ -30,3 +30,27 @@ func TestDockerfileLinks(t *testing.T) {
 		t.Errorf("the Dockerfile links %v; htc-ep has %v", linked, names)
 	}
 }
+
+func TestProgramName(t *testing.T) {
+	for _, c := range []struct{ argv0, comm, want string }{
+		{"/usr/local/lib/htc-ep/guard", "guard", "guard"},
+		{"OWNER", "owner-probe", "owner-probe"},
+		{"/usr/local/bin/htc-ep", "htc-ep", "htc-ep"},
+		{"htc-ep", "something", "htc-ep"},
+		{"elsewhere", "elsewhere", "elsewhere"},
+		{"pelican_plugin", "pelican_plugin", "pelican_plugin"},
+	} {
+		if got := programName(c.argv0, c.comm); got != c.want {
+			t.Errorf("programName(%q, %q) = %q, want %q", c.argv0, c.comm, got, c.want)
+		}
+	}
+}
+
+// TestNamesFitComm: the kernel keeps 15 bytes of a process's name.
+func TestNamesFitComm(t *testing.T) {
+	for n := range programs {
+		if len(n) > 15 {
+			t.Errorf("%s is longer than a process's name may be", n)
+		}
+	}
+}

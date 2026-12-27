@@ -4,7 +4,7 @@
 //	htc-ep PROGRAM [ARGS...]
 //
 // The image links each program's name in /usr/local/lib/htc-ep to htc-ep, so
-// that /usr/local/lib/htc-ep/guard is "htc-ep guard".
+// that /usr/local/lib/htc-ep/guard is "htc-ep guard", whatever argv[0] is.
 package main
 
 import (
@@ -53,7 +53,8 @@ var programs = map[string]func(args []string) int{
 }
 
 func main() {
-	name, args := filepath.Base(os.Args[0]), os.Args[1:]
+	comm, _ := os.ReadFile("/proc/self/comm")
+	name, args := programName(os.Args[0], strings.TrimSuffix(string(comm), "\n")), os.Args[1:]
 	if name == "htc-ep" {
 		if len(args) == 0 {
 			usage()
@@ -68,6 +69,21 @@ func main() {
 		os.Exit(2)
 	}
 	os.Exit(run(args))
+}
+
+// programName is the name of the program that was run. It is the last part
+// of argv[0], or, where that names no program, the name of the file that was
+// run, which the kernel gives the process. HTCondor runs a STARTD_CRON job
+// with the job's name as argv[0].
+func programName(argv0, comm string) string {
+	name := filepath.Base(argv0)
+	if _, ok := programs[name]; ok || name == "htc-ep" {
+		return name
+	}
+	if _, ok := programs[comm]; ok {
+		return comm
+	}
+	return name
 }
 
 func usage() {
