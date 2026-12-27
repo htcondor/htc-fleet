@@ -642,13 +642,13 @@ func TestTheMacRelease(t *testing.T) {
 }
 
 func TestIntSettings(t *testing.T) {
-	for text, want := range map[string]string{"15": "15", "15 * $(MINUTE)": "900", "2 * $(hour) + 1": "7201", "(1 + 2) * 3": "9", "-4": "-4"} {
+	for text, want := range map[string]int64{"15": 15, "15 * $(MINUTE)": 900, "2 * $(hour) + 1": 7201, "(1 + 2) * 3": 9, "-4": -4, "1 - 2 - 3": -4} {
 		got, err := Integer(text)
-		if err != nil || got.String() != want {
+		if err != nil || got != want {
 			t.Errorf("%q: %v, %v", text, got, err)
 		}
 	}
-	for _, text := range []string{"1.5", "x", "2 ** 8", "1 / 2", "__import__('os')", ""} {
+	for _, text := range []string{"1.5", "x", "2 ** 8", "1 / 2", "(1 + 2", "1 2", "1_000", "0x10", ""} {
 		if got, err := Integer(text); err == nil {
 			t.Errorf("%q: %v", text, got)
 		}
@@ -745,7 +745,7 @@ func TestTheDifference(t *testing.T) {
 // TestTheDifferenceOfAnEpoch: the epoch that a host refuses is said, and an
 // epoch of 0 is shown as none.
 func TestTheDifferenceOfAnEpoch(t *testing.T) {
-	a, b := NewObject("name", "r", "version", "1", "epoch", Int("0")), NewObject("name", "r", "version", "1", "epoch", Int("0"))
+	a, b := m{"name": "r", "version": "1", "epoch": json.Number("0")}, m{"name": "r", "version": "1", "epoch": json.Number("0")}
 	text, err := Diff(a, b)
 	if err != nil {
 		t.Fatal(err)
@@ -753,12 +753,40 @@ func TestTheDifferenceOfAnEpoch(t *testing.T) {
 	if !strings.Contains(text, "| Epoch | none | 0 (unchanged) |") || !strings.Contains(text, "| Version | 1 | 1 (unchanged) |") {
 		t.Error(text)
 	}
-	a.Set("epoch", Int("2"))
+	a["epoch"] = json.Number("2")
 	if text, _ := Diff(a, b); !strings.Contains(text, "its epoch is lower") { //nolint:errcheck // checked above
 		t.Error(text)
 	}
-	b.Set("name", "s")
+	b["name"] = "s"
 	if _, err := Diff(a, b); err == nil || err.Error() != "these are different releases: r and s" {
 		t.Error(err)
 	}
+}
+
+func TestVariables(t *testing.T) {
+	vars, err := Variables("# comment\n[A]\ntype = string\nvalues=x,y\ndefault=x\n\n[B]\ntype=int\nrange=1,\ndefault=2 * $(MINUTE)\nreload=true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(vars)
+	var got m
+	if err == nil {
+		err = json.Unmarshal(data, &got)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, got, m{"A": m{"type": "enum", "enum": []string{"x", "y"}, "default": "x"},
+		"B": m{"type": "int", "min": 1, "default": "120", "reload": true}})
+	for _, text := range []string{"type=int\n", "[A]\ntype=int\n[A]\ntype=int\n", "[A]\ntype=int\ntype=int\n", "[A]\ntype=int\nsize=1\n",
+		"[A]\ndefault=1\n", "[A]\ntype=int\nvalues=1,2\n", "[A]\ntype=int\nrange=x,\n", "[A]\ntype=int\nreload=yes\n", "[A]\ntype\n"} {
+		if _, err := Variables(text); err == nil {
+			t.Errorf("%q", text)
+		}
+	}
+}
+
+func TestChangedLines(t *testing.T) {
+	got := changed([]string{"a", "b", "c", "d", "e"}, []string{"a", "x", "c", "e", "f"})
+	eq(t, got, []string{"-b", "+x", "-d", "+f"})
 }

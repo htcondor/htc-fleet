@@ -1,123 +1,135 @@
 package releases
 
 import (
-	"encoding/base64"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
-	"math/big"
+	"maps"
 	"os"
-	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/htcondor/htc-fleet/release"
 )
 
-// Load reads a release as one value, with the texts of its files in place.
-// path is a release directory, a signed release, or "none" for no release,
-// which is an empty object. Signatures are not checked.
-func Load(path string) (*Object, error) {
+// Load reads a release as JSON values, with the texts of its files in place,
+// as it is signed. path is a release directory, a signed release, or "none"
+// for no release, which is empty. Signatures are not checked.
+func Load(path string) (map[string]any, error) {
 	if path == "none" {
-		return NewObject(), nil
+		return map[string]any{}, nil
 	}
-	if info, err := os.Stat(path); err != nil || !info.IsDir() {
-		data, err := readText(path)
-		if err != nil {
-			return nil, err
-		}
-		v, err := Parse([]byte(data))
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		data, err := loadDir(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		found, ok := v.(*Object)
-		if !ok {
-			return nil, fmt.Errorf("%s is not a release", path)
-		}
-		if !found.Has("payload") {
-			return found, nil
-		}
-		payload, ok := mustGet(found, "payload").(string)
-		if !ok {
-			return nil, fmt.Errorf("%s: the payload is not a string", path)
-		}
-		raw, err := base64.StdEncoding.DecodeString(strings.Map(base64Only, payload))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		inner, err := text(raw, path)
-		if err != nil {
-			return nil, err
-		}
-		v, err = Parse([]byte(inner))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		if found, ok = v.(*Object); !ok {
-			return nil, fmt.Errorf("%s is not a release", path)
-		}
-		return found, nil
+		return parse(data)
 	}
-	data, err := readText(filepath.Join(path, "release.json"))
+	data, err := os.ReadFile(path) //nolint:gosec // the release that the user names
 	if err != nil {
 		return nil, err
 	}
-	v, err := Parse([]byte(data))
+	r, err := parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(path, "release.json"), err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	r, ok := v.(*Object)
-	if !ok {
-		return nil, fmt.Errorf("%s is not a release", path)
+	if _, ok := r["payload"]; !ok {
+		return r, nil
 	}
-	inline := func(holder *Object, key string) error {
-		name, ok := strings.CutPrefix(holder.str(key), "@")
-		if !ok {
-			return nil
-		}
-		content, err := readText(filepath.Join(path, name))
-		if err != nil {
-			return err
-		}
-		holder.Set(key, content)
-		return nil
+	var signed release.Envelope
+	if err := json.Unmarshal(data, &signed); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if !r.Has("components") {
-		return nil, fmt.Errorf("%s has no components", path)
-	}
-	for _, c := range objects(r.list("components")) {
-		holders := [][2]any{{c, "seccomp"}, {c, "apparmor"}}
-		if j := c.obj("docker_jobs"); j != nil {
-			holders = append(holders, [2]any{j, "seccomp"})
-		}
-		for _, f := range objects(c.list("files")) {
-			holders = append(holders, [2]any{f, "template"})
-		}
-		for _, h := range holders {
-			if err := inline(h[0].(*Object), h[1].(string)); err != nil { //nolint:forcetypeassert // as made above
-				return nil, err
-			}
-		}
+	if r, err = parse(signed.Payload); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return r, nil
 }
 
-// base64Only keeps the characters of base64, as Python's b64decode does.
-func base64Only(r rune) rune {
-	if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=' {
-		return r
+// parse reads a JSON object, keeping the text of its numbers.
+func parse(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var r map[string]any
+	if err := dec.Decode(&r); err != nil {
+		return nil, fmt.Errorf("not a release: %w", err)
 	}
-	return -1
+	if r == nil {
+		return nil, errors.New("not a release: null")
+	}
+	return r, nil
 }
 
-// images are the images of the release's components, in order.
-func images(r *Object) []string {
-	set := map[string]bool{}
-	for _, c := range objects(r.list("components")) {
-		if v, ok := c.Get("image"); ok {
-			set[pyStr(v)] = true
-		}
+// loadDir is the release in a release directory as htc-release sign signs it.
+func loadDir(dir string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
 	}
-	out := make([]string, 0, len(set))
-	for s := range set {
-		out = append(out, s)
+	defer func() { _ = root.Close() }() //nolint:errcheck // only read
+	data, err := root.ReadFile("release.json")
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(data)
+	if err != nil {
+		return nil, err
+	}
+	err = inline(r, func(name string) (string, error) {
+		content, err := root.ReadFile(name)
+		return string(content), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
+}
+
+// text is a JSON value as the difference shows it.
+func text(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		return strconv.FormatBool(v)
+	case nil:
+		return "null"
+	}
+	data, _ := json.Marshal(v) //nolint:errcheck // values read from JSON
+	return string(data)
+}
+
+// truthy reports whether v is set to something other than "", 0 or false.
+func truthy(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return v != ""
+	case json.Number:
+		f, err := v.Float64()
+		return err != nil || f != 0
+	case bool:
+		return v
+	case nil:
+		return false
+	}
+	return true
+}
+
+// images are the images of the release's components, sorted.
+func images(r map[string]any) []string {
+	var out []string
+	components, _ := r["components"].([]any) //nolint:errcheck // none is no images
+	for _, c := range components {
+		if c, ok := c.(map[string]any); ok {
+			if image, ok := c["image"]; ok && !slices.Contains(out, text(image)) {
+				out = append(out, text(image))
+			}
+		}
 	}
 	slices.Sort(out)
 	return out
@@ -126,198 +138,153 @@ func images(r *Object) []string {
 // lines are the release as "where: value" lines, each of which says by itself
 // what it is about. The images, which have been shown already, appear as
 // IMAGE.
-func lines(r *Object) []string {
+func lines(r map[string]any) []string {
 	found := images(r)
+	replace := []string{}
+	for i, image := range found {
+		to := "IMAGE"
+		if len(found) > 1 {
+			to = fmt.Sprintf("IMAGE%d", i+1)
+		}
+		replace = append(replace, image, to)
+	}
+	images := strings.NewReplacer(replace...)
 	var out []string
 	var walk func(where string, v any)
 	walk = func(where string, v any) {
 		switch v := v.(type) {
-		case *Object:
-			keys := slices.Clone(v.keys)
-			slices.Sort(keys)
-			for _, k := range keys {
-				next := k
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(v)) {
 				if where != "" {
-					next = where + "." + k
+					walk(where+"."+k, v[k])
+				} else if k != "name" && k != "version" && k != "epoch" {
+					walk(k, v[k])
 				}
-				walk(next, v.m[k])
 			}
 		case []any:
-			named := true
+			named := !slices.ContainsFunc(v, func(item any) bool { _, ok := item.(map[string]any); return !ok })
 			for _, item := range v {
-				if _, ok := item.(*Object); !ok {
-					named = false
+				if !named {
+					out = append(out, where+": "+text(item))
+					continue
 				}
-			}
-			for _, item := range v {
-				if named {
-					o := item.(*Object) //nolint:forcetypeassert // named says so
-					name := "?"
-					for _, k := range []string{"name", "target", "path"} {
-						if x, ok := o.Get(k); ok && truthy(x) {
-							name = pyStr(x)
-							break
-						}
+				name := "?"
+				o := item.(map[string]any) //nolint:forcetypeassert // named says so
+				for _, k := range []string{"name", "target", "path"} {
+					if truthy(o[k]) {
+						name = text(o[k])
+						break
 					}
-					walk(where+"["+name+"]", item)
-				} else {
-					out = append(out, where+": "+pyStr(item))
 				}
+				walk(where+"["+name+"]", item)
 			}
 		default:
-			text := pyStr(v)
-			for i, image := range found {
-				to := "IMAGE"
-				if len(found) > 1 {
-					to = fmt.Sprintf("IMAGE%d", i+1)
-				}
-				text = strings.ReplaceAll(text, image, to)
-			}
-			split := splitLines(text)
-			if len(split) == 0 {
-				split = []string{""}
-			}
-			for _, line := range split {
+			for _, line := range strings.Split(strings.TrimSuffix(images.Replace(text(v)), "\n"), "\n") {
 				out = append(out, where+": "+line)
 			}
 		}
 	}
-	top := NewObject()
-	for _, k := range r.keys {
-		if k != "name" && k != "version" && k != "epoch" {
-			top.Set(k, r.m[k])
-		}
-	}
-	walk("", top)
-	return out
-}
-
-// splitLines splits s at line ends as Python's str.splitlines does.
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	rs := []rune(s)
-	for i := 0; i < len(rs); i++ {
-		switch rs[i] {
-		case '\n', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
-		case '\r':
-			if i+1 < len(rs) && rs[i+1] == '\n' {
-				out = append(out, string(rs[start:i]))
-				i++
-				start = i + 1
-				continue
-			}
-		default:
-			continue
-		}
-		out = append(out, string(rs[start:i]))
-		start = i + 1
-	}
-	if start < len(rs) {
-		out = append(out, string(rs[start:]))
-	}
+	walk("", r)
 	return out
 }
 
 // Diff shows in Markdown what changes between two releases, for the person
 // who approves the new one. old is empty for the first release.
-func Diff(old, newer *Object) (string, error) {
-	if old.Len() > 0 && !equal(mustGet(old, "name"), mustGet(newer, "name")) {
-		return "", fmt.Errorf("these are different releases: %s and %s", pyStr(mustGet(old, "name")), pyStr(mustGet(newer, "name")))
+func Diff(old, newer map[string]any) (string, error) {
+	if len(old) > 0 && text(old["name"]) != text(newer["name"]) {
+		return "", fmt.Errorf("these are different releases: %s and %s", text(old["name"]), text(newer["name"]))
 	}
 	for _, k := range []string{"name", "version", "epoch"} {
-		if !newer.Has(k) {
+		if _, ok := newer[k]; !ok {
 			return "", fmt.Errorf("the new release has no %s", k)
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## %s %s, epoch %s\n\n", pyStr(mustGet(newer, "name")), pyStr(mustGet(newer, "version")), pyStr(mustGet(newer, "epoch")))
+	fmt.Fprintf(&b, "## %s %s, epoch %s\n\n", text(newer["name"]), text(newer["version"]), text(newer["epoch"]))
 	b.WriteString("| | Was | Will be |\n|---|---|---|\n")
 	oldImages := strings.Join(images(old), "<br>")
-	if oldImages == "" && old.Len() > 0 {
+	if oldImages == "" && len(old) > 0 {
 		oldImages = "none"
 	}
 	newImages := strings.Join(images(newer), "<br>")
 	if newImages == "" {
 		newImages = "none"
 	}
-	get := func(o *Object, key string) any {
-		if v, ok := o.Get(key); ok {
-			return v
-		}
-		return ""
-	}
-	rows := []struct {
+	for _, row := range []struct {
 		what      string
 		was, will any
 	}{
 		{"Image", oldImages, newImages},
-		{"Version", get(old, "version"), mustGet(newer, "version")},
-		{"Epoch", get(old, "epoch"), mustGet(newer, "epoch")},
-	}
-	for _, row := range rows {
+		{"Version", old["version"], newer["version"]},
+		{"Epoch", old["epoch"], newer["epoch"]},
+	} {
 		was := "none"
 		if truthy(row.was) {
-			was = pyStr(row.was)
+			was = text(row.was)
 		}
 		unchanged := ""
-		if pyStr(row.was) == pyStr(row.will) {
+		if row.was != nil && text(row.was) == text(row.will) {
 			unchanged = " (unchanged)"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s%s |\n", row.what, was, pyStr(row.will), unchanged)
+		fmt.Fprintf(&b, "| %s | %s | %s%s |\n", row.what, was, text(row.will), unchanged)
 	}
-	if old.Len() > 0 {
-		lower, err := lessThan(mustGet(newer, "epoch"), mustGet(old, "epoch"))
-		if err != nil {
-			return "", err
+	if len(old) > 0 {
+		was, errOld := strconv.ParseFloat(text(old["epoch"]), 64)
+		will, errNew := strconv.ParseFloat(text(newer["epoch"]), 64)
+		if errOld != nil || errNew != nil {
+			return "", fmt.Errorf("an epoch is not a number: %s, %s", text(old["epoch"]), text(newer["epoch"]))
 		}
-		if lower {
+		if will < was {
 			b.WriteString("\n**Hosts that run the old release will refuse this one: its epoch is lower.**\n")
 		}
 	}
-	changes := unifiedLines(lines(old), lines(newer), 0)
-	counted := 0
-	var shown []string
-	for _, c := range changes {
-		if c[0] != '@' {
-			counted++
-		}
-		if !strings.HasPrefix(c, "@@") {
-			shown = append(shown, c)
-		}
-	}
-	fmt.Fprintf(&b, "\n%d lines differ apart from these.\n", counted)
+	changes := changed(lines(old), lines(newer))
+	fmt.Fprintf(&b, "\n%d lines differ apart from these.\n", len(changes))
 	if len(changes) > 0 {
-		fence := "````"
-		fmt.Fprintf(&b, "\n%sdiff\n%s\n%s\n", fence, strings.Join(shown, "\n"), fence)
+		fmt.Fprintf(&b, "\n````diff\n%s\n````\n", strings.Join(changes, "\n"))
 	}
 	return b.String(), nil
 }
 
-// lessThan is Python's a < b for two epochs.
-func lessThan(a, b any) (bool, error) {
-	x, okx := number(a)
-	y, oky := number(b)
-	if !okx || !oky {
-		return false, fmt.Errorf("an epoch is not a number: %s, %s", pyRepr(a), pyRepr(b))
+// changed are the lines that a longest common subsequence of a and b leaves
+// out: those of a with "-" before them and those of b with "+", in order.
+// Where lines are replaced, those of a come first.
+func changed(a, b []string) []string {
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
+		a, b = a[:len(a)-1], b[:len(b)-1]
 	}
-	return x.Cmp(y) < 0, nil
-}
-
-func number(v any) (*big.Rat, bool) {
-	switch v := v.(type) {
-	case Int:
-		return new(big.Rat).SetString(string(v))
-	case float64:
-		if math.IsInf(v, 0) || math.IsNaN(v) {
-			return nil, false
-		}
-		return new(big.Rat).SetFloat64(v), true
-	case bool:
-		if v {
-			return big.NewRat(1, 1), true
-		}
-		return new(big.Rat), true
+	for len(a) > 0 && len(b) > 0 && a[0] == b[0] {
+		a, b = a[1:], b[1:]
 	}
-	return nil, false
+	// common[i][j] is the length of the longest common subsequence of a[i:]
+	// and b[j:].
+	common := make([][]int, len(a)+1)
+	for i := range common {
+		common[i] = make([]int, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				common[i][j] = common[i+1][j+1] + 1
+			} else {
+				common[i][j] = max(common[i+1][j], common[i][j+1])
+			}
+		}
+	}
+	var out, added []string
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			out, added = append(out, added...), nil
+			i, j = i+1, j+1
+		case j == len(b) || i < len(a) && common[i+1][j] >= common[i][j+1]:
+			out = append(out, "-"+a[i])
+			i++
+		default:
+			added = append(added, "+"+b[j])
+			j++
+		}
+	}
+	return append(out, added...)
 }

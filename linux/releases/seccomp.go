@@ -1,34 +1,83 @@
 package releases
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 )
 
-// apptainerCalls are the system calls that Apptainer makes to set up a job
+// apptainerCalls allows the system calls that Apptainer makes to set up a job
 // unprivileged.
-var apptainerCalls = []any{"clone", "clone3", "mount", "pivot_root", "setns", "umount2", "unshare"}
+var apptainerCalls = struct {
+	Names  []string `json:"names"`
+	Action string   `json:"action"`
+}{[]string{"clone", "clone3", "mount", "pivot_root", "setns", "umount2", "unshare"}, "SCMP_ACT_ALLOW"}
 
 // Seccomp is Docker's default seccomp profile, given as JSON, plus the calls
-// Apptainer makes to set up a job unprivileged, as one line of JSON.
+// Apptainer makes to set up a job unprivileged, as one line of JSON. Docker's
+// rule that refuses clone3 is left out. The profile's keys keep their order.
 func Seccomp(docker []byte) ([]byte, error) {
-	v, err := Parse(docker)
+	dec := json.NewDecoder(bytes.NewReader(docker))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, errors.New("the profile is not an object")
+	}
+	var out bytes.Buffer
+	out.WriteByte('{')
+	found := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		if key == "syscalls" {
+			found = true
+			if value, err = addApptainer(value); err != nil {
+				return nil, err
+			}
+		}
+		name, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		if out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		out.Write(name)
+		out.WriteByte(':')
+		if err := json.Compact(&out, value); err != nil {
+			return nil, err
+		}
+	}
+	if !found {
+		return nil, errors.New("the profile has no list of syscalls")
+	}
+	out.WriteString("}\n")
+	return out.Bytes(), nil
+}
+
+// addApptainer is Docker's list of syscall rules, without its rule that
+// refuses clone3 and with apptainerCalls last.
+func addApptainer(list json.RawMessage) (json.RawMessage, error) {
+	var calls []json.RawMessage
+	if err := json.Unmarshal(list, &calls); err != nil {
+		return nil, fmt.Errorf("the profile's syscalls: %w", err)
+	}
+	calls = slices.DeleteFunc(calls, func(raw json.RawMessage) bool {
+		var rule struct {
+			Names  []string `json:"names"`
+			Action string   `json:"action"`
+		}
+		return json.Unmarshal(raw, &rule) == nil && slices.Equal(rule.Names, []string{"clone3"}) && rule.Action == "SCMP_ACT_ERRNO"
+	})
+	allow, err := json.Marshal(apptainerCalls)
 	if err != nil {
 		return nil, err
 	}
-	profile, ok := v.(*Object)
-	if !ok {
-		return nil, errors.New("the profile is not an object")
-	}
-	calls, ok := mustGet(profile, "syscalls").([]any)
-	if !ok {
-		return nil, errors.New("the profile has no list of syscalls")
-	}
-	clone3 := []any{"clone3"}
-	kept := slices.DeleteFunc(slices.Clone(calls), func(s any) bool {
-		o, ok := s.(*Object)
-		return ok && equal(mustGet(o, "names"), clone3) && equal(mustGet(o, "action"), "SCMP_ACT_ERRNO")
-	})
-	profile.Set("syscalls", append(kept, NewObject("names", slices.Clone(apptainerCalls), "action", "SCMP_ACT_ALLOW")))
-	return append(Compact(profile), '\n'), nil
+	return json.Marshal(append(calls, allow))
 }
