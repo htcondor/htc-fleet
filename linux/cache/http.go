@@ -67,6 +67,16 @@ var phrases = map[int][2]string{
 	511: {"Network Authentication Required", "The client needs to authenticate to gain network access"},
 }
 
+// statusNames are the names of the statuses that sendError answers with, as
+// the explanation on its page has them.
+var statusNames = map[int]string{
+	400: "BAD_REQUEST",
+	414: "REQUEST_URI_TOO_LONG",
+	431: "REQUEST_HEADER_FIELDS_TOO_LARGE",
+	501: "NOT_IMPLEMENTED",
+	505: "HTTP_VERSION_NOT_SUPPORTED",
+}
+
 const errorPage = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"
         "http://www.w3.org/TR/html4/strict.dtd">
 <html>
@@ -78,7 +88,7 @@ const errorPage = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN"
         <h1>Error response</h1>
         <p>Error code: %d</p>
         <p>Message: %s.</p>
-        <p>Error code explanation: %d - %s.</p>
+        <p>Error code explanation: HTTPStatus.%s - %s.</p>
     </body>
 </html>
 `
@@ -196,7 +206,7 @@ func sendError(w io.Writer, version, command string, code int, message, explain 
 	a.header("Connection", "close")
 	var body []byte
 	if code >= 200 && code != 204 && code != 205 && code != 304 {
-		body = []byte(fmt.Sprintf(errorPage, code, escapeHTML(message), code, escapeHTML(explain)))
+		body = []byte(fmt.Sprintf(errorPage, code, escapeHTML(message), statusNames[code], escapeHTML(explain)))
 		a.header("Content-Type", "text/html;charset=utf-8")
 		a.header("Content-Length", strconv.Itoa(len(body)))
 	}
