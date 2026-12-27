@@ -65,7 +65,7 @@ func (c *container) startMaster() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.children.start(cmd); err != nil {
-		fmt.Fprintf(os.Stderr, "ep: condor_master: %s\n", strerror(err))
+		warn(err)
 		c.code = 127
 		close(finished)
 		c.finished = finished
@@ -147,9 +147,9 @@ func (e *ep) start() int {
 	}()
 
 	if err := os.MkdirAll(e.run, 0o755); err != nil { //nolint:gosec // read by HTCondor and the programs
-		complain("mkdir", "cannot create directory", e.run, err)
+		warn(err)
 	} else if err := os.Chmod(e.run, 0o755); err != nil { //nolint:gosec // read by HTCondor and the programs
-		complain("chmod", "changing permissions of", e.run, err)
+		warn(err)
 	}
 	remove(e.run + "/draining")
 	if !e.dockerForJobs() {
@@ -157,12 +157,12 @@ func (e *ep) start() int {
 	}
 	if err := chown(e.execute, "condor", "condor"); err == nil {
 		if err := os.Chmod(e.execute, 0o755); err != nil { //nolint:gosec // the starter's
-			complain("chmod", "changing permissions of", e.execute, err)
+			warn(err)
 		}
 	}
 	// Jobs' file transfers run in this container, as the slot user.
 	if err := os.Chmod(e.logs, 0o750); err != nil { //nolint:gosec // HTCondor's
-		complain("chmod", "changing permissions of", e.logs, err)
+		warn(err)
 	}
 	hostname, _ := os.ReadFile(e.hostname)
 	uuid, _ := htcep.Read("/proc/sys/kernel/random/uuid")
@@ -227,7 +227,7 @@ func (e *ep) start() int {
 		c.awaitCache()
 		if appendTo(e.run+"/detected.new", "ReadyDaemons = , STARTD\n") {
 			if err := os.Rename(e.run+"/detected.new", e.run+"/detected.conf"); err != nil {
-				fmt.Fprintf(os.Stderr, "mv: cannot move '%s' to '%s': %s\n", e.run+"/detected.new", e.run+"/detected.conf", strerror(err))
+				warn(err)
 			}
 		}
 		c.mu.Lock()
@@ -285,11 +285,11 @@ func (e *ep) dockerForJobs() bool {
 			return false
 		}
 		if err := os.Chmod(e.jobs, 0o750); err != nil { //nolint:gosec // for the condor group
-			complain("chmod", "changing permissions of", e.jobs, err)
+			warn(err)
 			return false
 		}
 		if err := symlink(e.jobs+"/docker.sock", e.sock); err != nil {
-			complain("ln", "failed to create symbolic link", e.sock, err)
+			warn(err)
 			return false
 		}
 	}
@@ -369,7 +369,7 @@ func (c *container) awaitVPN() bool {
 func (c *container) selfTest() bool {
 	out, err := os.Create(c.run + "/detected.new") //nolint:gosec // a fixed file
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ep: %s: %s\n", c.run+"/detected.new", strerror(err))
+		warn(err)
 		return false
 	}
 	defer func() { _ = out.Close() }()
@@ -410,14 +410,14 @@ func isDir(path string) bool {
 // remove removes a file, if it is there.
 func remove(path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		complain("rm", "cannot remove", path, err)
+		warn(err)
 	}
 }
 
 // write writes a file, as a shell's redirection does.
 func write(path, text string) {
 	if err := os.WriteFile(path, []byte(text), 0o666); err != nil { //nolint:gosec // read by HTCondor
-		fmt.Fprintf(os.Stderr, "ep: %s: %s\n", path, strerror(err))
+		warn(err)
 	}
 }
 
@@ -429,7 +429,7 @@ func appendTo(path, text string) bool {
 		err = errors.Join(err, f.Close())
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ep: %s: %s\n", path, strerror(err))
+		warn(err)
 		return false
 	}
 	return true
@@ -441,30 +441,19 @@ func chown(path, owner, group string) error {
 	if owner != "" {
 		u, err := user.Lookup(owner)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "chown: invalid user: '%s:%s'\n", owner, group)
+			warn(err)
 			return err
 		}
 		uid, _ = strconv.Atoi(u.Uid)
 	}
 	g, err := user.LookupGroup(group)
 	if err != nil {
-		if owner == "" {
-			fmt.Fprintf(os.Stderr, "chgrp: invalid group: '%s'\n", group)
-		} else {
-			fmt.Fprintf(os.Stderr, "chown: invalid group: '%s:%s'\n", owner, group)
-		}
+		warn(err)
 		return err
 	}
 	gid, _ := strconv.Atoi(g.Gid)
 	if err := os.Chown(path, uid, gid); err != nil {
-		tool, what := "chown", "changing ownership of"
-		if owner == "" {
-			tool, what = "chgrp", "changing group of"
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			what = "cannot access"
-		}
-		complain(tool, what, path, err)
+		warn(err)
 		return err
 	}
 	return nil

@@ -26,7 +26,7 @@ func (w wrapper) pull(ctx context.Context, image string) int {
 	}
 	ref, ok := htcep.ParseImage(image)
 	if !ok {
-		return report(failure(fmt.Sprintf("%s is not the name of an image", htcep.Quote(image))))
+		return report(failure(fmt.Sprintf("%q is not the name of an image", image)))
 	}
 	own := image == w.setting["IMAGE"]
 	if own || ref.Digest != "" {

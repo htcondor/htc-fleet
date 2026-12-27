@@ -42,13 +42,13 @@ type attribute struct{ name, value string }
 // hook is how the hook sees this machine.
 type hook struct {
 	settings func() map[string]string
-	blocked  func() ([]netip.Prefix, bool, error)
+	blocked  func() ([]netip.Prefix, bool)
 	lookup   func(host string, port int) ([]netip.Addr, error)
 }
 
 // Main reads a job's ad and prints what changes in it.
 func Main([]string) int {
-	h := hook{settings: htcep.Settings, blocked: htcep.CheckBlockedNetworks, lookup: lookup}
+	h := hook{settings: htcep.Settings, blocked: htcep.BlockedNetworks, lookup: lookup}
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
@@ -76,23 +76,22 @@ var attributeName = regexp.MustCompile(`^[\p{L}\p{N}_]+$`)
 // parse reads the ad's attributes, names in lower case, values as they are
 // written.
 func parse(text string) map[string]string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	ad := map[string]string{}
-	for line := range strings.SplitSeq(text, "\n") {
-		name, value, ok := strings.Cut(line, " = ")
+	for line := range strings.Lines(text) {
+		name, value, ok := strings.Cut(strings.TrimRight(line, "\r\n"), " = ")
 		if ok && attributeName.MatchString(name) {
-			ad[htcep.Lower(name)] = value
+			ad[strings.ToLower(name)] = value
 		}
 	}
 	return ad
 }
 
 func flag(ad map[string]string, name string) (bool, error) {
-	value, ok := ad[htcep.Lower(name)]
+	value, ok := ad[strings.ToLower(name)]
 	if !ok {
 		value = "false"
 	}
-	switch htcep.Lower(value) {
+	switch strings.ToLower(value) {
 	case "true":
 		return true, nil
 	case "false", "undefined":
@@ -121,7 +120,7 @@ func imageOf(ad map[string]string) (string, error) {
 		if !ok {
 			value = "undefined"
 		}
-		if htcep.Lower(value) != "undefined" {
+		if !strings.EqualFold(value, "undefined") {
 			m := quotedImage.FindStringSubmatch(value)
 			if m == nil {
 				return "", refusal{hold, "the container image is not the name of an image in a registry"}
@@ -235,10 +234,7 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 	if !ok || setting["IMAGE"] == "" {
 		return nil, refusal{requeue, "this machine is not configured"}
 	}
-	blocked, ok, err := h.blocked()
-	if err != nil {
-		return nil, err
-	}
+	blocked, ok := h.blocked()
 	if !ok {
 		return nil, refusal{requeue, "this machine's firewall is not in place"}
 	}

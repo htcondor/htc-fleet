@@ -331,8 +331,8 @@ func graphicalSessions(dir string) ([]int, bool) {
 		if !strings.HasPrefix(props["CLASS"], "user") || props["STATE"] == "closing" {
 			continue
 		}
-		if uid, ok := htcep.ParseInt(props["UID"]); ok && !slices.Contains(uids, int(uid)) {
-			uids = append(uids, int(uid))
+		if uid, err := strconv.Atoi(props["UID"]); err == nil && !slices.Contains(uids, uid) {
+			uids = append(uids, uid)
 		}
 	}
 	slices.Sort(uids)
@@ -508,7 +508,7 @@ func ownerIdle(users []int, usersOK bool, terminal int64, terminalOK bool, uptim
 	}
 	var up float64
 	if f := strings.Fields(uptime); len(f) > 0 {
-		up, _ = htcep.ParseFloat(f[0])
+		up, _ = strconv.ParseFloat(f[0], 64)
 	}
 	idle := min(int64(up), terminal)
 	for _, uid := range users {
@@ -535,8 +535,8 @@ func windowsOwner(now float64) []field {
 		values[m[1]] = m[2]
 	}
 	out := []field{{"OwnerIdleSeconds", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil}, {"NetworkMetered", nil}}
-	t, ok := htcep.ParseFloat(values["Time"])
-	if !ok || !(0 <= now-t && now-t < fresh) {
+	t, err := strconv.ParseFloat(values["Time"], 64)
+	if err != nil || !(0 <= now-t && now-t < fresh) {
 		return out
 	}
 	if idle := values["OwnerIdleSeconds"]; windowsWhole.MatchString(idle) {
@@ -687,7 +687,7 @@ func Main([]string) int {
 	var said []string
 	saidYet := false
 	for {
-		up, _ := htcep.ParseFloat(uptimeText())
+		up := htcep.Uptime()
 		var fields []field
 		agent := read(agentPath)
 		if w := windowsOwner(up); w == nil {

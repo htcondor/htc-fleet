@@ -8,16 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
@@ -54,7 +49,7 @@ func Main([]string) int {
 	if e, ok := errors.AsType[exit](err); ok {
 		fmt.Fprintln(os.Stderr, string(e))
 	} else {
-		fmt.Fprintln(os.Stderr, "self-test: "+describe(err))
+		fmt.Fprintf(os.Stderr, "self-test: %v\n", err)
 	}
 	return 1
 }
@@ -102,13 +97,13 @@ func run() error {
 		"--network="+network.Name, "-e", "HOME="+sandbox, image, htcep.Lib+"/run-sif", "--self-test")
 	create.Stderr = os.Stderr
 	if err := create.Run(); err != nil {
-		return commandError(create.Args, create.Path, err)
+		return fmt.Errorf("%s create: %w", wrapper, err)
 	}
 	started = exec.CommandContext(context.Background(), wrapper, "start", "-a", name) //nolint:gosec // a fixed command
 	started.Stdin, started.Stdout, started.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := started.Start(); err != nil {
 		started = nil
-		return commandError([]string{wrapper, "start", "-a", name}, wrapper, err)
+		return fmt.Errorf("%s start: %w", wrapper, err)
 	}
 	go func() {
 		_ = started.Wait()
@@ -119,10 +114,10 @@ func run() error {
 	}
 	text, _ := htcep.Read(sandbox + "/result")
 	found := map[string]string{}
-	for _, word := range htcep.Fields(text) {
+	for _, word := range strings.Fields(text) {
 		parts := strings.Split(word, "=")
 		if len(parts) != 2 {
-			return fmt.Errorf("the result has %s", htcep.Quote(word))
+			return fmt.Errorf("the result has %q", word)
 		}
 		found[parts[0]] = parts[1]
 	}
@@ -130,14 +125,14 @@ func run() error {
 		return exit("self-test: a job's container did not run")
 	}
 	if err := kill(); err != nil {
-		return exit(fmt.Sprintf("self-test: jobs are not under %s, so they could not be killed in an emergency: %s", cgroup, describe(err)))
+		return exit(fmt.Sprintf("self-test: jobs are not under %s, so they could not be killed in an emergency: %v", cgroup, err))
 	}
 	if !waitFor(10*time.Second, done) {
 		return exit("self-test: a job's container survived being killed")
 	}
 	method, ok := methods[found["SIF"]]
 	if !ok {
-		return fmt.Errorf("the result has SIF %s", htcep.Quote(found["SIF"]))
+		return fmt.Errorf("the result has SIF %q", found["SIF"])
 	}
 	say(method)
 	for _, a := range htcep.GPUArgs() {
@@ -152,25 +147,17 @@ func run() error {
 			break
 		}
 	}
-	_, err := fmt.Printf("HasSIF = %s\nSifMethod = \"%s\"\n", pyBool(found["SIF"] != "no"), found["SIF"])
+	hasSIF := "True"
+	if found["SIF"] == "no" {
+		hasSIF = "False"
+	}
+	_, err := fmt.Printf("HasSIF = %s\nSifMethod = \"%s\"\n", hasSIF, found["SIF"])
 	return err
 }
 
 // kill kills every job's container, as evict would.
 func kill() error {
-	f, err := os.OpenFile(cgroup+"/cgroup.kill", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666) //nolint:gosec // a cgroup's file
-	if err != nil {
-		return err
-	}
-	_, err = f.WriteString("1")
-	return errors.Join(err, f.Close())
-}
-
-func pyBool(b bool) string {
-	if b {
-		return "True"
-	}
-	return "False"
+	return os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0o666) //nolint:gosec // a cgroup's file
 }
 
 // removeTree removes a directory and what is in it. A link or a file stays.
@@ -178,55 +165,4 @@ func removeTree(path string) {
 	if fi, err := os.Lstat(path); err == nil && fi.IsDir() {
 		_ = os.RemoveAll(path)
 	}
-}
-
-// failed is how a command failed, as a sentence.
-type failed string
-
-func (f failed) Error() string { return string(f) }
-
-// commandError says how a command failed.
-func commandError(args []string, path string, err error) error {
-	if e, ok := errors.AsType[*exec.ExitError](err); ok {
-		command := htcep.QuoteList(args)
-		if ws, ok := e.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			if name := unix.SignalName(ws.Signal()); name != "" {
-				return failed(fmt.Sprintf("Command '%s' died with <Signals.%s: %d>.", command, name, int(ws.Signal())))
-			}
-			return failed(fmt.Sprintf("Command '%s' died with unknown signal %d.", command, int(ws.Signal())))
-		}
-		return failed(fmt.Sprintf("Command '%s' returned non-zero exit status %d.", command, e.ExitCode()))
-	}
-	if e, ok := errors.AsType[*exec.Error](err); ok {
-		if errno, ok := errors.AsType[syscall.Errno](e.Err); ok {
-			return failed(fmt.Sprintf("[Errno %d] %s: %s", int(errno), strerror(errno), htcep.Quote(path)))
-		}
-		if errors.Is(e.Err, exec.ErrNotFound) {
-			return failed(fmt.Sprintf("[Errno %d] %s: %s", int(syscall.ENOENT), strerror(syscall.ENOENT), htcep.Quote(path)))
-		}
-	}
-	return err
-}
-
-// describe says what went wrong as the system does, with the file's name if
-// one could not be opened or made.
-func describe(err error) string {
-	errno, ok := errors.AsType[syscall.Errno](err)
-	if !ok {
-		return err.Error()
-	}
-	if p, ok := errors.AsType[*fs.PathError](err); ok && p.Op != "write" && p.Op != "close" {
-		return fmt.Sprintf("[Errno %d] %s: %s", int(errno), strerror(errno), htcep.Quote(p.Path))
-	}
-	if l, ok := errors.AsType[*os.LinkError](err); ok {
-		return fmt.Sprintf("[Errno %d] %s: %s -> %s", int(errno), strerror(errno), htcep.Quote(l.Old), htcep.Quote(l.New))
-	}
-	return fmt.Sprintf("[Errno %d] %s", int(errno), strerror(errno))
-}
-
-// strerror is the system's description of an error number.
-func strerror(errno syscall.Errno) string {
-	text := errno.Error()
-	r, n := utf8.DecodeRuneInString(text)
-	return string(unicode.ToUpper(r)) + text[n:]
 }

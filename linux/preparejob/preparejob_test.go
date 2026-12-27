@@ -40,12 +40,12 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 	}
 	h := hook{
 		settings: func() map[string]string { return r.settings },
-		blocked: func() ([]netip.Prefix, bool, error) {
+		blocked: func() ([]netip.Prefix, bool) {
 			if r.unready {
-				return nil, false, nil
+				return nil, false
 			}
 			n, err := htcep.Nets(r.blocked)
-			return n, true, err
+			return n, err == nil
 		},
 		lookup: func(string, int) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr(r.address)}, nil },
 	}
@@ -171,7 +171,7 @@ func TestWhereAnImageComesFrom(t *testing.T) {
 }
 
 func TestLinesEndAsTheStarterMayEndThem(t *testing.T) {
-	ad := parse("JobUniverse = 5\r\nWantSIF = true\rWantDocker = x\n")
+	ad := parse("JobUniverse = 5\r\nWantSIF = true\nWantDocker = x\n")
 	if ad["jobuniverse"] != "5" || ad["wantsif"] != "true" || ad["wantdocker"] != "x" {
 		t.Errorf("%q", ad)
 	}

@@ -147,7 +147,7 @@ func newPasses(t *testing.T) *passes {
 	listing := "as loaded"
 	news := "old news"
 	p.Guard = &Guard{said: map[string]time.Time{}, state: a, listing: &listing, news: &news, now: time.Now, say: func(string) {},
-		current: func([]string, firewall.Broker) (*firewall.State, error) { return p.current() },
+		current: func([]netip.Addr, firewall.Broker) (*firewall.State, error) { return p.current() },
 		listed:  func() (string, bool) { return p.listing, p.listed },
 		load: func(*firewall.State, string) (string, error) {
 			p.loads++
@@ -308,22 +308,24 @@ func TestAGuardThatWaitsForTheLockLeavesTheReportAlone(t *testing.T) {
 	}
 }
 
+var a80, a81 = netip.MustParseAddr("192.0.2.80"), netip.MustParseAddr("192.0.2.81")
+
 func TestALookupThatFailsIsSurvived(t *testing.T) {
 	var said, poked []string
 	calls := 0
 	g := &Guard{said: map[string]time.Time{}, now: time.Now, say: func(s string) { said = append(said, s) },
 		poke: func(b byte) { poked = append(poked, string(b)) },
-		lookup: func() ([]string, firewall.Broker) {
+		lookup: func() ([]netip.Addr, firewall.Broker) {
 			calls++
 			if calls == 1 {
 				panic("unexpected")
 			}
-			return []string{"192.0.2.80"}, firewall.Broker{Port: 9618, Addresses: []string{"192.0.2.81"}}
+			return []netip.Addr{a80}, firewall.Broker{Port: 9618, Addresses: []netip.Addr{a81}}
 		}}
 	g.lookupOnce()
 	g.lookupOnce()
 	g.lookupOnce()
-	if !slices.Equal(g.pool, []string{"192.0.2.80"}) || !g.broker.Equal(firewall.Broker{Port: 9618, Addresses: []string{"192.0.2.81"}}) {
+	if !slices.Equal(g.pool, []netip.Addr{a80}) || !g.broker.Equal(firewall.Broker{Port: 9618, Addresses: []netip.Addr{a81}}) {
 		t.Error(g.pool, g.broker)
 	}
 	if !slices.Equal(poked, []string{"p"}) {

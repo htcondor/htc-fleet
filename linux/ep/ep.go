@@ -22,8 +22,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
@@ -109,7 +107,7 @@ func (e *ep) startd() (string, bool) {
 func (e *ep) drain() int {
 	path := e.run + "/draining"
 	if err := touch(path); err != nil {
-		complain("touch", "cannot touch", path, err)
+		warn(err)
 		return 1
 	}
 	// HTCondor drains the machine too, so that its slots say so and a
@@ -127,8 +125,8 @@ func (e *ep) drain() int {
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	text := strings.TrimRight(out.String(), "\n")
-	if _, failed := errors.AsType[*exec.ExitError](err); err != nil && !failed {
-		text = "condor_drain: command not found"
+	if err != nil && text == "" {
+		text = err.Error()
 	}
 	switch {
 	case err == nil:
@@ -143,7 +141,7 @@ func (e *ep) drain() int {
 func (e *ep) tell(text string) {
 	f, err := os.OpenFile(e.proc1, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666) //nolint:gosec // the container's log
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ep: %s: %s\n", e.proc1, strerror(err))
+		warn(err)
 		return
 	}
 	_, _ = f.WriteString("ep: " + text + "\n")
@@ -175,7 +173,7 @@ func (e *ep) reload() int {
 func (e *ep) report() int {
 	path := e.lib + "/report"
 	err := syscall.Exec(path, []string{path}, os.Environ()) //nolint:gosec // a fixed program
-	fmt.Fprintf(os.Stderr, "ep: %s: %s\n", path, strerror(err))
+	warn(fmt.Errorf("%s: %w", path, err))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 127
 	}
@@ -187,34 +185,34 @@ func (e *ep) report() int {
 func (e *ep) installToken() int {
 	u, err := user.Lookup("condor")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "install: invalid user 'condor'")
+		warn(err)
 		return 1
 	}
 	g, err := user.LookupGroup("condor")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "install: invalid group 'condor'")
+		warn(err)
 		return 1
 	}
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(g.Gid)
 	dir := e.run + "/tokens"
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // made private below
-		complain("install", "cannot create directory", dir, err)
+		warn(err)
 		return 1
 	}
 	if err := os.Chown(dir, uid, gid); err != nil {
-		complain("install", "cannot change ownership of", dir, err)
+		warn(err)
 		return 1
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory
-		complain("install", "cannot change permissions of", dir, err)
+		warn(err)
 		return 1
 	}
 	if !install(e.token, dir+"/new", uid, gid, 0o600) {
 		return 1
 	}
 	if err := os.Rename(dir+"/new", dir+"/pool"); err != nil {
-		fmt.Fprintf(os.Stderr, "mv: cannot move '%s' to '%s': %s\n", dir+"/new", dir+"/pool", strerror(err))
+		warn(err)
 		return 1
 	}
 	return 0
@@ -226,32 +224,28 @@ func (e *ep) installToken() int {
 func install(from, to string, uid, gid int, mode os.FileMode) bool {
 	text, err := os.ReadFile(from) //nolint:gosec // a fixed file
 	if err != nil {
-		complain("install", "cannot stat", from, err)
+		warn(err)
 		return false
 	}
 	if err := os.Remove(to); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		complain("install", "cannot remove", to, err)
+		warn(err)
 		return false
 	}
 	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a fixed file
 	if err != nil {
-		complain("install", "cannot create regular file", to, err)
+		warn(err)
 		return false
 	}
-	for _, step := range []struct {
-		what string
-		do   func() error
-	}{
-		{"cannot change ownership of", func() error { return f.Chown(uid, gid) }},
-		{"cannot change permissions of", func() error { return f.Chmod(mode) }},
-		{"error writing", func() error { _, err := f.Write(text); return err }},
-		{"error writing", f.Close},
-	} {
-		if err := step.do(); err != nil {
-			_ = f.Close()
-			complain("install", step.what, to, err)
-			return false
-		}
+	err = f.Chown(uid, gid)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		_, err = f.Write(text)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		warn(err)
+		return false
 	}
 	return true
 }
@@ -269,21 +263,8 @@ func touch(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
-// complain says on standard error what a tool could not do.
-func complain(tool, what, path string, err error) {
-	fmt.Fprintf(os.Stderr, "%s: %s '%s': %s\n", tool, what, path, strerror(err))
-}
-
-// strerror is the system's description of an error.
-func strerror(err error) string {
-	errno, ok := errors.AsType[syscall.Errno](err)
-	if !ok {
-		return err.Error()
-	}
-	text := errno.Error()
-	r, n := utf8.DecodeRuneInString(text)
-	return string(unicode.ToUpper(r)) + text[n:]
-}
+// warn says on standard error what could not be done.
+func warn(err error) { fmt.Fprintf(os.Stderr, "ep: %v\n", err) }
 
 // processes are the numbers of the processes with a name, as the kernel
 // shortens it.

@@ -66,7 +66,7 @@ func dumpOnce(what string, requestType uint16, request []byte, answerType uint16
 					return nil, false, fmt.Errorf("listing the %s: an error message of %d bytes is too short", what, len(m.Payload))
 				}
 				if code := -int32(binary.NativeEndian.Uint32(m.Payload)); code != 0 { // #nosec G115 -- the kernel's errno
-					return nil, false, fmt.Errorf("[Errno %d] listing the %s: %s", code, what, strerror(syscall.Errno(code)))
+					return nil, false, fmt.Errorf("listing the %s: %w", what, syscall.Errno(code))
 				}
 				done = true
 			case m.Type == answerType && keep(m.Payload):

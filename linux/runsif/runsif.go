@@ -10,15 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
-
-	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 const testImage = "/usr/libexec/condor/exit_37.sif"
@@ -39,18 +37,16 @@ func jobAd(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	text := strings.ReplaceAll(strings.ReplaceAll(string(b), "\r\n", "\n"), "\r", "\n")
 	ad := map[string]string{}
-	for line := range strings.Lines(text) {
-		name, value, ok := strings.Cut(strings.TrimRight(line, "\n"), " = ")
+	for line := range strings.Lines(string(b)) {
+		name, value, ok := strings.Cut(strings.TrimRight(line, "\r\n"), " = ")
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(value, `"`) {
-			_, last := utf8.DecodeLastRuneInString(value)
-			value = escaped.ReplaceAllString(value[1:max(1, len(value)-last)], "$1")
+		if v, ok := strings.CutPrefix(value, `"`); ok {
+			value = escaped.ReplaceAllString(strings.TrimSuffix(v, `"`), "$1")
 		}
-		ad[htcep.Lower(name)] = value
+		ad[strings.ToLower(name)] = value
 	}
 	return ad, nil
 }
@@ -81,7 +77,7 @@ func works(image, scratch string, command []string, code int) (bool, error) {
 	return cmd.ProcessState.ExitCode() == code, nil
 }
 
-var squashfs = regexp.MustCompile(`\|([0-9]+)-[0-9]+[` + htcep.SpaceClass + `]*\|FS \(Squashfs`)
+var squashfs = regexp.MustCompile(`\|([0-9]+)-[0-9]+\s*\|FS \(Squashfs`)
 
 // unpack unpacks the image's file system, for a kernel that cannot run
 // programs from a FUSE mount.
@@ -151,7 +147,7 @@ func selfTest(scratch string) error {
 	return exit("")
 }
 
-var targetDir = htcep.Whole(`/[^:,]+`)
+var targetDir = regexp.MustCompile(`^/[^:,]+$`)
 
 // Main runs the job, or with --self-test tests what works.
 func Main(args []string) int {
@@ -194,18 +190,14 @@ func run(args []string) error {
 		return errors.New("the job's ad has no Cmd")
 	}
 	transfer, ok := ad["transferexecutable"]
-	if !ok || htcep.Lower(transfer) == "true" {
+	if !ok || strings.EqualFold(transfer, "true") {
 		command = "./" + basename(command)
 	}
 	container, ok := ad["containerimage"]
 	if !ok {
 		return errors.New("the job's ad has no ContainerImage")
 	}
-	file, err := urlPath(container)
-	if err != nil {
-		return err
-	}
-	image := join(scratch, basename(file))
+	image := join(scratch, imageFile(container))
 	if fi, err := os.Stat(image); err == nil && fi.Mode().IsRegular() {
 		ok, err := works(image, scratch, []string{"/bin/sh", "-c", "exit 37"}, 37)
 		if err != nil {
@@ -228,6 +220,18 @@ func run(args []string) error {
 	}
 	argv := append(append(apptainer(scratch, target), image, command), args...)
 	return syscall.Exec(program, argv, os.Environ()) //nolint:gosec // the job's own command
+}
+
+// imageFile is the name of the file that HTCondor transferred an image to:
+// the last part of the path of its URL, or of the path that it is.
+func imageFile(image string) string {
+	if u, err := url.Parse(image); err == nil {
+		image = u.EscapedPath()
+		if u.Opaque != "" {
+			image = u.Opaque
+		}
+	}
+	return basename(image)
 }
 
 // join is a file's name in a folder.

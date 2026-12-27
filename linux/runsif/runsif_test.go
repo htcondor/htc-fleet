@@ -31,7 +31,7 @@ func TestWhereTheJobRuns(t *testing.T) {
 
 func TestTheJobsAd(t *testing.T) {
 	path := t.TempDir() + "/.job.ad"
-	text := "Cmd = \"/bin/a\\\\b\\\"c\"\r\nTransferExecutable = false\rContainerImage = \"x.sif\"\nX\nEmpty = \"\nOne = \"é\n"
+	text := "Cmd = \"/bin/a\\\\b\\\"c\"\r\nTransferExecutable = false\nContainerImage = \"x.sif\"\nX\nEmpty = \"\"\n"
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestTheJobsAd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"cmd": `/bin/a\b"c`, "transferexecutable": "false", "containerimage": "x.sif", "empty": "", "one": ""}
+	want := map[string]string{"cmd": `/bin/a\b"c`, "transferexecutable": "false", "containerimage": "x.sif", "empty": ""}
 	for k, v := range want {
 		if ad[k] != v {
 			t.Errorf("%s: %q", k, ad[k])
@@ -53,23 +53,12 @@ func TestTheJobsAd(t *testing.T) {
 func TestTheFileOfAnImage(t *testing.T) {
 	for url, want := range map[string]string{
 		"x.sif":                       "x.sif",
-		"osdf:///chtc/x.sif":          "/chtc/x.sif",
-		"https://h.org/a/x.sif?t=1#f": "/a/x.sif",
-		"http://h.org/a;p/x.sif;q":    "/a;p/x.sif",
-		"file:a;b":                    "a;b",
-		"\x00 docker://h:5000/a/b:1":  "/a/b:1",
+		"osdf:///chtc/x.sif":          "x.sif",
+		"https://h.org/a/x.sif?t=1#f": "x.sif",
+		"pelican://[::1]:8443/x.sif":  "x.sif",
 		"C:x":                         "x",
-		"1:x":                         "x",
-		"pelican://[::1]:8443/x.sif":  "/x.sif",
-		"https://[v1.x]/a":            "/a",
 	} {
-		if got, err := urlPath(url); err != nil || got != want {
-			t.Errorf("%q: %q, %v", url, got, err)
-		}
-	}
-	for _, url := range []string{"https://[::1/x", "https://::1]/x", "https://[1.2.3.4]/x", "https://a[::1]/x", "https://[::1]a/x",
-		"https://[vz.x]/a", "https://h\uff03x/a"} {
-		if got, err := urlPath(url); err == nil {
+		if got := imageFile(url); got != want {
 			t.Errorf("%q: %q", url, got)
 		}
 	}

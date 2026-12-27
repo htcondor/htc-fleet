@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -69,25 +69,13 @@ func memAvailableMB() (int64, bool) {
 
 // memIn is MemAvailable in a copy of /proc/meminfo, in MB.
 func memIn(text string) (int64, bool) {
-	for _, line := range htcep.SplitLines(text) {
-		if strings.HasPrefix(line, "MemAvailable:") {
-			f := strings.Fields(line)
-			if len(f) < 2 {
-				return 0, false
-			}
-			kb, ok := htcep.ParseInt(f[1])
-			return floorDiv(kb, 1024), ok
+	for line := range strings.Lines(text) {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemAvailable:" {
+			kb, err := strconv.ParseInt(f[1], 10, 64)
+			return kb / 1024, err == nil
 		}
 	}
 	return 0, false
-}
-
-func floorDiv(a, b int64) int64 {
-	q := a / b
-	if a%b != 0 && (a < 0) != (b < 0) {
-		q--
-	}
-	return q
 }
 
 // floorMB is the MB of free memory below which jobs are killed, from what ep
@@ -96,7 +84,7 @@ func floorMB() int64 { return floorOf(htcep.SavedLimits()) }
 
 // floorOf is the floor that limits give.
 func floorOf(limits map[string]string) int64 {
-	if n, ok := htcep.ParseInt(limits["KILL_FREE_MB"]); ok {
+	if n, err := strconv.ParseInt(strings.TrimSpace(limits["KILL_FREE_MB"]), 10, 64); err == nil {
 		return n
 	}
 	return defaultFloor
@@ -128,11 +116,14 @@ func victims(comms []string, name func(path string) string, self int) []int {
 			found = append(found, victim{n != "condor_starter", pid})
 		}
 	}
-	sort.Slice(found, func(i, j int) bool {
-		if found[i].notStarter != found[j].notStarter {
-			return !found[i].notStarter
+	slices.SortFunc(found, func(a, b victim) int {
+		if a.notStarter != b.notStarter {
+			if a.notStarter {
+				return 1
+			}
+			return -1
 		}
-		return found[i].pid < found[j].pid
+		return a.pid - b.pid
 	})
 	pids := make([]int, len(found))
 	for i, v := range found {
@@ -169,11 +160,6 @@ func killEach(pids []int) int {
 // killContainers kills every job's container, and says whether there was
 // one to kill.
 func killContainers() bool {
-	f, err := os.OpenFile(filepath.Join(jobs, "cgroup.kill"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666) //nolint:gosec // a cgroup's file
-	if err != nil {
-		return false // no job has a container
-	}
-	_, werr := f.WriteString("1")
-	cerr := f.Close()
-	return werr == nil && cerr == nil
+	// Without the cgroup, no job has a container.
+	return os.WriteFile(filepath.Join(jobs, "cgroup.kill"), []byte("1"), 0o666) == nil //nolint:gosec // a cgroup's file
 }
