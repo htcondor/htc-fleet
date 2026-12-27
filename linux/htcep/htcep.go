@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // Where the programs keep and find their files.
@@ -311,7 +313,7 @@ func blockedIn(report string, now float64) ([]netip.Prefix, bool) {
 	if m == nil {
 		return nil, false
 	}
-	n, err := Nets(m[1])
+	n, err := nets.Parse(m[1])
 	if err != nil {
 		return nil, false
 	}
@@ -387,40 +389,6 @@ func vpnWaiting(setting map[string]string, report string, now float64) string {
 		return "this machine is not registered with the pool's CCB"
 	}
 	return ""
-}
-
-// Nets reads networks separated by commas. An address alone is a network of
-// one, and the bits of an address beyond the prefix are dropped.
-func Nets(text string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for n := range strings.SplitSeq(text, ",") {
-		if n == "" {
-			continue
-		}
-		p, err := ParseNetwork(n)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-// ParseNetwork reads a network, or an address alone as a network of one. The
-// bits of the address beyond the prefix are dropped.
-func ParseNetwork(s string) (netip.Prefix, error) {
-	if !strings.Contains(s, "/") {
-		a, err := netip.ParseAddr(s)
-		if err != nil || a.Zone() != "" {
-			return netip.Prefix{}, fmt.Errorf("%q is not a network", s)
-		}
-		return netip.PrefixFrom(a, a.BitLen()), nil
-	}
-	p, err := netip.ParsePrefix(s)
-	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("%q is not a network", s)
-	}
-	return p.Masked(), nil
 }
 
 // BlockedNetworksAt is BlockedNetworks with the guard's report at another

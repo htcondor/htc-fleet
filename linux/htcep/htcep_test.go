@@ -59,20 +59,3 @@ func TestFormatFloat(t *testing.T) {
 		}
 	}
 }
-
-func TestParseNetwork(t *testing.T) {
-	for s, want := range map[string]string{"10.0.0.5": "10.0.0.5/32", "10.1.2.3/8": "10.0.0.0/8", "fd00::1/64": "fd00::/64"} {
-		if got, err := ParseNetwork(s); err != nil || got.String() != want {
-			t.Errorf("%s: %v, %v", s, got, err)
-		}
-	}
-	for _, s := range []string{"", "ten", "10.0.0.0/33", "10.0.0.0/255.0.0.0", "010.0.0.1", "fe80::1%eth0"} {
-		if got, err := ParseNetwork(s); err == nil {
-			t.Errorf("%q: %v", s, got)
-		}
-	}
-	nets, err := Nets("10.0.0.0/8,,192.168.1.1")
-	if err != nil || len(nets) != 2 {
-		t.Error(nets, err)
-	}
-}

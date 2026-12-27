@@ -703,7 +703,7 @@ func TestTheBrokersNameAndPort(t *testing.T) {
 
 func TestABadSettingStopsTheRules(t *testing.T) {
 	_, _, err := rulesCase{conf: map[string]string{"BLOCK_NETS": "26.0.0.0/8,nonsense"}}.state(t)
-	if err == nil || err.Error() != `"nonsense" is not a network` {
+	if err == nil || err.Error() != `"nonsense" is not an IPv4 or IPv6 network` {
 		t.Error(err)
 	}
 }

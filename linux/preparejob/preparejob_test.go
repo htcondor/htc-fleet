@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/htcondor/htc-fleet/internal/nets"
+
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
@@ -44,7 +46,7 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 			if r.unready {
 				return nil, false
 			}
-			n, err := htcep.Nets(r.blocked)
+			n, err := nets.Parse(r.blocked)
 			return n, err == nil
 		},
 		lookup: func(string, int) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr(r.address)}, nil },

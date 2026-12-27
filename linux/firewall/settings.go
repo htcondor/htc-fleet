@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/htc-fleet/internal/nets"
+
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
@@ -54,7 +56,7 @@ func Setting(name string) []string {
 func Networks(texts []string, version int) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, t := range texts {
-		n, err := htcep.ParseNetwork(t)
+		n, err := nets.One(t)
 		if err != nil {
 			return nil, err
 		}
