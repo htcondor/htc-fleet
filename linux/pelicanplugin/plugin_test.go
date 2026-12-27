@@ -169,7 +169,7 @@ func cachedOf(calls []call) []string {
 	var out []string
 	for _, c := range calls {
 		if c.cached == nil {
-			out = append(out, "None")
+			out = append(out, "unset")
 		} else {
 			out = append(out, *c.cached)
 		}
