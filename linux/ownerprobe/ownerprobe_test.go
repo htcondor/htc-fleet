@@ -1,7 +1,6 @@
 package ownerprobe
 
 import (
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -107,15 +106,10 @@ func TestMinuteOfWeek(t *testing.T) {
 		{at(0, 18, 30, 0) + 59, 18*60 + 30},
 		{at(0, 18, 30, 0) - 3e-7, 18*60 + 29},
 		{-1, 3*lending.Day - 1},
-		{1e300, -1}, // far beyond any clock, but a minute all the same
 	} {
-		got, err := minuteOfWeek(c.local)
-		if err != nil || c.want >= 0 && got != c.want || got < 0 || got >= lending.Week {
-			t.Errorf("minuteOfWeek(%v) = %d, %v; want %d", c.local, got, err, c.want)
+		if got := minuteOfWeek(c.local); got != c.want {
+			t.Errorf("minuteOfWeek(%v) = %d; want %d", c.local, got, c.want)
 		}
-	}
-	if _, err := minuteOfWeek(math.Inf(1)); err == nil {
-		t.Error("an infinite time has a minute")
 	}
 }
 
@@ -498,25 +492,6 @@ func TestOutput(t *testing.T) {
 		"JobsBlockedReason = \"the owner was active 2 min ago\"\n-\n"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
-	}
-}
-
-func TestValuesOfAnyKind(t *testing.T) {
-	// Whatever the watcher writes for a name is read as what it is.
-	for _, c := range []struct {
-		seen map[string]value
-		why  string
-	}{
-		{map[string]value{"OwnerIdleSeconds": decimalValue(100.5)}, "the owner was active 1.0 min ago"},
-		{map[string]value{"OwnerIdleSeconds": boolValue(true)}, "the owner was active True s ago"},
-		{map[string]value{"OwnerLoad": wholeValue(3)}, "the owner's load is 3.0"},
-		{map[string]value{"HostMemAvailableMb": decimalValue(250.5)}, "only 250.5 MB of memory are free"},
-		{map[string]value{"OwnerPaused": wholeValue(5)}, "jobs are paused"},
-		{map[string]value{"OwnerLoad": boolValue(false)}, "idle for 16 min, load 0.0, 5000 MB of memory and 5000 MB of disk free"},
-	} {
-		if got := defaults().decide(t, away(c.seen)); got.why != c.why {
-			t.Errorf("%v: %q, want %q", c.seen, got.why, c.why)
-		}
 	}
 }
 

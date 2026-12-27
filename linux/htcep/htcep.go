@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -15,9 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/htcondor/htc-fleet/internal/lending"
 )
 
 // Where the programs keep and find their files.
@@ -94,28 +92,6 @@ func FirstBlocked(reasons []Reason) []Reason {
 	return out
 }
 
-// LendingHours reads HTC_EP_LENDING_HOURS, as htc-fleetd and its web
-// interface do.
-func LendingHours(text string) (*lending.Hours, error) { return lending.Parse(text) }
-
-// MinuteOfWeek is the minute of the week, from Monday 00:00, of a local time
-// in seconds since 1970.
-func MinuteOfWeek(local int64) int {
-	m := floorDiv(local, 60)
-	// 1 January 1970 was a Thursday.
-	return int(floorMod(floorDiv(m, lending.Day)+3, 7)*lending.Day + floorMod(m, lending.Day))
-}
-
-func floorDiv(a, b int64) int64 {
-	q := a / b
-	if (a%b != 0) && ((a < 0) != (b < 0)) {
-		q--
-	}
-	return q
-}
-
-func floorMod(a, b int64) int64 { return a - floorDiv(a, b)*b }
-
 // An image reference as Docker defines it, with no room for options or quoting.
 const (
 	imagePart = `[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*`
@@ -163,7 +139,7 @@ func Registry(image string) (string, int) {
 func LocalName(image string) (string, error) {
 	ref, ok := ParseImage(image)
 	if !ok {
-		return "", fmt.Errorf("%s is not the name of an image", Quote(Prefix(image, 200)))
+		return "", fmt.Errorf("%.200q is not the name of an image", image)
 	}
 	path := ref.Path
 	if ref.Host != "" {
@@ -179,18 +155,10 @@ func LocalName(image string) (string, error) {
 	return strings.ToLower(strings.ReplaceAll(path, ":", "_")) + ":" + tag, nil
 }
 
-// Read is the text of a file, with \r\n and \r read as \n, and false if
-// it cannot be read or is not UTF-8.
+// Read is the text of a file, and false if it cannot be read.
 func Read(path string) (string, bool) {
 	b, err := os.ReadFile(path) //nolint:gosec // the programs read the files they name
-	if err != nil || !utf8.Valid(b) {
-		return "", false
-	}
-	s := string(b)
-	if strings.Contains(s, "\r") {
-		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	}
-	return s, true
+	return string(b), err == nil
 }
 
 // GPUArgs are the options that give a job's container the GPU, if this
@@ -200,7 +168,7 @@ func GPUArgs() []string {
 		return nil
 	}
 	text, _ := Read(filepath.Join(Lib, "gpu-args"))
-	return Fields(text)
+	return strings.Fields(text)
 }
 
 // Log adds a line to one of the logs that "logs" forwards. What cannot be
@@ -210,7 +178,7 @@ func Log(name, text string) {
 	if err != nil {
 		return
 	}
-	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(Fields(text), " "))
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
 	_ = f.Close()
 }
 
@@ -354,7 +322,7 @@ func blockedIn(report string, now float64) ([]netip.Prefix, bool) {
 // what is free above what is reserved if that is less. What it has already
 // counts as free, and it may keep it.
 func CacheRoom(size, reserved, free, used int64) int64 {
-	return max(0, min(size, max(used, floorDiv(free+used-reserved, 2))))
+	return max(0, min(size, max(used, (free+used-reserved)>>1)))
 }
 
 var cacheLine = regexp.MustCompile(`(?m)^(SizeMb|UsedMb|Device) = (\d+)$`)
@@ -421,7 +389,8 @@ func vpnWaiting(setting map[string]string, report string, now float64) string {
 	return ""
 }
 
-// Nets reads networks separated by commas, each as ParseNetwork does.
+// Nets reads networks separated by commas. An address alone is a network of
+// one, and the bits of an address beyond the prefix are dropped.
 func Nets(text string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for n := range strings.SplitSeq(text, ",") {
@@ -435,4 +404,72 @@ func Nets(text string) ([]netip.Prefix, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// ParseNetwork reads a network, or an address alone as a network of one. The
+// bits of the address beyond the prefix are dropped.
+func ParseNetwork(s string) (netip.Prefix, error) {
+	if !strings.Contains(s, "/") {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, fmt.Errorf("%q is not a network", s)
+		}
+		return netip.PrefixFrom(a, a.BitLen()), nil
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is not a network", s)
+	}
+	return p.Masked(), nil
+}
+
+// BlockedNetworksAt is BlockedNetworks with the guard's report at another
+// path, as in a container that has a copy of it.
+func BlockedNetworksAt(report string) ([]netip.Prefix, bool) {
+	text, _ := Read(report)
+	return blockedIn(text, Uptime())
+}
+
+// SplitLines are the lines of a text, without their ends.
+func SplitLines(s string) []string {
+	var out []string
+	for line := range strings.Lines(s) {
+		out = append(out, strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
+	}
+	return out
+}
+
+// ParseInt reads a whole number in decimal, with white space around it.
+func ParseInt(s string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n, err == nil
+}
+
+// ParseFloat reads a number, with white space around it. A number too large
+// is infinite.
+func ParseFloat(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	return f, err == nil || errors.Is(err, strconv.ErrRange)
+}
+
+// FormatFloat writes a number in the fewest digits that read as it again,
+// with a point: in full from 0.0001 to below 1e16, else with an exponent;
+// inf, -inf and nan as such.
+func FormatFloat(f float64) string {
+	switch {
+	case math.IsNaN(f):
+		return "nan"
+	case math.IsInf(f, 1):
+		return "inf"
+	case math.IsInf(f, -1):
+		return "-inf"
+	}
+	if a := math.Abs(f); f == 0 || a >= 1e-4 && a < 1e16 {
+		s := strconv.FormatFloat(f, 'f', -1, 64)
+		if !strings.Contains(s, ".") {
+			s += ".0"
+		}
+		return s
+	}
+	return strconv.FormatFloat(f, 'e', -1, 64)
 }

@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,48 +207,35 @@ func seenByWatch(text string, fresh bool) map[string]value {
 // outsideHours is why jobs must leave for HTC_EP_LENDING_HOURS, or nil.
 // offset is the machine's time zone, in seconds east of UTC; now is in
 // seconds since 1970.
-func outsideHours(text string, offset value, now float64) (*htcep.Reason, error) {
-	if strings.Trim(text, " ") == "" {
-		return nil, nil
+func outsideHours(text string, offset value, now float64) *htcep.Reason {
+	if strings.TrimSpace(text) == "" {
+		return nil
 	}
-	week, err := htcep.LendingHours(text)
+	week, err := lending.Parse(text)
 	if err != nil {
-		return &htcep.Reason{Category: "fault", Text: "HTC_EP_LENDING_HOURS cannot be read: " + err.Error()}, nil
+		return &htcep.Reason{Category: "fault", Text: "HTC_EP_LENDING_HOURS cannot be read: " + err.Error()}
 	}
 	if !offset.defined() {
-		return &htcep.Reason{Category: "unseen", Text: "the machine's local time cannot be seen"}, nil
+		return &htcep.Reason{Category: "unseen", Text: "the machine's local time cannot be seen"}
 	}
-	minute, err := minuteOfWeek(now + offset.float())
-	if err != nil {
-		return nil, err
-	}
+	minute := minuteOfWeek(now + offset.f)
 	if week[minute] {
-		return nil, nil
+		return nil
 	}
 	for m := minute + 1; m < minute+lending.Week; m++ {
 		if later := m % lending.Week; week[later] {
 			return &htcep.Reason{Category: "schedule", Text: fmt.Sprintf("outside the hours this machine is lent, until %s %02d:%02d",
-				days[later/lending.Day], later%lending.Day/60, later%60)}, nil
+				days[later/lending.Day], later%lending.Day/60, later%60)}
 		}
 	}
-	return &htcep.Reason{Category: "schedule", Text: "this machine is never lent"}, nil
+	return &htcep.Reason{Category: "schedule", Text: "this machine is never lent"}
 }
 
 // minuteOfWeek is the minute of the week, from Monday 00:00, of a local time
 // in seconds since 1970.
-func minuteOfWeek(local float64) (int, error) {
-	minutes := floorDivFloat(local, 60)
-	if math.IsNaN(minutes) || math.IsInf(minutes, 0) {
-		return 0, fmt.Errorf("the local time %s cannot be read", htcep.FormatFloat(local))
-	}
-	if math.Abs(minutes) < 1<<53 {
-		return htcep.MinuteOfWeek(int64(minutes) * 60), nil
-	}
-	// Past what a whole number of seconds holds; minutes is a whole number.
-	m, _ := new(big.Float).SetFloat64(minutes).Int(nil)
-	day, minute := new(big.Int).DivMod(m, big.NewInt(lending.Day), new(big.Int))
-	weekday := new(big.Int).Mod(day.Add(day, big.NewInt(3)), big.NewInt(7)) // 1 January 1970 was a Thursday
-	return int(weekday.Int64()*lending.Day + minute.Int64()), nil
+func minuteOfWeek(local float64) int {
+	t := time.Unix(int64(math.Floor(local)), 0).UTC()
+	return (int(t.Weekday())+6)%7*lending.Day + t.Hour()*60 + t.Minute()
 }
 
 // limitsOf are the limits, by name, or false if one is missing or not a
@@ -261,8 +247,8 @@ func limitsOf(limits map[string]string) (map[string]int64, bool) {
 		if !ok {
 			return nil, false
 		}
-		n, ok := htcep.ParseInt(text)
-		if !ok {
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
 			return nil, false
 		}
 		out[name] = n
@@ -286,7 +272,7 @@ func reasons(seen map[string]value, disk int64, fault string, draining bool, lim
 	// need not leave for.
 	var unfilled int64
 	if text := limits["CACHE_DISK_MB"]; text != "" {
-		if unfilled, ok = htcep.ParseInt(text); !ok {
+		if unfilled, err = strconv.ParseInt(strings.TrimSpace(text), 10, 64); err != nil {
 			return nil, nil, fmt.Errorf("CACHE_DISK_MB %q is not a whole number", text)
 		}
 	}
@@ -303,17 +289,13 @@ func reasons(seen map[string]value, disk int64, fault string, draining bool, lim
 	if seen["OwnerOnBattery"].truth() {
 		add(&leave, "owner", "the PC runs on its battery")
 	}
-	hours, err := outsideHours(limits["LENDING_HOURS"], seen["HostUtcOffset"], now)
-	if err != nil {
-		return nil, nil, err
-	}
-	if hours != nil {
+	if hours := outsideHours(limits["LENDING_HOURS"], seen["HostUtcOffset"], now); hours != nil {
 		leave = append(leave, *hours)
 	}
 	if idle.defined() && idle.less(60) {
 		add(&leave, "owner", fmt.Sprintf("the owner was active %s s ago", idle))
 	} else if idle.defined() && idle.atMost(limit["IDLE_SECONDS"]) {
-		add(&wait, "owner", fmt.Sprintf("the owner was active %s min ago", idle.minutes()))
+		add(&wait, "owner", fmt.Sprintf("the owner was active %d min ago", idle.minutes()))
 	}
 	if gpu.truth() {
 		add(&leave, "owner", fmt.Sprintf("the owner has %s processes on the GPU", gpu))
@@ -412,7 +394,7 @@ func decide(seen map[string]value, disk int64, fault string, draining bool, limi
 	}
 	why := strings.Join(texts, "; ")
 	if why == "" {
-		why = fmt.Sprintf("idle for %s min, load %s, %s MB of memory and %d MB of disk free", idle.minutes(), load.tenths(), memory, disk)
+		why = fmt.Sprintf("idle for %d min, load %s, %s MB of memory and %d MB of disk free", idle.minutes(), load.tenths(), memory, disk)
 	}
 	return decision{
 		mayStart:  len(leave) == 0 && len(wait) == 0,
@@ -422,12 +404,5 @@ func decide(seen map[string]value, disk int64, fault string, draining bool, limi
 	}, nil
 }
 
-// machineFault is why no job may start at the moment, or "". A report that
-// cannot be read is a fault too.
-func machineFault(network string) string {
-	why, err := dockerwrap.MachineFault(network)
-	if why == "" && err != nil {
-		return err.Error()
-	}
-	return why
-}
+// machineFault is why no job may start at the moment, or "".
+func machineFault(network string) string { return dockerwrap.MachineFault(network) }

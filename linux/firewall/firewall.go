@@ -37,7 +37,6 @@ package firewall
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -45,8 +44,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 const (
@@ -92,15 +89,11 @@ type State struct {
 // machine's routes, interfaces and the far ends of its point-to-point
 // addresses, the broker and, in WSL, Windows' report; it reads the settings
 // and the name servers.
-func NewState(pool []string, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
+func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
 	windows *WindowsReport) (*State, error) {
 	s := &State{Network: NetworkState(routes, links, farEnds)}
 	found := map[netip.Addr]bool{}
-	for _, p := range pool {
-		a, err := htcep.ParseAddr(p)
-		if err != nil {
-			return nil, err
-		}
+	for _, a := range pool {
 		found[a] = true
 	}
 	s.Pool = sortedAddrs(found)
@@ -129,11 +122,7 @@ func NewState(pool []string, routes []Route, links map[int32]Link, broker Broker
 	// Only the broker's public addresses, and those the owner allows
 	refused := s.Refused()
 	addresses := map[netip.Addr]bool{}
-	for _, b := range broker.Addresses {
-		a, err := htcep.ParseAddr(b)
-		if err != nil {
-			return nil, err
-		}
+	for _, a := range broker.Addresses {
 		if within(a, s.Allow) || !within(a, refused) {
 			addresses[a] = true
 		}
@@ -179,7 +168,7 @@ func (s *State) Blocked() string {
 func Elements(addrs []netip.Addr) string {
 	out := make([]string, len(addrs))
 	for i, a := range addrs {
-		out[i] = formatAddr(a)
+		out[i] = a.String()
 	}
 	return strings.Join(out, ", ")
 }
@@ -187,7 +176,7 @@ func Elements(addrs []netip.Addr) string {
 func joinPrefixes(nets []netip.Prefix, sep string) string {
 	out := make([]string, len(nets))
 	for i, n := range nets {
-		out[i] = formatPrefix(n)
+		out[i] = n.String()
 	}
 	return strings.Join(out, sep)
 }
@@ -223,7 +212,7 @@ func Rules(s *State, comment string) string {
 	blocked := slices.Concat(private, s.Block, s.Multipath)
 	nexthops := make([]string, len(s.Nexthops))
 	for i, h := range s.Nexthops {
-		nexthops[i] = `"` + h.Interface + `" . ` + formatAddr(h.Gateway)
+		nexthops[i] = `"` + h.Interface + `" . ` + h.Gateway.String()
 	}
 	gateways := ""
 	if len(nexthops) > 0 {
@@ -283,7 +272,7 @@ table inet %s {
 
 // Current is this machine's state now, with the pool's and the broker's
 // addresses.
-func Current(pool []string, broker Broker) (*State, error) {
+func Current(pool []netip.Addr, broker Broker) (*State, error) {
 	routes, err := Routes()
 	if err != nil {
 		return nil, err
@@ -312,58 +301,26 @@ func Nonce() string {
 
 // Main loads the rules once, or prints them, or the networks they block.
 func Main(args []string) int {
-	err := run(args)
-	var u usageError
-	if errors.As(err, &u) {
-		fmt.Fprintln(os.Stderr, string(u))
+	if len(args) > 1 || len(args) == 1 && args[0] != "--blocked" && args[0] != "--print" {
+		fmt.Fprintf(os.Stderr, "usage: %s [--print | --blocked]\n", name())
 		return 1
+	}
+	state, err := Current(Lookup(PoolName()), BrokerState())
+	if err == nil {
+		switch {
+		case len(args) == 0:
+			_, err = Load(state, Nonce())
+		case args[0] == "--blocked":
+			fmt.Println(state.Blocked())
+		default:
+			fmt.Print(Rules(state, Comment))
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "firewall: %v\n", err)
 		return 1
 	}
 	return 0
-}
-
-type usageError string
-
-func (u usageError) Error() string { return string(u) }
-
-func run(args []string) error {
-	pool := Lookup(PoolName())
-	routes, err := Routes()
-	if err != nil {
-		return err
-	}
-	links, err := Links()
-	if err != nil {
-		return err
-	}
-	broker := BrokerState()
-	peers, err := Peers()
-	if err != nil {
-		return err
-	}
-	windows, err := WindowsHost()
-	if err != nil {
-		return err
-	}
-	state, err := NewState(pool, routes, links, broker, peers, windows)
-	if err != nil {
-		return err
-	}
-	switch {
-	case slices.Equal(args, []string{"--blocked"}):
-		fmt.Println(state.Blocked())
-	case slices.Equal(args, []string{"--print"}):
-		fmt.Print(Rules(state, Comment))
-	case len(args) == 0:
-		_, err = Load(state, Nonce())
-		return err
-	default:
-		return usageError(fmt.Sprintf("usage: %s [--print | --blocked]", name()))
-	}
-	return nil
 }
 
 // name is how this program was run.

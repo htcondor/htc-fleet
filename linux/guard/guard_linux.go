@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/htcondor/htc-fleet/linux/firewall"
 )
 
 // From linux/rtnetlink.h and linux/netfilter/nfnetlink.h
@@ -100,7 +98,7 @@ func listen() (kernel, error) {
 	tables, terr := subscribe(unix.NETLINK_NETFILTER, 1<<(nfnlgrpNftables-1))
 	if terr != nil {
 		say(fmt.Sprintf("nftables' notifications cannot be followed, so the table is checked every %d s: %s",
-			int(check.Seconds()), firewall.Describe(terr)))
+			int(check.Seconds()), terr))
 	} else {
 		l.tables = tables
 	}

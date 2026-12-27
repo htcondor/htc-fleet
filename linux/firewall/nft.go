@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -23,38 +22,19 @@ func nft(input *string, args ...string) (string, error) {
 	if input != nil {
 		cmd.Stdin = strings.NewReader(*input)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	argv := append([]string{"nft"}, args...)
-	var exit *exec.ExitError
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	switch {
 	case err == nil:
-		return stdout.String(), nil
-	case ctx.Err() == context.DeadlineExceeded:
-		quoted := make([]string, len(argv))
-		for i, a := range argv {
-			quoted[i] = quote(a)
-		}
-		return "", fmt.Errorf("nft: Command '[%s]' timed out after %d seconds", strings.Join(quoted, ", "), int(nftTimeout.Seconds()))
-	case errors.As(err, &exit):
-		code := exit.ExitCode()
-		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			code = -int(ws.Signal())
-		}
-		text := []rune(strings.Join(fields(stderr.String()), " "))
-		if len(text) > 500 {
-			text = text[:500]
-		}
-		if len(text) == 0 {
-			return "", fmt.Errorf("nft exited with %d", code)
-		}
-		return "", errors.New(string(text))
-	case errors.Is(err, exec.ErrNotFound):
-		return "", errors.New("nft: [Errno 2] No such file or directory: 'nft'")
-	default:
-		return "", fmt.Errorf("nft: %s", osError(err))
+		return string(out), nil
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("nft %s timed out after %v", strings.Join(args, " "), nftTimeout)
 	}
+	if text := []rune(strings.Join(strings.Fields(stderr.String()), " ")); len(text) > 0 {
+		return "", errors.New(string(text[:min(len(text), 500)]))
+	}
+	return "", fmt.Errorf("nft: %w", err)
 }
 
 // Listed is the table as the kernel lists it, and false if it is not there.

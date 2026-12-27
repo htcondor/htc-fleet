@@ -35,8 +35,8 @@ const (
 var docker = "/usr/bin/docker"
 
 var (
-	container = htcep.Whole(`HTCJob[0-9]+_[0-9]+_[A-Za-z0-9_]*_PID[0-9]+`)
-	sandboxes = htcep.Whole(regexp.QuoteMeta(htcep.Execute) + `/dir_[0-9]+(/scratch)?`)
+	container = regexp.MustCompile(`^HTCJob[0-9]+_[0-9]+_[A-Za-z0-9_]*_PID[0-9]+$`)
+	sandboxes = regexp.MustCompile(`^` + regexp.QuoteMeta(htcep.Execute) + `/dir_[0-9]+(/scratch)?$`)
 )
 
 // options are what the starter passes to "docker create", and whether each
@@ -69,7 +69,7 @@ type wrapper struct {
 	cacheSocket string
 	// fault is why no job may start at the moment, or "", for a setting of
 	// HTC_EP_JOB_NETWORK.
-	fault func(ctx context.Context, network string) (string, error)
+	fault func(ctx context.Context, network string) string
 	sleep func(ctx context.Context, d time.Duration) bool
 }
 
@@ -133,10 +133,7 @@ func (w wrapper) create(args []string) int {
 	// elsewhere. Failing at once would put it on hold.
 	var fault string
 	for range 90 {
-		if fault, err = w.fault(ctx, w.setting["JOB_NETWORK"]); err != nil {
-			return report(refusal(err.Error()))
-		}
-		if fault == "" || !w.sleep(ctx, time.Second) {
+		if fault = w.fault(ctx, w.setting["JOB_NETWORK"]); fault == "" || !w.sleep(ctx, time.Second) {
 			break
 		}
 	}
@@ -231,19 +228,19 @@ func parseCreate(args []string) (map[string][]string, string, []string, error) {
 func one(found map[string][]string, name string, pattern *regexp.Regexp) (string, error) {
 	values := found[name]
 	if len(values) != 1 || !pattern.MatchString(values[0]) {
-		return "", refusef("docker create %s %s is not allowed", name, htcep.QuoteList(values))
+		return "", refusef("docker create %s %q is not allowed", name, values)
 	}
 	return values[0], nil
 }
 
 var (
-	numbers  = htcep.Whole(`[0-9]+:[0-9]+`)
-	absolute = htcep.Whole(`/[^:]*`)
-	megs     = htcep.Whole(`[0-9]+m`)
+	numbers  = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+	absolute = regexp.MustCompile(`^/[^:]*$`)
+	megs     = regexp.MustCompile(`^[0-9]+m$`)
 	anything = regexp.MustCompile(`(?s)^.+$`)
-	shares   = htcep.Whole(`[0-9]+`)
-	cpus     = htcep.Whole(`[0-9,-]+`)
-	hostname = htcep.Whole(`[A-Za-z0-9][A-Za-z0-9._-]*`)
+	shares   = regexp.MustCompile(`^[0-9]+$`)
+	cpus     = regexp.MustCompile(`^[0-9,-]+$`)
+	hostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 // sandboxOf is the job's sandbox, the shortest of the volumes, which must all
@@ -286,11 +283,7 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 	}
 	network := htcep.Networks[w.setting["JOB_NETWORK"]].Name
 	if asked, ok := found["--network"]; !ok || len(asked) != 1 || asked[0] != network {
-		got := "None"
-		if ok {
-			got = htcep.QuoteList(asked)
-		}
-		return nil, refusef("a job asked for network %s", got)
+		return nil, refusef("a job asked for network %q", asked)
 	}
 	sandbox, err := sandboxOf(found["--volume"])
 	if err != nil {
@@ -381,14 +374,14 @@ func (w wrapper) apparmor() []string {
 	return []string{"--security-opt", "apparmor=" + m[1]}
 }
 
-var profile = htcep.Whole(`([^` + htcep.SpaceClass + `]+) \((?:enforce|complain|kill|unconfined|prompt)\)`)
+var profile = regexp.MustCompile(`^(\S+) \((?:enforce|complain|kill|unconfined|prompt)\)$`)
 
 // confinement are the options that hold every job's container.
 func (w wrapper) confinement(forApptainer bool) []string {
 	parent, _ := w.read(htcep.Local + "/cgroup-parent")
 	out := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
 		"--label=org.htcondorproject=True", "--label=" + label, "--pull=never", "--restart=no", "--ipc=private",
-		"--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000", "--cgroup-parent=" + htcep.TrimSpace(parent)}
+		"--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000", "--cgroup-parent=" + strings.TrimSpace(parent)}
 	if forApptainer {
 		out = append(out, "--security-opt", "seccomp="+htcep.Lib+"/seccomp.json", "--device=/dev/fuse")
 		out = append(out, w.apparmor()...)
@@ -403,7 +396,7 @@ func (w wrapper) gpuArgs() []string {
 		return nil
 	}
 	text, _ := w.read(htcep.Lib + "/gpu-args")
-	return htcep.Fields(text)
+	return strings.Fields(text)
 }
 
 // local is what an image is called on this machine.
@@ -422,10 +415,11 @@ func (w wrapper) local(image string) (string, error) {
 }
 
 func localName(image string) (string, error) {
-	if _, ok := htcep.ParseImage(image); !ok {
-		return "", refusef("%s is not the name of an image", htcep.Quote(htcep.Prefix(image, 200)))
+	name, err := htcep.LocalName(image)
+	if err != nil {
+		return "", refusal(err.Error())
 	}
-	return htcep.LocalName(image)
+	return name, nil
 }
 
 func exists(path string) bool {

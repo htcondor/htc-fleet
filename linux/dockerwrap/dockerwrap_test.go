@@ -1,7 +1,6 @@
 package dockerwrap
 
 import (
-	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -258,12 +257,12 @@ func TestRefusalsSayWhatWasAsked(t *testing.T) {
 		{[]string{"--privileged", "alpine"}, "docker create --privileged is not allowed"},
 		{[]string{"--name"}, "docker create --name has no value"},
 		{[]string{"--init"}, "docker create names no image"},
-		{[]string{"alpine"}, "a job asked for network None"},
-		{[]string{"--network=a", "--network", "b'c", "alpine"}, `a job asked for network ['a', "b'c"]`},
-		{with(starter, []string{"--memory=1g", "alpine"}), `docker create --memory ['200m', '1g'] is not allowed`},
-		{with(starter, []string{"--user", "1900000001:12", "alpine"}), `docker create --user ['1900000001:1900000001', '1900000001:12'] is not allowed`},
-		{with(starter, []string{"--hostname", "a\nb", "alpine"}), `docker create --hostname ['u-4.0-spark', 'a\nb'] is not allowed`},
-		{with(starter, []string{"a b\xff"}), `'a b\udcff' is not the name of an image`},
+		{[]string{"alpine"}, "a job asked for network []"},
+		{[]string{"--network=a", "--network", "b'c", "alpine"}, `a job asked for network ["a" "b'c"]`},
+		{with(starter, []string{"--memory=1g", "alpine"}), `docker create --memory ["200m" "1g"] is not allowed`},
+		{with(starter, []string{"--user", "1900000001:12", "alpine"}), `docker create --user ["1900000001:1900000001" "1900000001:12"] is not allowed`},
+		{with(starter, []string{"--hostname", "a\nb", "alpine"}), `docker create --hostname ["u-4.0-spark" "a\nb"] is not allowed`},
+		{with(starter, []string{"a b\xff"}), `"a b\xff" is not the name of an image`},
 	} {
 		if got := refused(t, c.args); got != c.want {
 			t.Errorf("%q: %s, not %s", c.args, got, c.want)
@@ -302,36 +301,26 @@ func TestWithoutAGPUAJobAsksForNone(t *testing.T) {
 }
 
 func TestHowAContainerEnded(t *testing.T) {
-	var s state
-	if err := json.Unmarshal([]byte(`{"Running": false, "StartedAt": "2026-12-16T17:53:31.5Z", "FinishedAt": "2026-12-16T17:54:33.1Z",
-		"ExitCode": 3, "OOMKilled": false, "Error": ""}`), &s); err != nil {
-		t.Fatal(err)
-	}
-	s["ExitCode"] = json.Number("3")
-	change := func(k string, v any) state {
-		c := state{}
-		for key, value := range s {
-			c[key] = value
-		}
-		c[k] = v
-		return c
-	}
-	stopped := change("StartedAt", "0001-01-01T00:00:00Z")
-	stopped["Error"] = "no such file"
+	s := state{StartedAt: "2026-12-16T17:53:31.5Z", FinishedAt: "2026-12-16T17:54:33.1Z", ExitCode: 3}
+	oom, running, stopped := s, s, s
+	oom.OOMKilled, running.Running = true, true
+	stopped.StartedAt, stopped.Error = "0001-01-01T00:00:00Z", "no such file"
 	for _, c := range []struct {
 		s    state
 		want string
 	}{
 		{s, "exit code 3 after 62 s"},
-		{change("OOMKilled", true), "exit code 3 after 62 s, out of memory"},
-		{change("Running", true), "killed"},
+		{oom, "exit code 3 after 62 s, out of memory"},
+		{running, "killed"},
 		{stopped, "did not start: no such file"},
 	} {
 		if got, ok := result(c.s); !ok || got != c.want {
 			t.Errorf("%v: %q", c.s, got)
 		}
 	}
-	if got := jobOf("HTCJob27_0_slot1_1_PID244"); got != "job 27.0 slot1_1" {
-		t.Errorf("job: %q", got)
+	line, ok := describe("HTCJob27_0_slot1_1_PID244", `[{"Running": false, "StartedAt": "2026-12-16T17:53:31.5Z",
+		"FinishedAt": "2026-12-16T17:54:33.1Z", "ExitCode": 3, "OOMKilled": false, "Error": ""}, "chtc-job/alpine:latest"]`)
+	if want := "job 27.0 slot1_1: exit code 3 after 62 s; image chtc-job/alpine:latest"; !ok || line != want {
+		t.Errorf("%q", line)
 	}
 }

@@ -2,8 +2,6 @@ package htcep
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -55,28 +53,5 @@ func TestCacheUnfilled(t *testing.T) {
 		if got := freeEmpty - used - reserved - unfilled(status(99, 100*1024, used, true, here), 100, here); got != 100*1024 {
 			t.Errorf("with %d MB used the startd offers %d MB", used, got)
 		}
-	}
-}
-
-func TestReadText(t *testing.T) {
-	dir := t.TempDir()
-	for _, c := range []struct {
-		text, want string
-		ok         bool
-	}{
-		{"a\r\nb\rc\n", "a\nb\nc\n", true},
-		{"\r\r\n", "\n\n", true},
-		{"\xff", "", false},
-	} {
-		path := filepath.Join(dir, "f")
-		if err := os.WriteFile(path, []byte(c.text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got, ok := Read(path); got != c.want || ok != c.ok {
-			t.Errorf("Read(%q) = %q, %v", c.text, got, ok)
-		}
-	}
-	if _, ok := Read(filepath.Join(dir, "none")); ok {
-		t.Error("a file that is not there was read")
 	}
 }

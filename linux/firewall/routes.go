@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 // Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the
@@ -144,7 +142,7 @@ func ParseRoute(payload []byte) (Route, error) {
 		case a.Type == rtaDst && len(v) == size:
 			addr, _ := addressOf(v, size)
 			if dstLen > addr.BitLen() {
-				return Route{}, fmt.Errorf("(%s, %d) does not appear to be an IPv4 or IPv6 network", quoteBytes(v), dstLen)
+				return Route{}, fmt.Errorf("a route to %v/%d is not to a network", addr, dstLen)
 			}
 			r.Destination, found = netip.PrefixFrom(addr, dstLen).Masked(), true
 		case a.Type == rtaOif && len(v) == 4:
@@ -204,7 +202,7 @@ func ParseLink(payload []byte) (int32, Link) {
 	for _, a := range Attributes(payload[16:]) {
 		if a.Type == iflaIfname {
 			name, _, _ := strings.Cut(string(a.Value), "\x00")
-			l.Name = htcep.Decode([]byte(name))
+			l.Name = name
 		}
 	}
 	return index, l
@@ -410,6 +408,6 @@ func sortedPrefixes(set map[netip.Prefix]bool) []netip.Prefix {
 	for p := range set {
 		out = append(out, p)
 	}
-	slices.SortFunc(out, comparePrefix)
+	slices.SortFunc(out, netip.Prefix.Compare)
 	return out
 }

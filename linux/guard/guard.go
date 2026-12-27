@@ -30,6 +30,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,7 +39,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/firewall"
 	"github.com/htcondor/htc-fleet/linux/htcep"
@@ -141,7 +141,7 @@ func (t *Transactions) Read(data []byte) bool {
 // Guard keeps the rules loaded.
 type Guard struct {
 	mu     sync.Mutex // over pool, broker and said
-	pool   []string
+	pool   []netip.Addr
 	broker firewall.Broker
 	said   map[string]time.Time
 
@@ -155,10 +155,10 @@ type Guard struct {
 	poke func(byte)    // wakes the loop: 'h' to check, 'p' for new addresses
 
 	// What the guard asks of the machine
-	current func(pool []string, broker firewall.Broker) (*firewall.State, error)
+	current func(pool []netip.Addr, broker firewall.Broker) (*firewall.State, error)
 	listed  func() (string, bool)
 	load    func(s *firewall.State, nonce string) (string, error)
-	lookup  func() ([]string, firewall.Broker)
+	lookup  func() ([]netip.Addr, firewall.Broker)
 	say     func(string)
 	now     func() time.Time
 }
@@ -169,7 +169,7 @@ func newGuard(poke func(byte)) *Guard {
 	g := &Guard{
 		said: map[string]time.Time{}, look: make(chan struct{}, 1), poke: poke,
 		current: firewall.Current, listed: firewall.Listed, load: firewall.Load,
-		lookup: func() ([]string, firewall.Broker) {
+		lookup: func() ([]netip.Addr, firewall.Broker) {
 			return firewall.Lookup(firewall.PoolName()), firewall.BrokerState()
 		},
 		say: say, now: time.Now,
@@ -324,24 +324,17 @@ func or(s, otherwise string) string {
 func (g *Guard) fail(err error) {
 	g.state, g.listing, g.news = nil, nil, nil
 	withdraw()
-	g.complain("failed", "the rules could not be loaded; no job may run: "+firewall.Describe(err), quiet)
+	g.complain("failed", "the rules could not be loaded; no job may run: "+err.Error(), quiet)
 }
 
 // writeReport writes the report, the cache's copy first.
 func writeReport(state *firewall.State) error {
-	uptime := "0"
-	if text, ok := htcep.Read("/proc/uptime"); ok && text != "" && utf8.ValidString(text) {
-		f := strings.Fields(text)
-		if len(f) == 0 {
-			return fmt.Errorf("IndexError: list index out of range")
-		}
-		uptime = f[0]
-	}
 	gateways := make([]string, len(state.Gateways))
 	for i, g := range state.Gateways {
 		gateways[i] = g.String()
 	}
-	text := fmt.Sprintf("Time = %s\nBlockedNets = \"%s\"\nGateways = \"%s\"\n", uptime, state.Blocked(), strings.Join(gateways, ","))
+	text := fmt.Sprintf("Time = %s\nBlockedNets = \"%s\"\nGateways = \"%s\"\n", htcep.FormatFloat(htcep.Uptime()), state.Blocked(),
+		strings.Join(gateways, ","))
 	paths := reports()
 	for i := len(paths) - 1; i >= 0; i-- {
 		path := paths[i]
@@ -367,7 +360,7 @@ func Main([]string) int { return guard() }
 func mainWith(takeOver func() (io.Closer, error), run func() error) int {
 	lock, err := takeOver()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "guard: %s\n", firewall.Describe(err))
+		fmt.Fprintf(os.Stderr, "guard: %v\n", err)
 		return 1
 	}
 	defer func() { _ = lock.Close() }()
@@ -379,7 +372,7 @@ func mainWith(takeOver func() (io.Closer, error), run func() error) int {
 	}()
 	if err := run(); err != nil {
 		withdraw()
-		fmt.Fprintf(os.Stderr, "guard: %s\n", firewall.Describe(err))
+		fmt.Fprintf(os.Stderr, "guard: %v\n", err)
 		return 1
 	}
 	return 0

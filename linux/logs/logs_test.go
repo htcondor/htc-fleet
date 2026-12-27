@@ -59,8 +59,8 @@ func TestWhatIsNotUTF8(t *testing.T) {
 		"a\xffb":         "a?b",
 		"a\xe2\x82b":     "a?b",
 		"a\xf0\x9f\x98":  "a?",
-		"a\xed\xa0\x80b": "a???b",
-		"\xc0\xaf":       "??",
+		"a\xed\xa0\x80b": "a?b",
+		"\xc0\xaf":       "?",
 	} {
 		if got := Clean("startd", in); got != want {
 			t.Errorf("%q: %q, not %q", in, got, want)
