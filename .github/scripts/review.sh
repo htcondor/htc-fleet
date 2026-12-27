@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Write, in Markdown, what the signing job would sign, for the person who
 # approves it. VERSION and EPOCH describe the new release; gh finds the last one.
+# bin/tools/htc-ep-release is from "make tools".
 #
 #   review.sh RELEASES_DIR ZYGOTE_DIR PACKAGES_DIR
 set -euo pipefail
@@ -48,5 +49,5 @@ for dir in "$releases"/*/; do
 	echo
 	echo "## $name"
 	echo
-	spark/tools/release-diff "$before" "$dir"
+	bin/tools/htc-ep-release diff "$before" "$dir"
 done

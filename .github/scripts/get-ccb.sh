@@ -1,10 +1,10 @@
 #!/bin/sh
-# Download the golang-ccb release that spark/ccb.env names, check it, and put its htc-ccb and
+# Download the golang-ccb release that linux/ccb.env names, check it, and put its htc-ccb and
 # htc-ccb-vpn for Linux on ARCH (amd64 or arm64) in DIR.
 set -eu
 arch=$1 dir=$2
 # shellcheck disable=SC1091 # plain assignments
-. "$(dirname "$0")/../../spark/ccb.env"
+. "$(dirname "$0")/../../linux/ccb.env"
 case $arch in
 amd64) sum=$CCB_SHA256_AMD64 ;;
 arm64) sum=$CCB_SHA256_ARM64 ;;

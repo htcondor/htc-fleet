@@ -2,7 +2,7 @@
 
 // The rules in the kernel: a host in a network namespace, with the bridges of
 // the jobs and the execution point, a LAN and a router behind it, as
-// spark/tests/firewall.sh builds them for the guard. Run as root:
+// linux/tests/firewall.sh builds them for the guard. Run as root:
 //
 //	go test -c -tags kernel -o isolation.test ./internal/isolation
 //	sudo ./isolation.test -test.v
@@ -682,7 +682,7 @@ func TestKernel(t *testing.T) {
 	})
 	t.Run("the pool on the LAN", func(t *testing.T) {
 		w.t = t
-		// As spark/tests/firewall.sh: the pool's port, and nothing else, from
+		// As linux/tests/firewall.sh: the pool's port, and nothing else, from
 		// the execution point only, though the LAN is refused and not open.
 		reload(t, "the pool on the LAN", func(c *config) {
 			c.pool = []netip.Addr{netip.MustParseAddr("203.0.113.50"), netip.MustParseAddr("2001:db8:1::50")}
