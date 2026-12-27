@@ -386,7 +386,8 @@ func newSupervisorTest(t *testing.T) *supervisorTest {
 	t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_STARTS", filepath.Join(tmp, "starts"))
 	t.Setenv("FAKE_DOES", "sleep 60")
-	t.Setenv("HTC_EP_FEDERATION", "")
+	t.Setenv("HTC_EP_FEDERATION", "") // restored when the test ends
+	_ = os.Unsetenv("HTC_EP_FEDERATION")
 	return s
 }
 
