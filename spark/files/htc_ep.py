@@ -118,11 +118,26 @@ def read(path):
         return None
 
 
-def gpu_args():
-    """The options that give a job's container the GPU, if this container has one."""
-    if not os.path.exists("/dev/nvidiactl"):
+def wsl_gpu():
+    """Whether this container has the GPU that Windows lends to WSL. Docker adds /dev/dxg, and
+    NVIDIA's libraries from /usr/lib/wsl, only for that GPU; htc-zygote asks for it only where
+    Windows' NVIDIA driver is."""
+    return os.path.exists("/dev/dxg")
+
+
+def gpu_args(assigned=True):
+    """The options that give a job's container the GPU, if this container has one. Every job
+    gets the NVIDIA driver's GPU. In WSL a job gets the GPU that Windows lends only if
+    HTC_EP_SHARE_GPU shares it and HTCondor assigned it to the job, as other jobs share the
+    machine."""
+    if not os.path.exists("/dev/nvidiactl") and not (assigned and wsl_gpu() and gpu_shared()):
         return []
     return (read(LIB + "/gpu-args") or "").split()
+
+
+def gpu_shared():
+    """Whether HTC_EP_SHARE_GPU was true when this container started; a change replaces it."""
+    return limits().get("SHARE_GPU", "").lower() == "true"
 
 
 def log(name, text):
@@ -159,7 +174,8 @@ def settings():
     out = {}
     for name, knob in (("JOB_NETWORK", "HTC_EP_JOB_NETWORK"), ("IMAGE", "HTC_EP_IMAGE"),
                        ("DEFAULT_IMAGE", "DEFAULT_CONTAINER_IMAGE"), ("ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"),
-                       ("OUTBOUND_CCB", "USE_OUTBOUND_CCB"), ("KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY")):
+                       ("OUTBOUND_CCB", "USE_OUTBOUND_CCB"), ("KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY"),
+                       ("SHARE_GPU", "HTC_EP_SHARE_GPU")):
         if knob in found:
             out[name] = found[knob]
     if "DEFAULT_IMAGE" in out:
@@ -171,11 +187,12 @@ LIMITS = os.path.join(LOCAL, "limits")
 
 
 def save_limits():
-    """Keep in LIMITS what evict, which looks every second, takes from the settings."""
+    """Keep in LIMITS what evict, which looks every second, and the docker wrapper take from
+    the settings."""
     found = settings()
     try:
         with open(LIMITS + ".new", "w") as f:
-            f.writelines(f"{name} = {found[name]}\n" for name in ("KILL_FREE_MB",) if name in found)
+            f.writelines(f"{name} = {found[name]}\n" for name in ("KILL_FREE_MB", "SHARE_GPU") if name in found)
         os.replace(LIMITS + ".new", LIMITS)
     except OSError:
         pass

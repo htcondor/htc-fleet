@@ -221,5 +221,34 @@ class Gpu(unittest.TestCase):
         self.assertNotIn("--gpus", self.args(False))
 
 
+class WslGpu(unittest.TestCase):
+    """In WSL, the GPU that Windows lends goes only to a job that HTCondor assigned it to, and
+    only where the owner shares it. Untested on a real PC."""
+
+    GPU_ARGS = "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"
+
+    def create(self, args, dxg=True, shared="true"):
+        files = {cs.LOCAL + "/cgroup-parent": "htc-jobs.slice\n", cs.LIB + "/gpu-args": self.GPU_ARGS,
+                 cs.LIMITS: f"KILL_FREE_MB = 512\nSHARE_GPU = {shared}\n"}
+        with mock.patch.object(cs.os.path, "exists", side_effect=lambda p: dxg and p == "/dev/dxg"), \
+                mock.patch.object(cs, "read", side_effect=files.get):
+            return docker.create_command(args, SETTINGS)
+
+    def test_a_job_with_the_gpu_gets_it(self):
+        self.assertIn("--gpus", self.create(STARTER + ["alpine", "x"]))
+
+    def test_a_job_without_the_gpu_does_not(self):
+        starter = [a for i, a in enumerate(STARTER) if "/dev/nvidiactl" not in (a, STARTER[min(i + 1, len(STARTER) - 1)])]
+        self.assertNotIn("--device", starter)
+        self.assertNotIn("--gpus", self.create(starter + ["alpine", "x"]))
+
+    def test_nothing_without_the_owners_leave(self):
+        for shared in ("false", ""):
+            self.assertNotIn("--gpus", self.create(STARTER + ["alpine", "x"], shared=shared))
+
+    def test_nothing_without_the_gpu(self):
+        self.assertNotIn("--gpus", self.create(STARTER + ["alpine", "x"], dxg=False))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,9 @@ def apptainer(scratch, target="", quiet=True):
     command = ["apptainer", *(["-s"] if quiet else []), "exec", "--contain", "--ipc", "-W", scratch]
     if os.path.exists("/dev/nvidiactl"):
         command.append("--nv")
+    elif os.path.exists("/dev/dxg"):
+        # The GPU that Windows lends to WSL, and its libraries from Windows
+        command += ["--nv", "-B", "/dev/dxg", "-B", "/usr/lib/wsl", "--env", "LD_LIBRARY_PATH=/usr/lib/wsl/lib"]
     if os.environ.get("HTC_EP_PELICAN_CACHE") and os.path.isdir(CACHE):   # the docker wrapper's
         command += ["-B", CACHE]
     if target:
@@ -72,7 +75,9 @@ def self_test(scratch):
                 sif = "unpacked"
         except (OSError, subprocess.SubprocessError, SystemExit):
             pass
-    gpu = subprocess.run("nvidia-smi -L", shell=True, capture_output=True, text=True, check=False)
+    # In WSL nvidia-smi may be only where Windows put it.
+    gpu = subprocess.run("nvidia-smi -L || /usr/lib/wsl/lib/nvidia-smi -L", shell=True, capture_output=True, text=True,
+                         check=False)
     with open(f"{scratch}/result.new", "w") as f:
         f.write(f"SIF={sif}\nGPU={'yes' if 'GPU' in gpu.stdout else 'no'}\n")
     os.rename(f"{scratch}/result.new", f"{scratch}/result")

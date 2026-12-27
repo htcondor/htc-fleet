@@ -43,6 +43,7 @@ def main():
         subprocess.run([WRAPPER, "create", "--memory=512m", "--name", name, "--volume", f"{sandbox}:{sandbox}",
                         "--workdir", sandbox, "--user", f"{UID}:{UID}", "--hostname", "self-test",
                         f"--network={cs.NETWORKS[setting['JOB_NETWORK']][0]}", "-e", f"HOME={sandbox}",
+                        "--device", "/dev/nvidiactl",   # as for a job that has the GPU
                         setting["IMAGE"], f"{cs.LIB}/run-sif", "--self-test"],
                        stdout=subprocess.DEVNULL, check=True)
         started = subprocess.Popen([WRAPPER, "start", "-a", name])  # pylint: disable=consider-using-with

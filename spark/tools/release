@@ -9,7 +9,8 @@ With --vpn it is chtc-spark-vpn, which offers vpn and none, and adds the vpn com
 the network it drives and a broker in the execution point, and puts the cache on that
 network. With --wsl it is chtc-wsl, or
 chtc-wsl-vpn, for the htc-fleet distribution on Windows: the owner and Windows' networks
-come from htc-wsl, through /run/htc-wsl, and there are no GPUs.
+come from htc-wsl, through /run/htc-wsl. The NVIDIA GPU that Windows may lend to WSL goes to
+jobs only where HTC_EP_SHARE_GPU is true, and the machine runs jobs that ask for no GPU too.
 
 With --mac it is chtc-mac, from release/mac.json, for Apple-silicon Macs with the htc-mac
 package: two processes of the package, and no image.
@@ -168,10 +169,12 @@ def add_wsl(release):
     parts = {c["name"]: c for c in release["components"]}
     for name in ("guard", "watch"):
         parts[name]["mounts"].append(dict(windows))
-    for part in parts.values():
-        part.pop("gpus", None)
-        for key in ("gpus", "env"):
-            part.get("docker_jobs", {}).pop(key, None)
+    # watch asks nvidia-smi about the owner, who is on Windows, out of its sight.
+    parts["watch"].pop("gpus")
+    release["variables"]["HTC_EP_SHARE_GPU"] = {
+        "type": "bool", "default": "false",
+        "description": "Whether jobs may use the NVIDIA GPU that Windows lends, if it lends one. A job that asks for it "
+                       "starts only while Windows reports that the owner leaves the GPU free. Jobs that ask for no GPU run either way."}
 
 
 def main():

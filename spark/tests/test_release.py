@@ -99,12 +99,8 @@ class Release(unittest.TestCase):
             with open(os.path.join(out, "seccomp.json"), encoding="utf-8") as f, \
                     open(os.path.join(TOP, "files", "seccomp.json"), encoding="utf-8") as g:
                 self.assertEqual(f.read(), g.read(), "the profile that the wrapper names")
-            if "--wsl" in flags:
-                self.assertNotIn("gpus", jobs)
-                self.assertNotIn("env", jobs)
-            else:
-                self.assertTrue(jobs["gpus"] and ep["gpus"])
-                self.assertEqual(jobs["env"], [gpu_args[gpu_args.index("--env") + 1]])
+            self.assertTrue(jobs["gpus"] and ep["gpus"])
+            self.assertEqual(jobs["env"], [gpu_args[gpu_args.index("--env") + 1]])
 
     def test_only_the_vpn_releases_guard_reaches_a_broker(self):
         for flags, template in (([], "@guard.network"), (["--vpn"], "@guard.vpn.network")):
@@ -122,7 +118,10 @@ class Release(unittest.TestCase):
             _, release = self.write("w" + "".join(flags), *flags)
             self.assertEqual(release["name"], name)
             parts = {c["name"]: c for c in release["components"]}
-            self.assertEqual([n for n, c in parts.items() if c.get("gpus")], [])
+            self.assertEqual([n for n, c in parts.items() if c.get("gpus")], ["ep"])
+            share = release["variables"]["HTC_EP_SHARE_GPU"]
+            self.assertEqual((share["type"], share["default"], "reload" in share), ("bool", "false", False),
+                             "the startd counts GPUs only as it starts")
             for part in ("guard", "watch"):
                 windows = [m for m in parts[part]["mounts"] if m["source"] == "/run/htc-wsl"]
                 self.assertEqual(windows, [{"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl",
@@ -133,7 +132,18 @@ class Release(unittest.TestCase):
             paths = [f["path"] for f in parts["ep"]["files"]]
             last = ["condor.d/80-wsl.conf"] + (["condor.d/85-outbound.conf"] if "--vpn" in flags else []) + ["condor.d/90-release.conf"]
             self.assertEqual(paths[-len(last) - 1:], ["condor.d/51-machine.conf"] + last)
-        self.assertNotIn("host", self.write("s")[1])
+        spark = self.write("s")[1]
+        self.assertNotIn("host", spark)
+        self.assertNotIn("HTC_EP_SHARE_GPU", spark["variables"])
+
+    def test_the_wsl_releases_gpu(self):
+        """HTCondor counts the GPU only where the owner shares it."""
+        out, _ = self.write("u", "--wsl")
+        with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nendif\n", text)
+        with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
+            self.assertIn("((TARGET.RequestGPUs ?: 0) > 0 || (MY.TotalGPUs ?: 0) == 0))", f.read())
 
     def test_the_wsl_releases_memory(self):
         """The settings as HTCondor works them out, in machines of several sizes."""
@@ -145,7 +155,8 @@ class Release(unittest.TestCase):
             self.assertLess(int(ours["default"]), int(theirs["default"]), name)
             self.assertGreaterEqual(int(ours["default"]), ours["min"], name)
         with open(os.path.join(out, "ep.wsl.conf"), encoding="utf-8") as f:
-            lines = dict(line.rstrip("\n").split(" = ", 1) for line in f if line[0] != "#")
+            memory_part = f.read().split("\n\n")[0]
+        lines = dict(line.split(" = ", 1) for line in memory_part.splitlines() if line[0] != "#")
         self.assertEqual(sorted(lines), sorted(names))
         for memory, values, want in ((4096, {}, [1536, 1024, 256, 170, 128]), (8192, {}, [1536, 2048, 512, 341, 256]),
                                      (16384, {}, [2048, 4096, 1024, 682, 512]), (65536, {}, [4096, 8192, 1024, 768, 512]),
