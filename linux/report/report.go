@@ -21,17 +21,19 @@
 package report
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
@@ -44,8 +46,6 @@ var (
 // most is more of anything than a report may say; past it a value is
 // unknown.
 const most = 1 << 53
-
-var mostInt = big.NewInt(most)
 
 // Where the report keeps what it has counted. All of it goes with the
 // container.
@@ -71,7 +71,7 @@ const (
 
 // What the report reads, which tests replace.
 var (
-	readText   = htcep.Read
+	readFile   = os.ReadFile
 	vpnWaiting = htcep.VPNWaiting
 	// command is the output of a command that is killed at ctx's end, and
 	// whether it succeeded.
@@ -81,7 +81,7 @@ var (
 		out, err := cmd.Output()
 		return string(out), err == nil
 	}
-	historyOf = func() (done, cut *big.Int, jobs []jvalue) { return history(historyPath, countedPath, endedPath) }
+	historyOf = func() (done, cut int64, jobs []job) { return history(historyPath, countedPath, endedPath) }
 )
 
 // Main prints the report.
@@ -92,44 +92,42 @@ func Main([]string) int {
 	return 0
 }
 
-// field is a line of the report: its name, and a value that is a *big.Int,
-// a string, or the jobs as a []jvalue.
+// field is a line of the report: its name, and a value that is an int64, a
+// string, or the jobs as a []job.
 type field struct {
 	name  string
 	value any
 }
 
 // timeout is the context for a command, which ends in time for the report to
-// end by deadline.
+// end by deadline, or in 100 ms if that is later.
 func timeout(deadline time.Time) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), left(deadline))
+	return context.WithTimeout(context.Background(), max(100*time.Millisecond, time.Until(deadline)))
 }
-
-// left is how long a command may take, for the report to end by deadline.
-func left(deadline time.Time) time.Duration { return max(100*time.Millisecond, time.Until(deadline)) }
 
 // startd is the startd's own address, or "".
 func startd(deadline time.Time) string {
 	ctx, cancel := timeout(deadline)
 	defer cancel()
 	out, ok := command(ctx, "condor_config_val", "STARTD_ADDRESS_FILE")
-	if !ok {
-		return ""
-	}
 	path := strings.TrimSpace(out)
-	if path == "" {
+	if !ok || path == "" {
 		return ""
 	}
-	t, _ := readText(path)
-	lines := htcep.SplitLines(t)
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "<") {
+	b, _ := readFile(path)
+	line, _, _ := strings.Cut(string(b), "\n")
+	if line = strings.TrimSuffix(line, "\r"); !strings.HasPrefix(line, "<") {
 		return ""
 	}
-	return lines[0]
+	return line
 }
 
+// classAd is a ClassAd as condor_status -json writes it, with numbers as
+// json.Number.
+type classAd map[string]any
+
 // query is the ads that the startd answers with, and whether it answers.
-func query(deadline time.Time, address string, attrs []string, daemon bool) ([]jvalue, bool) {
+func query(deadline time.Time, address string, attrs []string, daemon bool) ([]classAd, bool) {
 	args := []string{"-direct", address, "-json", "-attributes", strings.Join(attrs, ",")}
 	if daemon {
 		args = append([]string{"-startd"}, args...)
@@ -140,72 +138,59 @@ func query(deadline time.Time, address string, attrs []string, daemon bool) ([]j
 	if !ok {
 		return nil, false
 	}
-	if !utf8.ValidString(out) {
-		return nil, false
-	}
 	if strings.TrimSpace(out) == "" {
 		return nil, true
 	}
-	ads, err := parseJSON(out, true)
-	if err != nil || ads.kind != jarray {
+	var ads []classAd
+	dec := json.NewDecoder(strings.NewReader(out))
+	dec.UseNumber()
+	if dec.Decode(&ads) != nil || ads == nil || dec.Decode(new(any)) != io.EOF {
 		return nil, false
 	}
-	return ads.arr, true
+	return ads, true
+}
+
+// float is a number of an ad, and whether it is a finite one.
+func float(v any) (float64, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(string(n), 64)
+	return f, err == nil
 }
 
 // whole is a count from an ad, or 0.
-func whole(v jvalue) *big.Int {
-	switch v.kind {
-	case jbool:
-		if v.b {
-			return big.NewInt(1)
-		}
-	case jint:
-		if v.i.Sign() > 0 && v.i.Cmp(mostInt) < 0 {
-			return new(big.Int).Set(v.i)
-		}
-	case jfloat:
-		if v.f > 0 && v.f < most {
-			return big.NewInt(int64(v.f))
-		}
+func whole(v any) int64 {
+	if v == true {
+		return 1
 	}
-	return new(big.Int)
+	if f, ok := float(v); ok && f > 0 && f < most {
+		return int64(f)
+	}
+	return 0
 }
 
-// megabytes is the bytes of a number of MB in an ad, or nil.
-func megabytes(v jvalue) *big.Int {
-	switch v.kind {
-	case jint:
-		if v.i.Sign() >= 0 && v.i.Cmp(big.NewInt(most>>20)) < 0 {
-			return new(big.Int).Lsh(v.i, 20)
-		}
-	case jfloat:
-		if v.f >= 0 && v.f < most>>20 {
-			return big.NewInt(int64(math.RoundToEven(v.f * (1 << 20))))
-		}
+// megabytes is the bytes of a number of MB in an ad, and whether it is one.
+func megabytes(v any) (int64, bool) {
+	if f, ok := float(v); ok && f >= 0 && f < most>>20 {
+		return int64(math.RoundToEven(f * (1 << 20))), true
 	}
-	return nil
-}
-
-// field of an ad, or null.
-func attr(ad jvalue, name string) jvalue {
-	v, _ := ad.get(name)
-	return v
+	return 0, false
 }
 
 // measure is what jobs have, and why none may start, from the startd's slot
 // ads.
-func measure(slots []jvalue) []field {
-	cpus, gpus := new(big.Int), new(big.Int)
-	var blocked *jvalue
-	for i, ad := range slots {
-		if s, a := attr(ad, "State"), attr(ad, "Activity"); s.kind == jstring && s.s == "Claimed" &&
-			a.kind == jstring && (a.s == "Busy" || a.s == "Retiring") {
-			cpus = least(cpus.Add(cpus, whole(attr(ad, "Cpus"))))
-			gpus = least(gpus.Add(gpus, whole(attr(ad, "GPUs"))))
+func measure(slots []classAd) []field {
+	var cpus, gpus int64
+	var blocked classAd
+	for _, s := range slots {
+		if s["State"] == "Claimed" && (s["Activity"] == "Busy" || s["Activity"] == "Retiring") {
+			cpus = min(cpus+whole(s["Cpus"]), most)
+			gpus = min(gpus+whole(s["GPUs"]), most)
 		}
-		if blocked == nil && attr(ad, "JobsBlockedBy").kind == jstring {
-			blocked = &slots[i]
+		if _, ok := s["JobsBlockedBy"].(string); ok && blocked == nil {
+			blocked = s
 		}
 	}
 	out := []field{{"CpusBusy", cpus}, {"GpusBusy", gpus}}
@@ -216,106 +201,84 @@ func measure(slots []jvalue) []field {
 		return append(out, field{"JobsBlockedBy", "starting"}, field{"JobsReason", "the machine has yet to see whether jobs may start"})
 	}
 	var reasons []htcep.Reason
-	for c := range strings.SplitSeq(attr(*blocked, "JobsBlockedBy").s, ",") {
-		if c = pyStrip(c); c != "" {
+	for c := range strings.SplitSeq(blocked["JobsBlockedBy"].(string), ",") {
+		if c = strings.TrimSpace(c); c != "" {
 			reasons = append(reasons, htcep.Reason{Category: c})
 		}
 	}
 	var categories []string
 	for _, r := range htcep.FirstBlocked(reasons) {
-		if !contains(categories, r.Category) {
+		if !slices.Contains(categories, r.Category) {
 			categories = append(categories, r.Category)
 		}
 	}
-	why := ""
-	if w := attr(*blocked, "JobsBlockedReason"); w.kind == jstring && len(categories) > 0 {
-		why = w.s
+	why, _ := blocked["JobsBlockedReason"].(string)
+	if len(categories) == 0 {
+		why = ""
 	}
 	return append(out, field{"JobsBlockedBy", strings.Join(categories, ", ")}, field{"JobsReason", why})
 }
 
-func contains(s []string, x string) bool {
-	for _, v := range s {
-		if v == x {
-			return true
-		}
-	}
-	return false
+// movedCounts is what bytes-moved.json holds: when the startd started and
+// the bytes it said last, and those it counted before it last started.
+type movedCounts struct {
+	Start     int64 `json:"start"`
+	In        int64 `json:"in"`
+	Out       int64 `json:"out"`
+	BeforeIn  int64 `json:"before_in"`
+	BeforeOut int64 `json:"before_out"`
 }
-
-// pyStrip removes white space at both ends, as Unicode has it, with the
-// separators \x1c to \x1f.
-func pyStrip(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= '\x1c' && r <= '\x1f' })
-}
-
-// least is n, or most if that is less.
-func least(n *big.Int) *big.Int {
-	if n.Cmp(mostInt) > 0 {
-		return new(big.Int).Set(mostInt)
-	}
-	return n
-}
-
-// movedKeys are what bytes-moved.json holds.
-var movedKeys = []string{"start", "in", "out", "before_in", "before_out"}
 
 // moved is the bytes moved into and out of jobs since the container started,
 // from the startd's own ad, or none if it did not answer. The startd counts
 // from zero each time it starts.
-func moved(path string, daemon []jvalue) (in, out *big.Int) {
-	was := readMoved(path)
-	ad := jObject()
-	if len(daemon) > 0 && daemon[0].isObject() {
-		ad = daemon[0]
+func moved(path string, daemon []classAd) (in, out int64) {
+	var was movedCounts
+	if readJSON(path, &was) != nil || min(was.In, was.Out, was.BeforeIn, was.BeforeOut) < 0 ||
+		max(was.In, was.Out, was.BeforeIn, was.BeforeOut) > most {
+		was = movedCounts{}
 	}
-	start := attr(ad, "DaemonStartTime")
-	nowIn, nowOut := megabytes(attr(ad, "TotalTransferInputMB")), megabytes(attr(ad, "TotalTransferOutputMB"))
-	n := func(k string) *big.Int { v, _ := was.get(k); return v.i }
-	if nowIn != nil && nowOut != nil {
-		if start.kind != jint {
-			start, _ = was.get("start")
-		}
-		if start.i.Cmp(n("start")) != 0 || nowIn.Cmp(n("in")) < 0 || nowOut.Cmp(n("out")) < 0 { // the startd started again
-			was.set("before_in", jvalue{kind: jint, i: new(big.Int).Add(n("before_in"), n("in"))})
-			was.set("before_out", jvalue{kind: jint, i: new(big.Int).Add(n("before_out"), n("out"))})
-		}
-		was.set("start", start)
-		was.set("in", jvalue{kind: jint, i: nowIn})
-		was.set("out", jvalue{kind: jint, i: nowOut})
-		replace(path, was.text(false))
+	var a classAd
+	if len(daemon) > 0 {
+		a = daemon[0]
 	}
-	return least(new(big.Int).Add(n("before_in"), n("in"))), least(new(big.Int).Add(n("before_out"), n("out")))
-}
-
-// readMoved is what bytes-moved.json holds, or zeros if it holds nothing that
-// this program writes.
-func readMoved(path string) jvalue {
-	if t, ok := readText(path); ok {
-		if was, err := parseJSON(t, false); err == nil && was.isObject() {
-			good := true
-			for _, k := range movedKeys {
-				if v, ok := was.get(k); !ok || v.kind != jint {
-					good = false
-				}
-			}
-			if good {
-				return was
+	nowIn, ok1 := megabytes(a["TotalTransferInputMB"])
+	nowOut, ok2 := megabytes(a["TotalTransferOutputMB"])
+	if ok1 && ok2 {
+		start := was.Start
+		if n, ok := a["DaemonStartTime"].(json.Number); ok {
+			if s, err := n.Int64(); err == nil {
+				start = s
 			}
 		}
+		if start != was.Start || nowIn < was.In || nowOut < was.Out { // the startd started again
+			was.BeforeIn = min(was.BeforeIn+was.In, most)
+			was.BeforeOut = min(was.BeforeOut+was.Out, most)
+		}
+		was.Start, was.In, was.Out = start, nowIn, nowOut
+		writeJSON(path, was)
 	}
-	was := jObject()
-	for _, k := range movedKeys {
-		was.set(k, jInt(0))
-	}
-	return was
+	return min(was.BeforeIn+was.In, most), min(was.BeforeOut+was.Out, most)
 }
 
-// replace writes a file whole, through a file of its own that it renames.
-// What cannot be written is not.
-func replace(path, data string) {
+// readJSON reads a file of JSON into v.
+func readJSON(path string, v any) error {
+	b, err := readFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// writeJSON writes a file of JSON whole, through a file of its own that it
+// renames. What cannot be written is not.
+func writeJSON(path string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
 	temp := fmt.Sprintf("%s.%d", path, os.Getpid())
-	if os.WriteFile(temp, []byte(data), 0o666) != nil { //nolint:gosec // as the umask allows
+	if os.WriteFile(temp, b, 0o666) != nil { //nolint:gosec // as the umask allows
 		return
 	}
 	if os.Rename(temp, path) != nil {
@@ -327,11 +290,11 @@ func replace(path, data string) {
 func report(deadline time.Time) []field {
 	done, cut, jobs := historyOf()
 	out := []field{{"JobsDone", done}, {"JobsCut", cut}, {"Jobs", jobs}}
-	bytes := func(daemon []jvalue) {
+	bytes := func(daemon []classAd) {
 		in, o := moved(movedPath, daemon)
 		out = append(out, field{"BytesIn", in}, field{"BytesOut", o})
 	}
-	if detected, _ := readText(filepath.Join(htcep.Local, "detected.conf")); !strings.Contains(detected, "ReadyDaemons") {
+	if detected, _ := readFile(filepath.Join(htcep.Local, "detected.conf")); !strings.Contains(string(detected), "ReadyDaemons") {
 		bytes(nil)
 		if waiting := vpnWaiting(); waiting != "" {
 			return append(out, field{"JobsBlockedBy", "vpn"}, field{"JobsReason", "waiting for the VPN: " + waiting})
@@ -339,7 +302,7 @@ func report(deadline time.Time) []field {
 		return append(out, field{"JobsBlockedBy", "selftest"}, field{"JobsReason", "the machine has not passed its self-test"})
 	}
 	address := startd(deadline)
-	var slots []jvalue
+	var slots []classAd
 	ok := false
 	if address != "" {
 		slots, ok = query(deadline, address, slotAttrs, false)
@@ -353,17 +316,28 @@ func report(deadline time.Time) []field {
 	return append(out, measure(slots)...)
 }
 
+// compact is v as JSON without spaces or HTML escapes.
+func compact(v any) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
 // lines are the lines of the report, with as many of the jobs as fit in
 // room.
 func lines(values []field) []string {
 	var out []string
-	var jobs []jvalue
+	var jobs []job
 	for _, f := range values {
 		switch v := f.value.(type) {
-		case []jvalue:
+		case []job:
 			jobs = v
 		case string:
-			out = append(out, fmt.Sprintf(`%s = "%s"`, f.name, strings.ReplaceAll(strings.ReplaceAll(v, `"`, "'"), "\n", " ")))
+			out = append(out, fmt.Sprintf(`%s = "%s"`, f.name, strings.NewReplacer(`"`, "'", "\n", " ").Replace(v)))
 		default:
 			out = append(out, fmt.Sprintf("%s = %v", f.name, v))
 		}
@@ -373,10 +347,8 @@ func lines(values []field) []string {
 		space -= len(line) + 1
 	}
 	for n := len(jobs); n > 0; n-- {
-		line := "Jobs = " + jvalue{kind: jarray, arr: jobs[:n]}.text(true)
-		if len(line)+1 <= space {
-			out = append(out, line)
-			break
+		if line := "Jobs = " + compact(jobs[:n]); len(line)+1 <= space {
+			return append(out, line)
 		}
 	}
 	return out

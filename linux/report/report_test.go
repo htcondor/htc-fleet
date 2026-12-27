@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 const ready = "HasSIF = True\nReadyDaemons = , STARTD\n"
@@ -34,21 +34,21 @@ type startdAnswers struct {
 // fake replaces what the report reads, for a test.
 func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 	t.Helper()
-	wasRead, wasVPN, wasCommand, wasHistory, wasMoved := readText, vpnWaiting, command, historyOf, movedPath
+	wasRead, wasVPN, wasCommand, wasHistory, wasMoved := readFile, vpnWaiting, command, historyOf, movedPath
 	t.Cleanup(func() {
-		readText, vpnWaiting, command, historyOf, movedPath = wasRead, wasVPN, wasCommand, wasHistory, wasMoved
+		readFile, vpnWaiting, command, historyOf, movedPath = wasRead, wasVPN, wasCommand, wasHistory, wasMoved
 	})
-	readText = func(path string) (string, bool) {
+	readFile = func(path string) ([]byte, error) {
 		switch path {
 		case filepath.Join(htcep.Local, "detected.conf"):
 			if detected == nil {
-				return "", false
+				return nil, os.ErrNotExist
 			}
-			return *detected, true
+			return []byte(*detected), nil
 		case "/run/address":
-			return "<10.0.0.1:9618?addrs=x>\nCONDOR\n", true
+			return []byte("<10.0.0.1:9618?addrs=x>\nCONDOR\n"), nil
 		}
-		return htcep.Read(path)
+		return os.ReadFile(path) //nolint:gosec // a test's file
 	}
 	vpnWaiting = func() string { return waiting }
 	command = func(_ context.Context, name string, args ...string) (string, bool) {
@@ -66,20 +66,17 @@ func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 		}
 		return *a.slots, true
 	}
-	historyOf = func() (*big.Int, *big.Int, []jvalue) { return big.NewInt(3), big.NewInt(1), nil }
+	historyOf = func() (int64, int64, []job) { return 3, 1, nil }
 }
 
-// values are a report's values, with numbers as int64 and the jobs as JSON.
+// values are a report's values, with the jobs as JSON.
 func values(fields []field) map[string]any {
 	out := map[string]any{}
 	for _, f := range fields {
-		switch v := f.value.(type) {
-		case *big.Int:
-			out[f.name] = v.Int64()
-		case []jvalue:
-			out[f.name] = jvalue{kind: jarray, arr: v}.text(true)
-		default:
-			out[f.name] = v
+		if jobs, ok := f.value.([]job); ok {
+			out[f.name] = compact(jobs)
+		} else {
+			out[f.name] = f.value
 		}
 	}
 	return out
@@ -110,7 +107,7 @@ func (r *reporter) ready(slots, daemon *string) map[string]any {
 
 func TestWhatJobsHave(t *testing.T) {
 	got := newReporter(t).ready(ptr(slotsJSON), ptr(`[{"TotalTransferInputMB": 1.5, "TotalTransferOutputMB": 0.25}]`))
-	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "[]", "CpusBusy": int64(6), "GpusBusy": int64(1),
+	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "null", "CpusBusy": int64(6), "GpusBusy": int64(1),
 		"BytesIn": int64(1572864), "BytesOut": int64(262144), "JobsBlockedBy": "", "JobsReason": ""}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
@@ -151,8 +148,8 @@ func TestBeforeOwnerProbe(t *testing.T) {
 
 func TestValuesThatCannotBe(t *testing.T) {
 	r := newReporter(t)
-	got := r.ready(ptr(`[{"State": "Claimed", "Activity": "Busy", "Cpus": Infinity, "GPUs": NaN, "JobsBlockedBy": ""}]`),
-		ptr(`[{"TotalTransferInputMB": Infinity, "TotalTransferOutputMB": 1e300}]`))
+	got := r.ready(ptr(`[{"State": "Claimed", "Activity": "Busy", "Cpus": "\/Expr(real(\"INF\"))\/", "GPUs": 1e400, "JobsBlockedBy": ""}]`),
+		ptr(`[{"TotalTransferInputMB": "\/Expr(real(\"NaN\"))\/", "TotalTransferOutputMB": 1e300}]`))
 	for _, name := range []string{"CpusBusy", "GpusBusy", "BytesIn", "BytesOut"} {
 		if got[name] != int64(0) {
 			t.Errorf("%s = %v", name, got[name])
@@ -195,7 +192,7 @@ func TestBytesWhenTheStartdStartsAgain(t *testing.T) {
 		t.Errorf("before the startd: %v", got)
 	}
 	b, err := os.ReadFile(r.moved)
-	if want := `{"start": 200, "in": 1048576, "out": 524288, "before_in": 8388608, "before_out": 1572864}`; err != nil || string(b) != want {
+	if want := `{"start":200,"in":1048576,"out":524288,"before_in":8388608,"before_out":1572864}`; err != nil || string(b) != want {
 		t.Errorf("kept %s, %v", b, err)
 	}
 }
@@ -207,7 +204,7 @@ func TestBeforeTheStartd(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 	got := r.report(startdAnswers{}, nil, "the VPN's broker or its Docker driver is not running")
-	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "[]", "BytesIn": int64(0), "BytesOut": int64(0),
+	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "null", "BytesIn": int64(0), "BytesOut": int64(0),
 		"JobsBlockedBy": "vpn", "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
@@ -235,37 +232,44 @@ func TestInTime(t *testing.T) {
 }
 
 func TestPrinted(t *testing.T) {
-	got := lines([]field{{"CpusBusy", big.NewInt(2)}, {"JobsBlockedBy", "owner"}, {"JobsReason", "a \"b\"\nc"}})
+	got := lines([]field{{"CpusBusy", int64(2)}, {"JobsBlockedBy", "owner"}, {"JobsReason", "a \"b\"\nc"}})
 	if want := []string{"CpusBusy = 2", `JobsBlockedBy = "owner"`, `JobsReason = "a 'b' c"`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%q", got)
 	}
 }
 
-func testJob(ap, id, project string) jvalue {
-	j := jObject()
-	j.set("ap", jString(ap))
-	j.set("id", jString(id))
-	j.set("project", jString(project))
-	j.set("start", jInt(1766156400))
-	j.set("end", jInt(1766160000))
-	j.set("ended", jString("done"))
-	return j
+func testJob(ap, id, project string) job {
+	return job{AP: ap, ID: id, Project: project, Start: 1766156400, End: 1766160000, Ended: "done"}
+}
+
+func TestReadByTheAgent(t *testing.T) {
+	j := testJob("ap1.example.org", "12.0", "BioLab")
+	j.Ended = "cut"
+	got, err := release.ParseReport(strings.Join(lines([]field{{"JobsDone", int64(3)}, {"JobsCut", int64(1)}, {"Jobs", []job{j}},
+		{"BytesIn", int64(1572864)}, {"BytesOut", int64(0)}, {"CpusBusy", int64(6)}, {"GpusBusy", int64(1)},
+		{"JobsBlockedBy", "owner, memory"}, {"JobsReason", `the "owner"`}}), "\n") + "\n")
+	want := release.Report{JobsBlockedBy: []string{"owner", "memory"}, JobsReason: "the 'owner'", CpusBusy: 6, GpusBusy: 1, JobsDone: 3,
+		JobsCut: 1, BytesIn: 1572864, Jobs: []release.Job{{AP: "ap1.example.org", ID: "12.0", Project: "BioLab",
+			Start: time.Unix(1766156400, 0).UTC(), End: time.Unix(1766160000, 0).UTC(), Ended: release.JobCut}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v", got, err)
+	}
 }
 
 func TestJobsPrinted(t *testing.T) {
-	job := testJob("ap1.example.org", "12.0", `Bio "Lab"`)
-	got := lines([]field{{"JobsDone", big.NewInt(1)}, {"Jobs", []jvalue{job}}, {"JobsReason", "x"}})
+	j := testJob("ap1.example.org", "12.0", `Bio "Lab" <é>`)
+	got := lines([]field{{"JobsDone", int64(1)}, {"Jobs", []job{j}}, {"JobsReason", "x"}})
 	want := []string{"JobsDone = 1", `JobsReason = "x"`,
-		`Jobs = [{"ap":"ap1.example.org","id":"12.0","project":"Bio \"Lab\"","start":1766156400,"end":1766160000,"ended":"done"}]`}
+		`Jobs = [{"ap":"ap1.example.org","id":"12.0","project":"Bio \"Lab\" <é>","start":1766156400,"end":1766160000,"ended":"done"}]`}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%q", got)
 	}
-	if got := lines([]field{{"JobsDone", big.NewInt(0)}, {"Jobs", []jvalue{}}}); !reflect.DeepEqual(got, []string{"JobsDone = 0"}) {
+	if got := lines([]field{{"JobsDone", int64(0)}, {"Jobs", []job{}}}); !reflect.DeepEqual(got, []string{"JobsDone = 0"}) {
 		t.Errorf("%q", got)
 	}
 	// The report stays short enough for htc-zygote: the oldest jobs are left
 	// out.
-	var many []jvalue
+	var many []job
 	for i := range list {
 		many = append(many, testJob(strings.Repeat("a", 128), fmt.Sprintf("%d.0", i), strings.Repeat("p", 128)))
 	}
@@ -282,7 +286,7 @@ func TestJobsPrinted(t *testing.T) {
 		t.Errorf("%d bytes, %d jobs", total, len(listed))
 	}
 	for i, j := range listed {
-		if string(j) != many[i].text(true) {
+		if string(j) != compact(many[i]) {
 			t.Errorf("job %d: %s", i, j)
 		}
 	}
@@ -360,12 +364,12 @@ func (h *historyDir) add(text string) { h.write(text, "startd_history", false) }
 
 func (h *historyDir) counts() [2]int64 {
 	done, cut, _ := history(h.path, h.counted, h.ended)
-	return [2]int64{done.Int64(), cut.Int64()}
+	return [2]int64{done, cut}
 }
 
 func (h *historyDir) jobs() string {
 	_, _, jobs := history(h.path, h.counted, h.ended)
-	return jvalue{kind: jarray, arr: jobs}.text(true)
+	return compact(jobs)
 }
 
 func TestDoneOrCut(t *testing.T) {
@@ -468,7 +472,7 @@ func TestCountsKeptElsewhereAreBad(t *testing.T) {
 		}
 	}
 	done, cut, _ := history(h.path, filepath.Join(h.dir, "missing", "counted.json"), h.ended)
-	if done.Int64() != 1 || cut.Int64() != 0 {
+	if done != 1 || cut != 0 {
 		t.Errorf("%v %v", done, cut)
 	}
 }
@@ -520,7 +524,7 @@ func TestJobsListed(t *testing.T) {
 		t.Errorf("%v", ids)
 	}
 	kept, err := os.ReadFile(h.ended)
-	if err != nil || !strings.HasPrefix(string(kept), `[{"ap": "ap1.example.org", "id": "109.0", "project": "BioLab", "start": `) {
+	if err != nil || !strings.HasPrefix(string(kept), `[{"ap":"ap1.example.org","id":"109.0","project":"BioLab","start":`) {
 		t.Errorf("kept %.80s, %v", kept, err)
 	}
 }
@@ -540,27 +544,5 @@ func TestJobValuesThatCannotBe(t *testing.T) {
 	var jobs []struct{ Project string }
 	if err := json.Unmarshal([]byte(h.jobs()), &jobs); err != nil || jobs[0].Project != `say "hi"` {
 		t.Errorf("%v, %v", jobs, err)
-	}
-}
-
-func TestJSON(t *testing.T) {
-	for in, want := range map[string]string{
-		`{"b": 1, "a": [1.50, -0, 1E2, "\u00e9\ud83d\ude00", null, true]}`: `{"b": 1, "a": [1.5, 0, 100.0, "\u00e9\ud83d\ude00", null, true]}`,
-		`{"a": 1, "b": 2, "a": 3}`:     `{"a": 3, "b": 2}`,
-		` [NaN, Infinity, -Infinity] `: `[NaN, Infinity, -Infinity]`,
-		`"<&>\u007f"`:                  `"<&>\u007f"`,
-	} {
-		v, err := parseJSON(in, false)
-		if err != nil || v.text(false) != want {
-			t.Errorf("%s: %s, %v", in, v.text(false), err)
-		}
-	}
-	for _, bad := range []string{"", "01", "[1,]", "{\"a\" 1}", "1.", "-", "\"\t\"", "[1] x", "\ufeff[]"} {
-		if _, err := parseJSON(bad, false); err == nil {
-			t.Errorf("%q read", bad)
-		}
-	}
-	if v, err := parseJSON("[NaN]", true); err != nil || v.text(true) != "[null]" {
-		t.Errorf("%s, %v", v.text(true), err)
 	}
 }
