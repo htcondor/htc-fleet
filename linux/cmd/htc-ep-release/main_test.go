@@ -13,8 +13,8 @@ var image = "ghcr.io/x/htc-ep@sha256:" + strings.Repeat("a", 64)
 func TestRender(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "r")
 	var stderr bytes.Buffer
-	// Flags may follow OUTDIR, and the epoch is read as Python reads an int.
-	if code := run([]string{"render", "--version", "1.2", out, "--image=" + image, "--epoch", " 0_3", "--vpn"}, nil, &stderr); code != 0 {
+	// Flags may follow OUTDIR.
+	if code := run([]string{"render", "--version", "1.2", out, "--image=" + image, "--epoch", "3", "--vpn"}, nil, &stderr); code != 0 {
 		t.Fatalf("%d: %s", code, stderr.String())
 	}
 	if want := "chtc-spark-vpn 1.2, epoch 3: " + out + "\n"; stderr.String() != want {

@@ -3,224 +3,206 @@ package releases
 import (
 	"errors"
 	"fmt"
-	"math"
-	"math/big"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"unicode"
+
+	"github.com/htcondor/htc-fleet/release"
 )
 
-// section is a section of an INI file: its options in order.
-type section struct {
-	name string
-	keys []string
-	vals map[string]string
-}
-
-func (s *section) set(key, value string) {
-	if _, ok := s.vals[key]; !ok {
-		s.keys = append(s.keys, key)
-	}
-	s.vals[key] = value
-}
-
-// iniSpace reports whether Python's str.isspace holds for r.
-func iniSpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
-
-func pyStrip(s string) string { return strings.TrimFunc(s, iniSpace) }
-
-// readINI reads text as Python's configparser does with no interpolation,
-// "#" for comments, empty lines that end values and names that keep their
-// case. It returns the sections but DEFAULT, each with DEFAULT's options
-// after its own.
-func readINI(text string) ([]*section, error) {
-	var sections []*section
-	byName := map[string]*section{}
-	defaults := &section{name: "DEFAULT", vals: map[string]string{}}
-	values := map[*section]map[string][]string{}
-	var errs []error
-
-	var cur *section
-	var opt string // the option whose value a deeper line continues
-	indent := 0    // of the line that started it; never after an empty line
-	added := map[string]bool{}
-	lines := strings.SplitAfter(text, "\n")
-	for n, line := range lines {
-		if line == "" {
-			continue
-		}
-		clean := strings.TrimRightFunc(pyStrip(line), iniSpace)
-		if strings.HasPrefix(clean, "#") {
-			clean = ""
-		}
-		if clean == "" {
-			indent = math.MaxInt // an empty line ends the value
-			continue
-		}
-		level := strings.IndexFunc(line, func(r rune) bool { return !iniSpace(r) })
-		level = len([]rune(line[:level]))
-		if cur != nil && opt != "" && level > indent {
-			values[cur][opt] = append(values[cur][opt], clean)
-			continue
-		}
-		indent = level
-		if h, ok := header(clean); ok {
-			switch {
-			case byName[h] != nil:
-				if added[h] {
-					return nil, fmt.Errorf("line %d: section %s already exists", n+1, strRepr(h))
-				}
-				cur = byName[h]
-			case h == "DEFAULT":
-				cur = defaults
-			default:
-				cur = &section{name: h, vals: map[string]string{}}
-				sections = append(sections, cur)
-				byName[h] = cur
-			}
-			added[h] = true
-			opt = ""
-			continue
-		}
-		if cur == nil {
-			return nil, fmt.Errorf("line %d: no section header: %s", n+1, strRepr(line))
-		}
-		at := strings.IndexAny(clean, "=:")
-		if at < 0 {
-			errs = append(errs, fmt.Errorf("line %d: %s", n+1, strRepr(line)))
-			continue
-		}
-		name := strings.TrimRightFunc(clean[:at], iniSpace)
-		if name == "" {
-			errs = append(errs, fmt.Errorf("line %d: %s", n+1, strRepr(line)))
-		}
-		if added[cur.name+"\x00"+name] {
-			return nil, fmt.Errorf("line %d: option %s in section %s already exists", n+1, strRepr(name), strRepr(cur.name))
-		}
-		added[cur.name+"\x00"+name] = true
-		opt = name
-		if values[cur] == nil {
-			values[cur] = map[string][]string{}
-		}
-		cur.set(name, "")
-		values[cur][name] = []string{pyStrip(clean[at+1:])}
-	}
-	for s, opts := range values {
-		for name, parts := range opts {
-			s.vals[name] = strings.TrimRightFunc(strings.Join(parts, "\n"), iniSpace)
-		}
-	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("parsing errors: %w", errors.Join(errs...))
-	}
-	for _, s := range sections {
-		for _, k := range defaults.keys {
-			if _, ok := s.vals[k]; !ok {
-				s.set(k, defaults.vals[k])
-			}
-		}
-	}
-	return sections, nil
-}
-
-// header is the name in a section header: what is between the "[" that
-// starts the line and its last "]".
-func header(clean string) (string, bool) {
-	if !strings.HasPrefix(clean, "[") {
-		return "", false
-	}
-	end := strings.LastIndex(clean, "]")
-	if end < 2 {
-		return "", false
-	}
-	return clean[1:end], true
-}
-
-var knownKeys = []string{"default", "type", "pattern", "values", "range", "description", "reload"}
-
 // Variables are the declarations of variables.info, as release.json has
-// them. The file has the format of HTCondor's param_info.in.
-func Variables(text string) (*Object, error) {
-	sections, err := readINI(text)
-	if err != nil {
-		return nil, err
+// them. The file has the format of HTCondor's param_info.in: a section
+// "[NAME]" for each variable, then its "key=value" lines. Lines that start
+// with "#" are comments.
+func Variables(text string) (map[string]release.Variable, error) {
+	out := map[string]release.Variable{}
+	var name string
+	var decl map[string]string
+	finish := func() error {
+		if decl == nil {
+			return nil
+		}
+		v, err := variable(decl)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		out[name] = v
+		return nil
 	}
-	out := NewObject()
-	for _, s := range sections {
-		name, decl := s.name, s.vals
-		var unknown []string
-		for _, k := range s.keys {
-			if !slices.Contains(knownKeys, k) {
-				unknown = append(unknown, k)
+	for n, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") && len(line) > 2:
+			if err := finish(); err != nil {
+				return nil, err
 			}
-		}
-		if len(unknown) > 0 {
-			slices.Sort(unknown)
-			return nil, fmt.Errorf("%s: unknown keys %s", name, pyRepr(unknown))
-		}
-		typ, ok := decl["type"]
-		if !ok {
-			return nil, fmt.Errorf("%s: no type", name)
-		}
-		v := NewObject("type", typ, "description", decl["description"])
-		if values, ok := decl["values"]; ok {
-			if typ != "string" {
-				return nil, fmt.Errorf("%s: values= needs type=string", name)
+			name, decl = line[1:len(line)-1], map[string]string{}
+			if _, ok := out[name]; ok {
+				return nil, fmt.Errorf("line %d: [%s] again", n+1, name)
 			}
-			typ = "enum"
-			enum := []any{}
-			for _, e := range strings.Split(values, ",") {
-				enum = append(enum, e)
+		default:
+			key, value, ok := strings.Cut(line, "=")
+			key = strings.TrimSpace(key)
+			if !ok || key == "" || decl == nil {
+				return nil, fmt.Errorf("line %d: not [NAME] or key=value: %q", n+1, line)
 			}
-			v.Set("type", typ)
-			v.Set("enum", enum)
-		}
-		if pattern, ok := decl["pattern"]; ok {
-			v.Set("pattern", pattern)
-		}
-		if r, ok := decl["range"]; ok {
-			low, high, _ := strings.Cut(r, ",")
-			for _, b := range []struct{ key, text string }{{"min", low}, {"max", high}} {
-				if b.text == "" {
-					continue
-				}
-				n, ok := pyInt(b.text)
-				if !ok {
-					return nil, fmt.Errorf("%s: invalid literal for int() with base 10: %s", name, strRepr(b.text))
-				}
-				v.Set(b.key, Int(n.String()))
+			if _, ok := decl[key]; ok {
+				return nil, fmt.Errorf("line %d: %s again in [%s]", n+1, key, name)
 			}
+			decl[key] = strings.TrimSpace(value)
 		}
-		reload, ok := decl["reload"]
-		if ok && reload != "true" && reload != "false" {
-			return nil, fmt.Errorf("%s: reload= must be true or false", name)
-		}
-		if reload == "true" {
-			v.Set("reload", true)
-		}
-		if def, ok := decl["default"]; ok {
-			if typ == "int" {
-				n, err := Integer(def)
-				if err != nil {
-					return nil, err
-				}
-				def = n.String()
-			}
-			v.Set("default", def)
-		}
-		out.Set(name, v)
+	}
+	if err := finish(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-var pyIntRE = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
+var knownKeys = []string{"default", "type", "pattern", "values", "range", "description", "reload"}
 
-// pyInt reads s as Python's int() reads a string.
-func pyInt(s string) (*big.Int, bool) {
-	s = pyStrip(s)
-	if !pyIntRE.MatchString(s) {
-		return nil, false
+// variable is the declaration of one variable.
+func variable(decl map[string]string) (release.Variable, error) {
+	for _, k := range slices.Sorted(maps.Keys(decl)) {
+		if !slices.Contains(knownKeys, k) {
+			return release.Variable{}, fmt.Errorf("unknown key %s", k)
+		}
 	}
-	return new(big.Int).SetString(strings.ReplaceAll(strings.TrimPrefix(s, "+"), "_", ""), 10)
+	v := release.Variable{Type: decl["type"], Description: decl["description"], Pattern: decl["pattern"]}
+	if v.Type == "" {
+		return v, errors.New("no type")
+	}
+	if values, ok := decl["values"]; ok {
+		if v.Type != "string" {
+			return v, errors.New("values= needs type=string")
+		}
+		v.Type, v.Enum = "enum", strings.Split(values, ",")
+	}
+	if r, ok := decl["range"]; ok {
+		low, high, _ := strings.Cut(r, ",")
+		for _, b := range []struct {
+			text string
+			to   **int64
+		}{{low, &v.Min}, {high, &v.Max}} {
+			if b.text = strings.TrimSpace(b.text); b.text == "" {
+				continue
+			}
+			n, err := strconv.ParseInt(b.text, 10, 64)
+			if err != nil {
+				return v, fmt.Errorf("range=: %w", err)
+			}
+			*b.to = &n
+		}
+	}
+	switch decl["reload"] {
+	case "", "false":
+	case "true":
+		v.Reload = true
+	default:
+		return v, errors.New("reload= must be true or false")
+	}
+	if def, ok := decl["default"]; ok {
+		if v.Type == "int" {
+			n, err := Integer(def)
+			if err != nil {
+				return v, err
+			}
+			def = strconv.FormatInt(n, 10)
+		}
+		v.Default = &def
+	}
+	return v, nil
+}
+
+var unitRE = regexp.MustCompile(`(?i)\$\((minute|hour)\)`)
+
+// Integer is an int setting's value as HTCondor's param_integer reads it:
+// whole numbers with + - * and parentheses, $(MINUTE) and $(HOUR).
+func Integer(text string) (int64, error) {
+	expr := unitRE.ReplaceAllStringFunc(text, func(unit string) string {
+		if strings.EqualFold(unit, "$(MINUTE)") {
+			return "60"
+		}
+		return "3600"
+	})
+	p := &intParser{s: expr}
+	v, err := p.sum()
+	if err == nil && p.peek() != 0 {
+		err = fmt.Errorf("unexpected %q", p.s)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%q is not an integer: %w", text, err)
+	}
+	return v, nil
+}
+
+// intParser reads an integer expression from s, which it consumes.
+type intParser struct{ s string }
+
+// peek is the next byte that is not white space, or 0 at the end.
+func (p *intParser) peek() byte {
+	p.s = strings.TrimLeft(p.s, " \t")
+	if p.s == "" {
+		return 0
+	}
+	return p.s[0]
+}
+
+// sum is product (("+" | "-") product)*.
+func (p *intParser) sum() (int64, error) {
+	v, err := p.product()
+	for op := p.peek(); err == nil && (op == '+' || op == '-'); op = p.peek() {
+		p.s = p.s[1:]
+		var w int64
+		if w, err = p.product(); op == '-' {
+			w = -w
+		}
+		v += w
+	}
+	return v, err
+}
+
+// product is unary ("*" unary)*.
+func (p *intParser) product() (int64, error) {
+	v, err := p.unary()
+	for err == nil && p.peek() == '*' {
+		p.s = p.s[1:]
+		var w int64
+		w, err = p.unary()
+		v *= w
+	}
+	return v, err
+}
+
+// unary is "-" unary, a sum in parentheses, or a whole number.
+func (p *intParser) unary() (int64, error) {
+	switch c := p.peek(); {
+	case c == '-':
+		p.s = p.s[1:]
+		v, err := p.unary()
+		return -v, err
+	case c == '(':
+		p.s = p.s[1:]
+		v, err := p.sum()
+		if err == nil && p.peek() != ')' {
+			err = errors.New("( is not closed")
+		}
+		if err == nil {
+			p.s = p.s[1:]
+		}
+		return v, err
+	case c >= '0' && c <= '9':
+		end := strings.IndexFunc(p.s, func(r rune) bool { return r < '0' || r > '9' })
+		if end < 0 {
+			end = len(p.s)
+		}
+		digits := p.s[:end]
+		p.s = p.s[end:]
+		return strconv.ParseInt(digits, 10, 64)
+	case c == 0:
+		return 0, errors.New("unexpected end")
+	}
+	return 0, fmt.Errorf("unexpected %q", p.s)
 }

@@ -25,7 +25,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/htcondor/htc-fleet/release"
@@ -72,12 +71,12 @@ func (o *Options) Check() error {
 // Release is a release as it is written: release.json, and the files beside
 // it that it names as "@name".
 type Release struct {
-	JSON  *Object
-	Files map[string]string
+	Release *release.Release
+	Files   map[string]string
 }
 
 // Name is the release's name.
-func (r *Release) Name() string { return r.JSON.str("name") }
+func (r *Release) Name() string { return r.Release.Name }
 
 // Build makes the release that the options name.
 func Build(o Options) (*Release, error) {
@@ -85,32 +84,29 @@ func Build(o Options) (*Release, error) {
 		return nil, err
 	}
 	fill := strings.NewReplacer("@IMAGE@", o.Image, "@VERSION@", o.Version).Replace
+	read := func(dir, name string) (string, error) {
+		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // the release's own sources
+		return fill(string(data)), err
+	}
 	source, info := "release.json", "variables.info"
 	if o.Mac {
 		source, info = "mac.json", "mac.variables.info"
 	}
-	data, err := readText(filepath.Join(o.Source, source))
+	data, err := read(o.Source, source)
 	if err != nil {
 		return nil, err
 	}
-	v, err := Parse([]byte(fill(data)))
+	r, err := decode([]byte(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	r, ok := v.(*Object)
-	if !ok {
-		return nil, fmt.Errorf("%s is not an object", source)
-	}
-	data, err = readText(filepath.Join(o.Source, info))
-	if err != nil {
+	if data, err = read(o.Source, info); err != nil {
 		return nil, err
 	}
-	vars, err := Variables(fill(data))
-	if err != nil {
+	if r.Variables, err = Variables(data); err != nil {
 		return nil, fmt.Errorf("%s: %w", info, err)
 	}
-	r.Set("variables", vars)
-	r.Set("epoch", IntOf(o.Epoch))
+	r.Epoch = int(o.Epoch)
 	if o.WSL {
 		if err := addWSL(r); err != nil {
 			return nil, err
@@ -121,54 +117,53 @@ func Build(o Options) (*Release, error) {
 			return nil, err
 		}
 	}
-	out := &Release{JSON: r, Files: map[string]string{}}
-	for _, c := range objects(r.list("components")) {
-		texts := []string{c.str("apparmor"), c.str("seccomp")}
-		if j := c.obj("docker_jobs"); j != nil {
-			texts = append(texts, j.str("seccomp"))
-		}
-		for _, f := range objects(c.list("files")) {
-			texts = append(texts, f.str("template"))
-		}
-		for _, t := range texts {
-			name, ok := strings.CutPrefix(t, "@")
-			if !ok || out.Files[name] != "" {
-				continue
-			}
-			content, err := readText(filepath.Join(o.Source, name))
+	files := map[string]string{}
+	err = inline(r, func(name string) (string, error) {
+		if _, ok := files[name]; !ok {
+			content, err := read(o.Source, name)
 			if errors.Is(err, fs.ErrNotExist) {
-				content, err = readText(filepath.Join(o.Files, name))
+				content, err = read(o.Files, name)
 			}
 			if err != nil {
-				return nil, err
+				return "", err
 			}
-			out.Files[name] = fill(content)
+			files[name] = content
 		}
-	}
-	return out, nil
-}
-
-// Bytes is release.json's content.
-func (r *Release) Bytes() []byte { return append(Indented(r.JSON), '\n') }
-
-// Typed is the release as the release package reads it, with the content of
-// its files in place of their names.
-func (r *Release) Typed() (*release.Release, error) {
-	dec := json.NewDecoder(bytes.NewReader(r.Bytes()))
-	dec.DisallowUnknownFields()
-	var t release.Release
-	if err := dec.Decode(&t); err != nil {
+		return "@" + name, nil
+	})
+	if err != nil {
 		return nil, err
 	}
+	return &Release{Release: r, Files: files}, nil
+}
+
+// decode reads a release, refusing fields that the release package does not
+// know.
+func decode(data []byte) (*release.Release, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var r release.Release
+	if err := dec.Decode(&r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// inline replaces each "@name" that the release's components give for a
+// profile or a file's template with what text returns for name.
+func inline(r *release.Release, text func(name string) (string, error)) error {
+	var errs []error
 	include := func(s *string) {
 		if name, ok := strings.CutPrefix(*s, "@"); ok {
-			*s = r.Files[name]
+			var err error
+			*s, err = text(name)
+			errs = append(errs, err)
 		}
 	}
-	for i := range t.Components {
-		c := &t.Components[i]
-		include(&c.Seccomp)
+	for i := range r.Components {
+		c := &r.Components[i]
 		include(&c.AppArmor)
+		include(&c.Seccomp)
 		if c.DockerJobs != nil {
 			include(&c.DockerJobs.Seccomp)
 		}
@@ -176,7 +171,29 @@ func (r *Release) Typed() (*release.Release, error) {
 			include(&c.Files[j].Template)
 		}
 	}
-	return &t, nil
+	return errors.Join(errs...)
+}
+
+// Bytes is release.json's content.
+func (r *Release) Bytes() []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(r.Release); err != nil {
+		panic(err) // a release.Release always encodes
+	}
+	return b.Bytes()
+}
+
+// Typed is the release as the release package reads it, with the content of
+// its files in place of their names.
+func (r *Release) Typed() (*release.Release, error) {
+	t, err := decode(r.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	return t, inline(t, func(name string) (string, error) { return r.Files[name], nil })
 }
 
 // Validate reports whether the release is well formed, as htc-release check
@@ -206,35 +223,10 @@ func (r *Release) Write(dir string) (err error) {
 			_ = os.RemoveAll(dir) //nolint:errcheck // the error that matters is err
 		}
 	}()
-	names := make([]string, 0, len(r.Files))
-	for name := range r.Files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(r.Files[name]), 0o666); err != nil { //nolint:gosec // as umask allows, as any file
+	for name, content := range r.Files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o666); err != nil { //nolint:gosec // as umask allows, as any file
 			return err
 		}
 	}
 	return os.WriteFile(filepath.Join(dir, "release.json"), r.Bytes(), 0o666) //nolint:gosec // as umask allows, as any file
-}
-
-// readText reads a file as Python reads one in text mode.
-func readText(path string) (string, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // the release's own sources
-	if err != nil {
-		return "", err
-	}
-	return text(data, path)
-}
-
-// objects are the objects in list.
-func objects(list []any) []*Object {
-	var out []*Object
-	for _, v := range list {
-		if o, ok := v.(*Object); ok {
-			out = append(out, o)
-		}
-	}
-	return out
 }

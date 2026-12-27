@@ -3,153 +3,121 @@ package releases
 import (
 	"fmt"
 	"slices"
+
+	"github.com/htcondor/htc-fleet/release"
 )
 
-// parts are the release's components by name.
-func parts(r *Object) map[string]*Object {
-	out := map[string]*Object{}
-	for _, c := range objects(r.list("components")) {
-		out[c.str("name")] = c
-	}
-	return out
-}
-
-// need returns the components of names, or an error that names the first
-// that the release lacks.
-func need(r *Object, names ...string) (map[string]*Object, error) {
-	p := parts(r)
+// need returns the components of names, in order, or an error that names
+// the first that the release lacks. The pointers hold until the release's
+// components are added to or moved.
+func need(r *release.Release, names ...string) ([]*release.Component, error) {
+	var out []*release.Component
 	for _, n := range names {
-		if p[n] == nil {
+		i := slices.IndexFunc(r.Components, func(c release.Component) bool { return c.Name == n })
+		if i < 0 {
 			return nil, fmt.Errorf("the release has no component %s", n)
 		}
+		out = append(out, &r.Components[i])
 	}
-	return p, nil
+	return out, nil
 }
 
 // addVPN turns chtc-spark into chtc-spark-vpn.
-func addVPN(r *Object) error {
+func addVPN(r *release.Release) error {
 	p, err := need(r, "guard", "cache", "ep")
 	if err != nil {
 		return err
 	}
-	vars := r.obj("variables")
-	jobNetwork := vars.obj("HTC_EP_JOB_NETWORK")
-	if jobNetwork == nil {
+	guard, cache, ep := p[0], p[1], p[2]
+	jobNetwork, ok := r.Variables["HTC_EP_JOB_NETWORK"]
+	if !ok {
 		return fmt.Errorf("the release has no variable HTC_EP_JOB_NETWORK")
 	}
-	r.Set("name", r.str("name")+"-vpn")
-	jobNetwork.Set("default", "vpn")
-	jobNetwork.Set("enum", []any{"vpn", "none"})
-	jobNetwork.Set("description", "What jobs can reach. vpn: what the broker's exit allows, from the exit's address. none: nothing.")
-	vars.Set("CCB_OUTBOUND_NEXT_HOP", NewObject(
-		"type", "string", "pattern", `wss://[A-Za-z0-9._:/-]+`,
-		"description", "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"))
-	vars.Set("USE_OUTBOUND_CCB", NewObject(
-		"type", "bool", "default", "false",
-		"description", "Whether HTCondor's own connections, to the pool and to access points, go through the tunnel too. "+
-			"Images and files that jobs name by URL are still fetched directly."))
-	sockets := func() *Object {
-		return NewObject("type", "bind", "source", "/run/htc-ccb", "target", "/run/htc-ccb", "create", true)
-	}
-	plugins := func() *Object {
-		return NewObject("type", "bind", "source", "/run/docker/plugins", "target", "/run/docker/plugins", "create", true)
-	}
-	guardImage, _ := p["guard"].Get("image")
-	vpnPart := NewObject(
-		"name", "vpn", "image", guardImage, "command", []any{"/usr/local/bin/htc-ccb-vpn", "plugin"},
-		"after", []any{"guard"}, "network", "host", "cap_add", []any{"DAC_OVERRIDE", "NET_ADMIN"}, "devices", []any{"/dev/net/tun"},
-		"mounts", []any{plugins(), sockets()}, "pids_limit", Int("1024"), "stop_timeout_seconds", Int("10"))
-	components := r.list("components")
-	components = slices.Insert(components, min(2, len(components)), any(vpnPart))
-	vpn := NewObject("name", "chtc-vpn", "driver", "htc-ccb-vpn", "subnet", "10.77.0.0/24", "gateway", "10.77.0.1", "after", "vpn")
-	networks := []any{}
-	for _, n := range r.list("networks") {
-		if o, ok := n.(*Object); ok && o.str("name") == "chtc-jobs" {
-			continue
-		}
-		networks = append(networks, n)
-	}
-	r.Set("networks", append(networks, vpn))
-	// The cache downloads through the exit as well. It is listed after ep, whose broker its
-	// network needs, but does not wait for ep: it keeps running while ep is replaced.
-	cache := p["cache"]
-	cache.Set("network", "chtc-vpn")
-	cache.Set("dns", []any{"10.77.0.1"})
-	cache.Set("after", append(slices.Clone(cache.list("after")), "vpn"))
-	at := slices.IndexFunc(components, func(v any) bool { return v == any(cache) })
-	components = append(slices.Delete(components, at, at+1), cache)
-	r.Set("components", components)
-	// The guard lets the execution point reach the broker.
-	guard := p["guard"]
-	files := []any{}
-	for _, f := range guard.list("files") {
-		if o, ok := f.(*Object); ok && o.str("template") == "@guard.network" {
-			o = o.Clone()
-			o.Set("template", "@guard.vpn.network")
-			f = o
-		}
-		files = append(files, f)
-	}
-	guard.Set("files", files)
-	ep := p["ep"]
-	ep.Set("after", append(ep.list("after"), "vpn"))
-	jobs := ep.obj("docker_jobs")
-	if jobs == nil {
+	if ep.DockerJobs == nil {
 		return fmt.Errorf("ep has no docker_jobs")
 	}
-	jobs.Set("networks", []any{"none", "chtc-vpn"})
-	jobs.Set("dns", []any{"10.77.0.1"})
-	readOnly := plugins()
-	readOnly.Set("read_only", true)
-	ep.Set("mounts", append(ep.list("mounts"), sockets(), readOnly))
-	epFiles := ep.list("files")
-	first, _, err := layers(epFiles)
+	r.Name += "-vpn"
+	jobNetwork.Default = ptr("vpn")
+	jobNetwork.Enum = []string{"vpn", "none"}
+	jobNetwork.Description = "What jobs can reach. vpn: what the broker's exit allows, from the exit's address. none: nothing."
+	r.Variables["HTC_EP_JOB_NETWORK"] = jobNetwork
+	r.Variables["CCB_OUTBOUND_NEXT_HOP"] = release.Variable{
+		Type: "string", Pattern: `wss://[A-Za-z0-9._:/-]+`,
+		Description: "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"}
+	r.Variables["USE_OUTBOUND_CCB"] = release.Variable{
+		Type: "bool", Default: ptr("false"),
+		Description: "Whether HTCondor's own connections, to the pool and to access points, go through the tunnel too. " +
+			"Images and files that jobs name by URL are still fetched directly."}
+	sockets := release.Mount{Type: "bind", Source: "/run/htc-ccb", Target: "/run/htc-ccb", Create: true}
+	plugins := release.Mount{Type: "bind", Source: "/run/docker/plugins", Target: "/run/docker/plugins", Create: true}
+	vpnPart := release.Component{
+		Name: "vpn", Image: guard.Image, Command: []string{"/usr/local/bin/htc-ccb-vpn", "plugin"},
+		After: []string{"guard"}, Network: "host", CapAdd: []string{"DAC_OVERRIDE", "NET_ADMIN"}, Devices: []string{"/dev/net/tun"},
+		Mounts: []release.Mount{plugins, sockets}, PidsLimit: 1024, StopTimeoutSeconds: 10}
+	r.Networks = slices.DeleteFunc(r.Networks, func(n release.Network) bool { return n.Name == "chtc-jobs" })
+	r.Networks = append(r.Networks, release.Network{Name: "chtc-vpn", Driver: "htc-ccb-vpn", Subnet: "10.77.0.0/24", Gateway: "10.77.0.1", After: "vpn"})
+	// The cache downloads through the exit as well.
+	cache.Network = "chtc-vpn"
+	cache.DNS = []string{"10.77.0.1"}
+	cache.After = append(cache.After, "vpn")
+	// The guard lets the execution point reach the broker.
+	for i := range guard.Files {
+		if guard.Files[i].Template == "@guard.network" {
+			guard.Files[i].Template = "@guard.vpn.network"
+		}
+	}
+	ep.After = append(ep.After, "vpn")
+	ep.DockerJobs.Networks = []string{"none", "chtc-vpn"}
+	ep.DockerJobs.DNS = []string{"10.77.0.1"}
+	plugins.ReadOnly = true
+	ep.Mounts = append(ep.Mounts, sockets, plugins)
+	first, _, err := layers(ep.Files)
 	if err != nil {
 		return err
 	}
-	epFiles = slices.Insert(epFiles, first, any(NewObject("path", "condor.d/15-vpn.conf", "template", "@ep.vpn.conf")))
+	ep.Files = slices.Insert(ep.Files, first, release.File{Path: "condor.d/15-vpn.conf", Template: "@ep.vpn.conf"})
 	// After the last layer, whose USE_OUTBOUND_CCB it reads
-	epFiles, err = addAfterLayers(epFiles, NewObject("path", "condor.d/85-outbound.conf", "template", "@ep.outbound.conf"))
-	if err != nil {
+	if ep.Files, err = addAfterLayers(ep.Files, release.File{Path: "condor.d/85-outbound.conf", Template: "@ep.outbound.conf"}); err != nil {
 		return err
 	}
-	ep.Set("files", epFiles)
+	// The vpn component goes third. The cache goes last: it is listed after
+	// ep, whose broker its network needs, but does not wait for ep, and
+	// keeps running while ep is replaced.
+	r.Components = slices.Insert(r.Components, min(2, len(r.Components)), vpnPart)
+	at := slices.IndexFunc(r.Components, func(c release.Component) bool { return c.Name == "cache" })
+	moved := r.Components[at]
+	r.Components = append(slices.Delete(r.Components, at, at+1), moved)
 	return nil
 }
 
+func ptr(s string) *string { return &s }
+
 // layers are where in the execution point's files the layers of settings
 // start, and where they end.
-func layers(files []any) (first, after int, err error) {
-	first = -1
-	for i, f := range files {
-		if o, ok := f.(*Object); ok && o.Has("layer") {
-			if first < 0 {
-				first = i
-			}
-			after = i + 1
-		}
-	}
+func layers(files []release.File) (first, after int, err error) {
+	first = slices.IndexFunc(files, func(f release.File) bool { return f.Layer != "" })
 	if first < 0 {
 		return 0, 0, fmt.Errorf("the execution point's files have no layers")
+	}
+	for i, f := range files {
+		if f.Layer != "" {
+			after = i + 1
+		}
 	}
 	return first, after, nil
 }
 
 // addAfterLayers puts a file after the layers of settings, among those there
 // in the order HTCondor reads them.
-func addAfterLayers(files []any, file *Object) ([]any, error) {
+func addAfterLayers(files []release.File, file release.File) ([]release.File, error) {
 	_, at, err := layers(files)
 	if err != nil {
 		return nil, err
 	}
-	for at < len(files) {
-		o, ok := files[at].(*Object)
-		if !ok || o.str("path") >= file.str("path") {
-			break
-		}
+	for at < len(files) && files[at].Path < file.Path {
 		at++
 	}
-	return slices.Insert(files, at, any(file)), nil
+	return slices.Insert(files, at, file), nil
 }
 
 // wslDefaults are the defaults of chtc-wsl, where they are not chtc-spark's,
@@ -165,44 +133,37 @@ var wslDefaults = []struct{ name, value, most string }{
 
 // addWSL turns chtc-spark into chtc-wsl. /run/htc-wsl is not created: without
 // htc-wsl-link, guard and watch do not start, and no job does.
-func addWSL(r *Object) error {
+func addWSL(r *release.Release) error {
 	p, err := need(r, "ep", "guard", "watch")
 	if err != nil {
 		return err
 	}
-	r.Set("name", "chtc-wsl")
-	r.Set("host", "wsl")
-	vars := r.obj("variables")
+	r.Name = "chtc-wsl"
+	r.Host = "wsl"
 	for _, d := range wslDefaults {
-		v := vars.obj(d.name)
-		if v == nil {
+		v, ok := r.Variables[d.name]
+		if !ok {
 			return fmt.Errorf("the release has no variable %s", d.name)
 		}
-		v.Set("default", d.value)
+		v.Default = ptr(d.value)
 		if d.most != "" {
-			v.Set("description", pyStr(mustGet(v, "description"))+". At most "+d.most+".")
+			v.Description += ". At most " + d.most + "."
 		}
+		r.Variables[d.name] = v
 	}
-	files, err := addAfterLayers(p["ep"].list("files"), NewObject("path", "condor.d/80-wsl.conf", "template", "@ep.wsl.conf"))
-	if err != nil {
+	if p[0].Files, err = addAfterLayers(p[0].Files, release.File{Path: "condor.d/80-wsl.conf", Template: "@ep.wsl.conf"}); err != nil {
 		return err
 	}
-	p["ep"].Set("files", files)
-	for _, name := range []string{"guard", "watch"} {
-		windows := NewObject("type", "bind", "source", "/run/htc-wsl", "target", "/run/htc-wsl", "read_only", true)
-		p[name].Set("mounts", append(p[name].list("mounts"), windows))
+	for _, c := range p[1:] {
+		c.Mounts = append(c.Mounts, release.Mount{Type: "bind", Source: "/run/htc-wsl", Target: "/run/htc-wsl", ReadOnly: true})
 	}
-	for _, c := range objects(r.list("components")) {
-		c.Delete("gpus")
-		if j := c.obj("docker_jobs"); j != nil {
-			j.Delete("gpus")
-			j.Delete("env")
+	for i := range r.Components {
+		c := &r.Components[i]
+		c.GPUs = false
+		if c.DockerJobs != nil {
+			c.DockerJobs.GPUs = false
+			c.DockerJobs.Env = nil
 		}
 	}
 	return nil
-}
-
-func mustGet(o *Object, key string) any {
-	v, _ := o.Get(key)
-	return v
 }

@@ -2,7 +2,6 @@ package releases
 
 import (
 	"flag"
-	"fmt"
 	"io"
 )
 
@@ -11,12 +10,11 @@ import (
 // which it returns. Its errors are *UsageError.
 func ParseFlags(args []string) (Options, []string, error) {
 	var o Options
-	var epoch string
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.Image, "image", "", "")
 	fs.StringVar(&o.Version, "version", "", "")
-	fs.StringVar(&epoch, "epoch", "", "")
+	fs.Int64Var(&o.Epoch, "epoch", 0, "")
 	fs.BoolVar(&o.VPN, "vpn", false, "")
 	fs.BoolVar(&o.WSL, "wsl", false, "")
 	fs.BoolVar(&o.Mac, "mac", false, "")
@@ -36,13 +34,8 @@ func ParseFlags(args []string) (Options, []string, error) {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if !set["version"] || !set["epoch"] {
-		return o, nil, &UsageError{"the following arguments are required: --version, --epoch"}
+		return o, nil, &UsageError{"--version and --epoch are required"}
 	}
-	n, ok := pyInt(epoch)
-	if !ok || !n.IsInt64() {
-		return o, nil, &UsageError{fmt.Sprintf("argument --epoch: invalid int value: %s", strRepr(epoch))}
-	}
-	o.Epoch = n.Int64()
 	if err := o.Check(); err != nil {
 		return o, nil, err
 	}
