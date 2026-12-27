@@ -22,12 +22,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,6 +98,8 @@ type setup struct {
 	tmp      string
 	listener net.Listener
 	refuse   atomic.Bool
+	// digests are the Digest headers that the door gives to HEAD, by path.
+	digests sync.Map
 }
 
 func newSetup(t *testing.T) *setup {
@@ -125,7 +129,7 @@ func newSetup(t *testing.T) *setup {
 }
 
 // door answers each request, unless refuse is set: then it closes each
-// connection at once.
+// connection at once. A HEAD of a path in digests gets its Digest header.
 func (s *setup) door() {
 	for {
 		c, err := s.listener.Accept()
@@ -134,8 +138,13 @@ func (s *setup) door() {
 		}
 		if !s.refuse.Load() {
 			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-			_, _ = bufio.NewReader(c).ReadString('\n')
-			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+			answer := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+			if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil && r.Method == http.MethodHead {
+				if d, ok := s.digests.Load(r.URL.Path); ok && d != "" {
+					answer = "HTTP/1.1 200 OK\r\nDigest: " + d.(string) + "\r\nContent-Length: 1000\r\n\r\n"
+				}
+			}
+			_, _ = io.WriteString(c, answer)
 		}
 		_ = c.Close()
 	}
@@ -177,6 +186,10 @@ func (s *setup) run(urls []string, more []string, environ ...string) (int, strin
 		code = exit.ExitCode()
 	}
 	f, err := os.Open(filepath.Join(s.tmp, "calls"))
+	if errors.Is(err, os.ErrNotExist) {
+		out, _ := os.ReadFile(filepath.Join(s.tmp, "out"))
+		return code, string(out), nil
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +207,7 @@ func (s *setup) run(urls []string, more []string, environ ...string) (int, strin
 	}
 	entries, _ := os.ReadDir(s.tmp)
 	for _, e := range entries {
-		if !slices.Contains([]string{"plugin", "door", "in", "out", "calls"}, e.Name()) {
+		if !slices.Contains([]string{"plugin", "door", "in", "out", "calls", "job.ad"}, e.Name()) {
 			t.Errorf("left behind: %s", e.Name())
 		}
 	}
@@ -365,5 +378,67 @@ func TestTheURLsTheCacheMayHave(t *testing.T) {
 		if got := cached(c.url, c.federation); got != c.want {
 			t.Errorf("cached(%q, %q) = %t", c.url, c.federation, got)
 		}
+	}
+}
+
+// jobAd writes a job's ad, and is the variable that names it.
+func (s *setup) jobAd(lines ...string) string {
+	path := filepath.Join(s.tmp, "job.ad")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	return "_CONDOR_JOB_AD=" + path
+}
+
+func TestASIFImageThatTheCacheCanNameIsNotDownloaded(t *testing.T) {
+	s := newSetup(t)
+	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d")
+	image := "osdf:///ospool/x.sif"
+	ad := s.jobAd("JobUniverse = 5", `ContainerImage = "`+image+`"`, "WantSIF = true")
+	code, out, calls := s.run([]string{image}, nil, ad)
+	if code != 0 || len(calls) != 0 || !strings.Contains(out, `TransferUrl = "`+image+`"; TransferSuccess = true;`) ||
+		!strings.Contains(out, "NotDownloaded = true") {
+		t.Errorf("alone: %d, %d calls, %q", code, len(calls), out)
+	}
+	code, out, calls = s.run([]string{image, "osdf:///a", image}, nil, ad, "FAIL_WITH_CACHE=osdf:///a")
+	if code != 0 || len(calls) != 2 || !strings.HasSuffix(calls[0].args[1], "in.image") {
+		t.Fatalf("with another: %d, %v", code, calls)
+	}
+	if strings.Count(out, "NotDownloaded") != 2 || strings.Count(out, `TransferUrl = "osdf:///a"; TransferSuccess = true; Cached = false`) != 1 ||
+		strings.Contains(out, "Cached = true") {
+		t.Errorf("with another: %q", out)
+	}
+}
+
+func TestASIFImageIsDownloadedOtherwise(t *testing.T) {
+	s := newSetup(t)
+	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d")
+	s.digests.Store("/ospool/none.sif", "")
+	s.digests.Store("/ospool/sha.sif", "sha=AAAA")
+	for _, c := range []struct {
+		image string
+		ad    []string
+	}{
+		{"osdf:///ospool/none.sif", nil},
+		{"osdf:///ospool/sha.sif", nil},
+		{"osdf:///ospool/gone.sif", nil},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/x.sif"`}},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/x.sif"`, "WantSIF = false"}},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/y.sif"`, "WantSIF = true"}},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/x.sif"`, `ContainerImage = "osdf:///ospool/x.sif"`, "WantSIF = true"}},
+		{"osdf:///ospool/x.sif?recursive", []string{`ContainerImage = "osdf:///ospool/x.sif?recursive"`, "WantSIF = true"}},
+	} {
+		ad := c.ad
+		if ad == nil {
+			ad = []string{`ContainerImage = "` + c.image + `"`, "WantSIF = true"}
+		}
+		code, out, calls := s.run([]string{c.image}, nil, s.jobAd(ad...))
+		if code != 0 || len(calls) != 1 || strings.Contains(out, "NotDownloaded") {
+			t.Errorf("%s %q: %d, %d calls, %q", c.image, ad, code, len(calls), out)
+		}
+	}
+	code, out, calls := s.run([]string{"osdf:///ospool/x.sif"}, nil)
+	if code != 0 || len(calls) != 1 || strings.Contains(out, "NotDownloaded") {
+		t.Errorf("without a job ad: %d, %d calls", code, len(calls))
 	}
 }

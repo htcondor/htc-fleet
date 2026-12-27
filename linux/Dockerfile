@@ -66,7 +66,7 @@ COPY linux/files/ /usr/local/lib/htc-ep/
 # linux/cmd/htc-ep's test checks that this is every program.
 RUN set -eu; \
     for p in cache cache-reserve docker ep evict firewall guard logs owner-probe pelican_plugin \
-             prepare-job report run-sif self-test vpn-check watch; do \
+             prepare-job report self-test sif-image vpn-check watch; do \
         ln -s /usr/local/bin/htc-ep "/usr/local/lib/htc-ep/$p"; \
     done
 # The accounts that jobs run under get user numbers that nobody on the host has: the base

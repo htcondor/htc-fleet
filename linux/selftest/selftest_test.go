@@ -25,7 +25,7 @@ import (
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
-var works = map[string]string{"SIF": "fuse", "GPU": "yes"}
+var works = map[string]string{"GPU": "yes"}
 
 // outcome is a trial's: what works, or why it failed.
 type outcome struct {
@@ -71,13 +71,13 @@ func runWith(t *testing.T, outcomes []outcome, gpu, wsl bool) ran {
 
 func TestAGPUThatWorks(t *testing.T) {
 	r := runWith(t, []outcome{{works, nil}}, true, true)
-	if r.out != "HasSIF = True\nSifMethod = \"fuse\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{true}) {
+	if r.out != "HasSIF = True\nSifMethod = \"oci\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{true}) {
 		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
 	}
 }
 
 func TestWSLDropsAGPUTheJobDoesNotSee(t *testing.T) {
-	r := runWith(t, []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}}, true, true)
+	r := runWith(t, []outcome{{map[string]string{"GPU": "no"}, nil}}, true, true)
 	if r.err != nil || !slices.Equal(r.calls, []bool{true}) || !strings.HasSuffix(r.out, "\nHTC_EP_GPU_BROKEN = true\n") ||
 		r.why != "a job's container does not see the GPU\n" {
 		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
@@ -102,7 +102,7 @@ func TestWhatIsNotTheGPUStillFails(t *testing.T) {
 }
 
 func TestASparkFails(t *testing.T) {
-	for _, o := range []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}, {nil, errors.New("a job's container did not run")}} {
+	for _, o := range []outcome{{map[string]string{"GPU": "no"}, nil}, {nil, errors.New("a job's container did not run")}} {
 		r := runWith(t, []outcome{o}, true, false)
 		if r.err == nil || !strings.HasPrefix(r.err.Error(), "a job's container") || r.out != "" || r.why != "" ||
 			!slices.Equal(r.calls, []bool{true}) {
@@ -113,9 +113,28 @@ func TestASparkFails(t *testing.T) {
 
 func TestWithoutAGPU(t *testing.T) {
 	for _, wsl := range []bool{true, false} {
-		r := runWith(t, []outcome{{map[string]string{"SIF": "no", "GPU": "no"}, nil}}, false, wsl)
-		if r.out != "HasSIF = False\nSifMethod = \"no\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
+		r := runWith(t, []outcome{{map[string]string{"GPU": "no"}, nil}}, false, wsl)
+		if r.out != "HasSIF = True\nSifMethod = \"oci\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
 			t.Errorf("wsl %v: %q %q %v %v", wsl, r.out, r.why, r.err, r.calls)
 		}
+	}
+}
+
+// In WSL nvidia-smi may be only where Windows put it.
+func TestTheJobFindsWSLsNvidiaSMI(t *testing.T) {
+	was := wslNvidiaSMI
+	defer func() { wslNvidiaSMI = was }()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	wslNvidiaSMI = filepath.Join(dir, "none")
+	if gpu, err := seesGPU(); gpu || err != nil {
+		t.Errorf("without nvidia-smi: %v %v", gpu, err)
+	}
+	wslNvidiaSMI = filepath.Join(dir, "wsl-nvidia-smi")
+	if err := os.WriteFile(wslNvidiaSMI, []byte("#!/bin/sh\necho 'GPU 0: NVIDIA RTX A2000 (UUID: GPU-1)'\n"), 0o700); err != nil { //nolint:gosec // a test's script
+		t.Fatal(err)
+	}
+	if gpu, err := seesGPU(); !gpu || err != nil {
+		t.Errorf("with WSL's: %v %v", gpu, err)
 	}
 }

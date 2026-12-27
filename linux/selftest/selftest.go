@@ -16,7 +16,7 @@
 // container as the starter would, sees what works in it, and kills it the
 // way evict does. It writes HTCondor configuration to standard output, or
 // fails. In WSL, a GPU that does not work in a job's container is dropped
-// instead.
+// instead. In the job's container it runs again, with --in-job.
 package selftest
 
 import (
@@ -55,17 +55,16 @@ func waitFor(d time.Duration, check func() bool) bool {
 func say(text string) { fmt.Fprintln(os.Stderr, "self-test:", text) }
 
 // Main runs the test.
-func Main([]string) int {
+func Main(args []string) int {
+	if len(args) == 1 && args[0] == "--in-job" {
+		return inJob()
+	}
 	if err := run(htcep.Settings(), os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "self-test: %v\n", err)
 		return 1
 	}
 	return 0
 }
-
-// methods say what each way to run .sif images means.
-var methods = map[string]string{"fuse": ".sif images are mounted with FUSE", "unpacked": ".sif images are unpacked for each job",
-	"no": ".sif images do not work here"}
 
 // What run asks of the machine, apart for the tests.
 var (
@@ -99,20 +98,12 @@ func run(setting map[string]string, out io.Writer) error {
 			return err
 		}
 		broken = "a job's container with the GPU failed: " + err.Error()
-		if found, err = trial(setting, false); err != nil {
+		if _, err = trial(setting, false); err != nil {
 			return err
 		}
 	}
-	method, ok := methods[found["SIF"]]
-	if !ok {
-		return fmt.Errorf("the result has SIF %q", found["SIF"])
-	}
-	say(method)
-	hasSIF := "True"
-	if found["SIF"] == "no" {
-		hasSIF = "False"
-	}
-	if _, err := fmt.Fprintf(out, "HasSIF = %s\nSifMethod = \"%s\"\n", hasSIF, found["SIF"]); err != nil {
+	say("jobs' containers work, and .sif images run as Docker images")
+	if _, err := fmt.Fprint(out, "HasSIF = True\nSifMethod = \"oci\"\n"); err != nil {
 		return err
 	}
 	if broken == "" {
@@ -170,7 +161,7 @@ func runTrial(setting map[string]string, gpu bool) (map[string]string, error) {
 	if gpu {
 		args = append(args, "--device", "/dev/nvidiactl") // as the starter gives a job the GPU
 	}
-	create := exec.CommandContext(context.Background(), wrapper, append(args, image, htcep.Lib+"/run-sif", "--self-test")...) //nolint:gosec // fixed arguments
+	create := exec.CommandContext(context.Background(), wrapper, append(args, image, htcep.Lib+"/self-test", "--in-job")...) //nolint:gosec // fixed arguments
 	create.Stderr = os.Stderr
 	if err := create.Run(); err != nil {
 		return nil, fmt.Errorf("%s create: %w", wrapper, err)
@@ -207,6 +198,43 @@ func runTrial(setting map[string]string, gpu bool) (map[string]string, error) {
 		return nil, errors.New("a job's container survived being killed")
 	}
 	return found, nil
+}
+
+// inJob writes what the job's container sees to a file in its directory,
+// then waits to be killed.
+func inJob() int {
+	gpu, err := seesGPU()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "self-test: %v\n", err)
+		return 1
+	}
+	has := "no"
+	if gpu {
+		has = "yes"
+	}
+	if err := os.WriteFile("result.new", []byte("GPU="+has+"\n"), 0o666); err != nil { //nolint:gosec // read by the self-test, as root
+		fmt.Fprintf(os.Stderr, "self-test: %v\n", err)
+		return 1
+	}
+	if err := os.Rename("result.new", "result"); err != nil {
+		fmt.Fprintf(os.Stderr, "self-test: %v\n", err)
+		return 1
+	}
+	time.Sleep(120 * time.Second)
+	return 128 + int(syscall.SIGALRM)
+}
+
+// wslNvidiaSMI is where WSL has the nvidia-smi of Windows' driver.
+var wslNvidiaSMI = "/usr/lib/wsl/lib/nvidia-smi"
+
+// seesGPU is whether nvidia-smi lists a GPU. In WSL nvidia-smi may be only
+// where Windows put it.
+func seesGPU() (bool, error) {
+	gpu, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", `nvidia-smi -L || "$0" -L`, wslNvidiaSMI).Output()
+	if _, failed := errors.AsType[*exec.ExitError](err); err != nil && !failed {
+		return false, err
+	}
+	return strings.Contains(string(gpu), "GPU"), nil
 }
 
 // kill kills every job's container, as evict does.

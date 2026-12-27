@@ -39,8 +39,8 @@ import (
 	"github.com/htcondor/htc-fleet/linux/pelicanplugin"
 	"github.com/htcondor/htc-fleet/linux/preparejob"
 	"github.com/htcondor/htc-fleet/linux/report"
-	"github.com/htcondor/htc-fleet/linux/runsif"
 	"github.com/htcondor/htc-fleet/linux/selftest"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 	"github.com/htcondor/htc-fleet/linux/vpncheck"
 	"github.com/htcondor/htc-fleet/linux/watch"
 )
@@ -60,8 +60,8 @@ var programs = map[string]func(args []string) int{
 	"pelican_plugin": pelicanplugin.Main,
 	"prepare-job":    preparejob.Main,
 	"report":         report.Main,
-	"run-sif":        runsif.Main,
 	"self-test":      selftest.Main,
+	"sif-image":      sifimage.Main,
 	"vpn-check":      vpncheck.Main,
 	"watch":          watch.Main,
 }

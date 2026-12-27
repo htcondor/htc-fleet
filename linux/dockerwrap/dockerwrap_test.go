@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 var (
@@ -56,7 +57,7 @@ func with(args ...[]string) []string { return slices.Concat(args...) }
 
 func create(t *testing.T, args []string, files map[string]string) []string {
 	t.Helper()
-	out, err := testWrapper(settings, files).createCommand(args)
+	out, _, err := testWrapper(settings, files).createCommand(args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}
@@ -65,7 +66,7 @@ func create(t *testing.T, args []string, files map[string]string) []string {
 
 func refused(t *testing.T, args []string) string {
 	t.Helper()
-	out, err := testWrapper(settings, nil).createCommand(args)
+	out, _, err := testWrapper(settings, nil).createCommand(args)
 	if err == nil {
 		t.Fatalf("not refused %q: %q", args, out)
 	}
@@ -115,7 +116,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 	}
 	w := testWrapper(settings, nil)
 	w.cacheSocket, w.exists = d+"/pelican.sock", exists
-	options, err := w.createCommand(with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
+	options, _, err := w.createCommand(with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 		alone = append(alone, strings.ReplaceAll(o, "--network=chtc-jobs", "--network=none"))
 	}
 	w.setting = map[string]string{"JOB_NETWORK": "none", "IMAGE": own}
-	without, err := w.createCommand(append(alone, "alpine"))
+	without, _, err := w.createCommand(append(alone, "alpine"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,41 +151,69 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 	}
 }
 
-func apparmorOptions(out []string) []string {
-	var found []string
-	for _, o := range out {
-		if strings.Contains(o, "apparmor") {
-			found = append(found, o)
-		}
-	}
-	return found
-}
-
-func TestOnlyApptainerGetsTheLooserProfiles(t *testing.T) {
+// TestEveryJobIsHeldAlike: the release's own image and a converted .sif
+// image get the options every job gets: no profile of their own, no FUSE.
+func TestEveryJobIsHeldAlike(t *testing.T) {
 	files := map[string]string{htcep.Local + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}
-	out := create(t, with(starter, []string{own, "run-sif"}), files)
-	if !slices.Contains(out, "seccomp="+htcep.Lib+"/seccomp.json") || !slices.Contains(out, "apparmor=htc-ep") {
-		t.Errorf("for Apptainer: %q", out)
-	}
-	if slices.Contains(create(t, with(starter, []string{"alpine"}), files), "apparmor=htc-ep") {
-		t.Error("another image got the profile")
+	sif, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	want := slices.DeleteFunc(create(t, with(starter, []string{"alpine"}), files), func(o string) bool { return !strings.HasPrefix(o, "-") })
+	for _, image := range []string{own, sif} {
+		got := slices.DeleteFunc(create(t, with(starter, []string{image, "x"}), files), func(o string) bool {
+			return !strings.HasPrefix(o, "-") || strings.HasPrefix(o, "--env=HOME=")
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, not %q", image, got, want)
+		}
+		for _, o := range got {
+			if strings.Contains(o, "seccomp") || strings.Contains(o, "apparmor") || strings.Contains(o, "fuse") {
+				t.Errorf("%s: %q", image, o)
+			}
+		}
 	}
 }
 
-func TestApparmorOnlyFromAnApparmorLabel(t *testing.T) {
-	for _, c := range []struct {
-		files map[string]string
-		want  []string
-	}{
-		{map[string]string{"/proc/self/attr/current": "htc-ep (enforce)\n"}, []string{"apparmor=htc-ep"}},
-		{map[string]string{"/proc/self/attr/current": "system_u:system_r:spc_t:s0\x00"}, nil},
-		{map[string]string{"/proc/self/attr/current": "unconfined\n"}, nil},
-		{map[string]string{}, nil},
+// TestSIFImages: a converted image is named on this machine by its SHA-256,
+// gets the job's directory as HOME as Apptainer gave it, and is never
+// downloaded.
+func TestSIFImages(t *testing.T) {
+	sum := strings.Repeat("c", 64)
+	file, _ := sifimage.FileName("a.sif", sum)
+	object, _ := sifimage.URLName("/ospool/a.sif", "crc32c-01020304")
+	w := testWrapper(settings, nil)
+	for image, want := range map[string]string{
+		file:                          "chtc-job/" + sifimage.LocalName(sum),
+		object:                        "chtc-job/" + object,
+		sifimage.LocalName(sum):       "chtc-job/" + sifimage.LocalName(sum),
+		"htcondor.org/u_at_x/" + file: "htcondor.org/u_at_x/" + file,
 	} {
-		c.files[htcep.Local+"/cgroup-parent"] = "x"
-		if got := apparmorOptions(create(t, with(starter, []string{own, "run-sif"}), c.files)); !slices.Equal(got, c.want) {
-			t.Errorf("%q: %q, not %q", c.files, got, c.want)
+		if got, err := w.local(image); err != nil || got != want {
+			t.Errorf("%s: %q %v", image, got, err)
 		}
+	}
+	for _, bad := range []string{sifimage.Host + "/sif:latest", sifimage.Host + "/file/x:sha256-" + sum[:10], "HTC-EP.INVALID/sif"} {
+		if got, err := w.local(bad); err == nil {
+			t.Errorf("%s: %q", bad, got)
+		}
+	}
+	out, j, err := w.createCommand(with(starter, []string{file, "./run"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(out, "--env=HOME="+sandbox+"/scratch") || !slices.Contains(out, "chtc-job/"+sifimage.LocalName(sum)) {
+		t.Errorf("%q", out)
+	}
+	if j.image != file || j.sandbox != sandbox || j.workdir != sandbox+"/scratch" || j.uid != "1900000001" {
+		t.Errorf("%+v", j)
+	}
+	out = create(t, with(starter, []string{"-e", "HOME=/elsewhere", file, "./run"}), nil)
+	if slices.Contains(out, "--env=HOME="+sandbox+"/scratch") {
+		t.Errorf("the job's own HOME was replaced: %q", out)
+	}
+	if slices.ContainsFunc(create(t, with(starter, []string{"alpine"}), nil), func(o string) bool { return strings.HasPrefix(o, "--env=HOME") }) {
+		t.Error("a registry image's job got a HOME")
+	}
+	if code := w.pull(t.Context(), file); code != 0 {
+		t.Errorf("pull: %d", code)
 	}
 }
 
@@ -198,7 +227,7 @@ func TestTheVPNIsTheOnlyNetworkAndResolver(t *testing.T) {
 	}
 	vpn := map[string]string{"JOB_NETWORK": "vpn", "IMAGE": own}
 	for _, image := range []string{"alpine", own} {
-		out, err := testWrapper(vpn, nil).createCommand(append(slices.Clone(args), image))
+		out, _, err := testWrapper(vpn, nil).createCommand(append(slices.Clone(args), image))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +365,7 @@ func gpuOptions(device bool) []string {
 	w.read = func(string) (string, bool) {
 		return "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n", true
 	}
-	return w.confinement(false, false)
+	return w.confinement(false)
 }
 
 func TestAJobGetsTheGPUOfItsExecutionPoint(t *testing.T) {
@@ -359,7 +388,7 @@ func wslCreate(t *testing.T, args []string, dxg, shared bool) []string {
 		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
 	w.exists = func(p string) bool { return dxg && p == "/dev/dxg" }
 	w.gpuShared = func() bool { return shared }
-	out, err := w.createCommand(args)
+	out, _, err := w.createCommand(args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}

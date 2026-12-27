@@ -19,7 +19,8 @@
 // sandbox, image and command come from the starter, and an option not
 // expected here is refused. Images are downloaded from inside this
 // container, behind the guard's rules, because the Docker daemon could be
-// redirected to the owner's network.
+// redirected to the owner's network. A .sif image is converted to a Docker
+// image when its container is created; see sif.go.
 package dockerwrap
 
 import (
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 const (
@@ -149,9 +151,17 @@ func run(args []string) int {
 func (w wrapper) create(args []string) int {
 	ctx, stop := dieWithParent()
 	defer stop()
-	out, err := w.createCommand(args)
+	out, j, err := w.createCommand(args)
 	if err != nil {
 		return report(err)
+	}
+	if sifimage.IsConverted(j.image) {
+		if err := w.convert(ctx, j); err != nil {
+			if ctx.Err() != nil {
+				return 1
+			}
+			return report(err)
+		}
 	}
 	// The startd evicts the job over the same fault, and then it runs
 	// elsewhere. Failing at once would put it on hold.
@@ -335,43 +345,49 @@ func userOf(found map[string][]string) (string, string, error) {
 	return uid, gid, nil
 }
 
-// createCommand is the docker command for a job's container.
-func (w wrapper) createCommand(args []string) ([]string, error) {
+// job is what a job's container is made of.
+type job struct {
+	image, sandbox, workdir, uid, gid string
+}
+
+// createCommand is the docker command for a job's container, and what the
+// container is made of.
+func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	found, image, command, err := parseCreate(args)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	network := htcep.Networks[w.setting["JOB_NETWORK"]].Name
 	if asked, ok := found["--network"]; !ok || len(asked) != 1 || asked[0] != network {
-		return nil, refusef("a job asked for network %q", asked)
+		return nil, job{}, refusef("a job asked for network %q", asked)
 	}
 	sandbox, err := sandboxOf(found["--volume"])
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	uid, gid, err := userOf(found)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	workdir, err := one(found, "--workdir", absolute)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	if !sandboxes.MatchString(workdir) || !strings.HasPrefix(workdir, sandbox) {
-		return nil, refusef("docker create --workdir %s is not allowed", workdir)
+		return nil, job{}, refusef("docker create --workdir %s is not allowed", workdir)
 	}
 	memory, err := one(found, "--memory", megs)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	name, err := one(found, "--name", container)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 
 	// The starter passes the NVIDIA driver's devices to a job that has the GPU.
 	assigned := slices.Contains(found["--device"], "/dev/nvidiactl")
-	out := append([]string{docker, "create"}, w.confinement(image == w.setting["IMAGE"], assigned)...)
+	out := append([]string{docker, "create"}, w.confinement(assigned)...)
 	out = append(out, "--name="+name, "--network="+network, "--memory="+memory, "--memory-swap="+memory,
 		"--volume="+sandbox+":"+sandbox, "--workdir="+workdir, "--user="+uid+":"+gid)
 	if network == "chtc-vpn" {
@@ -384,16 +400,22 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 		if _, ok := found[o.name]; ok {
 			value, err := one(found, o.name, o.pattern)
 			if err != nil {
-				return nil, err
+				return nil, job{}, err
 			}
 			out = append(out, o.name+"="+value)
 		}
 	}
+	home := false
 	for _, variable := range found["-e"] {
 		// The NVIDIA runtime takes orders from these.
 		if strings.Contains(variable, "=") && !strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
 			out = append(out, "--env="+variable)
+			home = home || strings.HasPrefix(variable, "HOME=")
 		}
+	}
+	if sifimage.IsConverted(image) && !home {
+		// As Apptainer gave it, with -H
+		out = append(out, "--env=HOME="+workdir)
 	}
 	if folder := filepath.Dir(w.cacheSocket); network != "none" && w.exists(w.cacheSocket) {
 		// For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
@@ -403,15 +425,15 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 	if _, ok := found["--entrypoint"]; ok {
 		entrypoint, err := one(found, "--entrypoint", anything)
 		if err != nil {
-			return nil, err
+			return nil, job{}, err
 		}
 		out = append(out, "--entrypoint="+entrypoint)
 	}
 	local, err := w.jobsImage(image)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
-	return append(append(out, local), command...), nil
+	return append(append(out, local), command...), job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid}, nil
 }
 
 // slotUser is whether a number, in decimal, is that of a slot user or more.
@@ -420,35 +442,13 @@ func slotUser(n string) bool {
 	return len(n) > len(firstUID) || len(n) == len(firstUID) && n >= firstUID
 }
 
-// apparmor is the option for the AppArmor profile this container runs
-// under, which also lets Apptainer work. On a host without AppArmor,
-// /proc/self/attr/current has the label of another module, such as
-// SELinux's system_u:system_r:spc_t:s0, which names no profile.
-func (w wrapper) apparmor() []string {
-	text, _ := w.read("/proc/self/attr/apparmor/current")
-	if text == "" {
-		text, _ = w.read("/proc/self/attr/current")
-	}
-	m := profile.FindStringSubmatch(strings.Trim(text, "\x00\n"))
-	if m == nil || m[1] == "unconfined" || m[1] == "docker-default" {
-		return nil
-	}
-	return []string{"--security-opt", "apparmor=" + m[1]}
-}
-
-var profile = regexp.MustCompile(`^(\S+) \((?:enforce|complain|kill|unconfined|prompt)\)$`)
-
 // confinement are the options that hold every job's container; assigned:
 // HTCondor gave the job the GPU.
-func (w wrapper) confinement(forApptainer, assigned bool) []string {
+func (w wrapper) confinement(assigned bool) []string {
 	parent, _ := w.read(htcep.Local + "/cgroup-parent")
 	out := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
 		"--label=org.htcondorproject=True", "--label=" + label, "--pull=never", "--restart=no", "--ipc=private",
 		"--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000", "--cgroup-parent=" + strings.TrimSpace(parent)}
-	if forApptainer {
-		out = append(out, "--security-opt", "seccomp="+htcep.Lib+"/seccomp.json", "--device=/dev/fuse")
-		out = append(out, w.apparmor()...)
-	}
 	return append(out, w.gpuArgs(assigned)...)
 }
 
@@ -463,10 +463,21 @@ func (w wrapper) gpuArgs(assigned bool) []string {
 	return strings.Fields(text)
 }
 
-// local is what an image is called on this machine.
+// local is what an image is called on this machine. The image of a .sif
+// file is named by its SHA-256 alone.
 func (w wrapper) local(image string) (string, error) {
 	if image == w.setting["IMAGE"] {
 		return image, nil
+	}
+	if sifimage.IsConverted(image) {
+		n, ok := sifimage.Parse(image)
+		if !ok {
+			return "", refusef("%.200q is not the name of a converted image", image)
+		}
+		if n.File != "" {
+			return ours + sifimage.LocalName(n.SHA256), nil
+		}
+		return ours + image, nil
 	}
 	if rest, ok := strings.CutPrefix(image, annotated); ok {
 		user, rest, _ := strings.Cut(rest, "/")

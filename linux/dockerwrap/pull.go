@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 // tagAndDigest is the tag of a reference that also has a digest. skopeo
@@ -40,6 +41,9 @@ func (w wrapper) pull(ctx context.Context, image string) int {
 	name, err := w.jobsImage(image)
 	if err != nil {
 		return report(err)
+	}
+	if sifimage.IsConverted(image) {
+		return 0 // converted when its container is created, which names its file
 	}
 	ref, ok := htcep.ParseImage(image)
 	if !ok {

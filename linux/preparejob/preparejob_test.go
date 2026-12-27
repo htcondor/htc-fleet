@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/htcondor/htc-fleet/internal/nets"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 var (
@@ -44,6 +46,8 @@ type run struct {
 	unready  bool
 	failure  error // of the lookup
 	noWayOut bool
+	iwd      string
+	objects  map[string]sifimage.Object
 }
 
 // hookOut is the hook's output for an ad, by name.
@@ -74,6 +78,17 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 			}
 			return []netip.Addr{netip.MustParseAddr(r.address)}, nil
 		},
+		iwd: func() string { return r.iwd },
+		object: func(path string) (sifimage.Object, bool) {
+			o, ok := r.objects[path]
+			return o, ok
+		},
+	}
+	if r.iwd == "" {
+		h.iwd = func() string { return htcep.Execute + "/dir_1" }
+		h.sandbox = sandboxes
+	} else {
+		h.sandbox = regexp.MustCompile("^" + regexp.QuoteMeta(r.iwd) + "$")
 	}
 	out, err := h.decide(parse(strings.Join(lines, "\n") + "\n"))
 	if ref, ok := errors.AsType[refusal](err); ok {
@@ -96,8 +111,9 @@ func TestEveryJobGetsTheNetworkOfTheSetting(t *testing.T) {
 	for setting, name := range map[string]string{"nat": "chtc-jobs", "none": "none", "vpn": "chtc-vpn"} {
 		s := maps.Clone(settings)
 		s["JOB_NETWORK"] = setting
-		for _, job := range [][]string{{"JobUniverse = 5"}, dockerJob, {"JobUniverse = 5", "WantSIF = true"}} {
-			out := hookOut(t, append(append([]string{}, job...), `DockerNetworkType = "host"`), run{settings: s})
+		iwd := withSIF(t)
+		for _, job := range [][]string{{"JobUniverse = 5"}, dockerJob, {"JobUniverse = 5", "WantSIF = true", `ContainerImage = "x.sif"`}} {
+			out := hookOut(t, append(append([]string{}, job...), `DockerNetworkType = "host"`), run{settings: s, iwd: iwd})
 			if out["DockerNetworkType"] != `"`+name+`"` || out["WantDocker"] != "True" {
 				t.Errorf("%s %q: %q", setting, job, out)
 			}
@@ -130,9 +146,61 @@ func TestTheImage(t *testing.T) {
 			t.Errorf("%q: %s", c.lines, got)
 		}
 	}
-	sif := hookOut(t, []string{"JobUniverse = 5", "WantContainer = true", "WantSIF = true", `ContainerImage = "x.sif"`}, run{})
-	if sif["DockerImage"] != `"`+own+`"` || sif["WantSIF"] != "False" || sif["TransferExecutable"] != "False" {
-		t.Errorf("%q", sif)
+}
+
+// withSIF is a job's directory with x.sif in it.
+func withSIF(t *testing.T) string {
+	t.Helper()
+	iwd := t.TempDir()
+	if err := os.WriteFile(iwd+"/x.sif", []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return iwd
+}
+
+// TestSIFImages: a .sif job becomes a Docker job whose image is named by
+// the SHA-256 of its file, or by the object it names and the checksum the
+// cache gives; its command stays its own.
+func TestSIFImages(t *testing.T) {
+	iwd := withSIF(t)
+	hello := "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+	job := []string{"JobUniverse = 5", "WantContainer = true", "WantSIF = true", `Cmd = "/bin/hostname"`, "TransferExecutable = false"}
+	local, _ := sifimage.FileName("x.sif", hello)
+	remote, _ := sifimage.URLName("/ospool/x.sif", "crc32c-0a1b2c3d")
+	objects := map[string]sifimage.Object{"/ospool/x.sif": {Path: "/ospool/x.sif", Size: 6, Checksum: "crc32c-0a1b2c3d"}}
+	for _, c := range []struct {
+		image, want, code string
+	}{
+		{`"x.sif"`, local, ""},
+		{`"osdf:///ospool/x.sif"`, local, ""},
+		{`"osdf:///ospool/y/x.sif"`, local, ""},
+		{`"osdf:///ospool/x.sif"`, remote, ""},
+		{`"pelican://osg-htc.org/ospool/x.sif"`, remote, ""},
+		{`"osdf:///ospool/gone.sif"`, "", "300"},
+		{`"gone.sif"`, "", "1"},
+		{`"pelican://elsewhere.org/ospool/x.sif"`, local, ""},
+		{`"pelican://elsewhere.org/ospool/gone.sif"`, "", "1"},
+		{`"link.sif"`, "", "1"},
+		{`"dir.sif"`, "", "1"},
+		{`strcat("x", ".sif")`, "", "1"},
+	} {
+		dir := iwd
+		if c.want == remote {
+			dir = t.TempDir()
+		}
+		_ = os.Symlink(iwd+"/x.sif", dir+"/link.sif")
+		_ = os.Mkdir(dir+"/dir.sif", 0o700)
+		out := hookOut(t, append(slices.Clone(job), "ContainerImage = "+c.image), run{iwd: dir, objects: objects})
+		if out["HookStatusCode"] != c.code || c.want != "" && out["DockerImage"] != `"`+c.want+`"` {
+			t.Errorf("%s: %q", c.image, out)
+		}
+		if c.code == "" && (out["WantSIF"] != "False" || out["Cmd"] != "" || out["TransferExecutable"] != "") {
+			t.Errorf("%s: %q", c.image, out)
+		}
+	}
+	name, _ := sifimage.FileName("x.sif", hello)
+	if out := hookOut(t, []string{"JobUniverse = 5", "WantDocker = true", `DockerImage = "` + name + `"`}, run{}); out["HookStatusCode"] != "1" {
+		t.Errorf("a registry image named as a converted one: %q", out)
 	}
 }
 
