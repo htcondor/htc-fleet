@@ -1,0 +1,453 @@
+// Package htcep is what the programs in the execution point's container
+// share: where they keep their files, how they read HTCondor's configuration
+// and each other's reports, and how they name images.
+package htcep
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/htcondor/htc-fleet/internal/lending"
+)
+
+// Where the programs keep and find their files.
+const (
+	Lib     = "/usr/local/lib/htc-ep"   // the image's data files, and a link to htc-ep for each program
+	Shared  = "/run/htc-ep"             // written by guard and watch, read-only elsewhere
+	Local   = "/run/htc-ep-local"       // written when the ep container starts
+	Execute = "/var/lib/htc-ep/execute" // the jobs' sandboxes
+	Logs    = "/var/log/condor"         // HTCondor's logs, and those that logs forwards
+	Guard   = Shared + "/guard"         // the guard's report
+	Limits  = Local + "/limits"         // what evict takes from the settings
+	// CacheSocket is where clients reach the Pelican cache, if there is one.
+	// No other component may change what is above it, as Docker mounts it in
+	// jobs' containers.
+	CacheSocket = "/run/htc-ep-cache/pelican.sock"
+)
+
+// Federation is the federation whose objects the cache keeps.
+func Federation() string {
+	if f := os.Getenv("HTC_EP_FEDERATION"); f != "" {
+		return f
+	}
+	return "osg-htc.org"
+}
+
+// Network is the Docker network of a setting of HTC_EP_JOB_NETWORK.
+type Network struct {
+	Name, Driver, Bridge string
+}
+
+// Networks are the Docker networks for each setting of HTC_EP_JOB_NETWORK.
+var Networks = map[string]Network{
+	"none": {"none", "null", ""},
+	"nat":  {"chtc-jobs", "bridge", "chtc-jobs0"},
+	"vpn":  {"chtc-vpn", "htc-ccb-vpn", ""},
+}
+
+// Reason is a category of JobsBlockedBy and the text that explains it.
+type Reason struct {
+	Category, Text string
+}
+
+// blockedRank is how the categories of JobsBlockedBy rank when htc-zygote
+// decides the machine's state: a problem first, then draining, then the
+// lending hours, then the owner (owner, memory, disk and load).
+var blockedRank = map[string]int{
+	"fault": 0, "unseen": 0, "vpn": 0, "selftest": 0,
+	"starting": 1, "draining": 1,
+	"schedule": 2,
+}
+
+func rank(category string) int {
+	if r, ok := blockedRank[category]; ok {
+		return r
+	}
+	return 3
+}
+
+// FirstBlocked are the reasons of the rank that decides the machine's state.
+func FirstBlocked(reasons []Reason) []Reason {
+	if len(reasons) == 0 {
+		return nil
+	}
+	top := rank(reasons[0].Category)
+	for _, r := range reasons[1:] {
+		top = min(top, rank(r.Category))
+	}
+	var out []Reason
+	for _, r := range reasons {
+		if rank(r.Category) == top {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// LendingHours reads HTC_EP_LENDING_HOURS, as htc-fleetd and its web
+// interface do.
+func LendingHours(text string) (*lending.Hours, error) { return lending.Parse(text) }
+
+// MinuteOfWeek is the minute of the week, from Monday 00:00, of a local time
+// in seconds since 1970.
+func MinuteOfWeek(local int64) int {
+	m := floorDiv(local, 60)
+	// 1 January 1970 was a Thursday.
+	return int(floorMod(floorDiv(m, lending.Day)+3, 7)*lending.Day + floorMod(m, lending.Day))
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
+
+func floorMod(a, b int64) int64 { return a - floorDiv(a, b)*b }
+
+// An image reference as Docker defines it, with no room for options or quoting.
+const (
+	imagePart = `[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*`
+	imageHost = `[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*`
+)
+
+// Image matches the whole of an image reference, with the groups host, path,
+// tag and digest.
+var Image = regexp.MustCompile(`^(?:(?P<host>` + imageHost + `(?::[0-9]{1,5})?)/)?(?P<path>` + imagePart + `(?:/` + imagePart + `)*)` +
+	`(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9._-]{0,127}))?(?:@sha256:(?P<digest>[0-9a-f]{64}))?$`)
+
+// ImageRef is an image reference, split.
+type ImageRef struct {
+	Host, Path, Tag, Digest string
+}
+
+// ParseImage splits an image reference, or reports that it is not one.
+func ParseImage(image string) (ImageRef, bool) {
+	m := Image.FindStringSubmatch(image)
+	if m == nil {
+		return ImageRef{}, false
+	}
+	g := func(name string) string { return m[Image.SubexpIndex(name)] }
+	return ImageRef{Host: g("host"), Path: g("path"), Tag: g("tag"), Digest: g("digest")}, true
+}
+
+// Registry is the host and port that an image comes from.
+func Registry(image string) (string, int) {
+	ref, _ := ParseImage(image)
+	host := ref.Host
+	if strings.ContainsAny(host, ".:") || host == "localhost" || host != strings.ToLower(host) {
+		name, port, _ := strings.Cut(host, ":")
+		n := 443
+		if port != "" {
+			n, _ = strconv.Atoi(port)
+		}
+		return name, n
+	}
+	return "registry-1.docker.io", 443
+}
+
+// LocalName is the tag that a job's image has on this machine. Jobs' images
+// are kept apart from the owner's, so that a job's "ubuntu:24.04" neither
+// replaces nor removes the one the owner has.
+func LocalName(image string) (string, error) {
+	ref, ok := ParseImage(image)
+	if !ok {
+		return "", fmt.Errorf("%s is not the name of an image", quote(image, 200))
+	}
+	path := ref.Path
+	if ref.Host != "" {
+		path = ref.Host + "/" + ref.Path
+	}
+	tag := ref.Tag
+	switch {
+	case ref.Digest != "":
+		tag = "sha256-" + ref.Digest
+	case tag == "":
+		tag = "latest"
+	}
+	return strings.ToLower(strings.ReplaceAll(path, ":", "_")) + ":" + tag, nil
+}
+
+// quote is at most n bytes of s, quoted.
+func quote(s string, n int) string {
+	if len(s) > n {
+		s = s[:n]
+	}
+	return strconv.Quote(s)
+}
+
+// Read is the text of a file, and whether it could be read.
+func Read(path string) (string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// GPUArgs are the options that give a job's container the GPU, if this
+// container has one.
+func GPUArgs() []string {
+	if _, err := os.Stat("/dev/nvidiactl"); err != nil {
+		return nil
+	}
+	text, _ := Read(filepath.Join(Lib, "gpu-args"))
+	return strings.Fields(text)
+}
+
+// Log adds a line to one of the logs that "logs" forwards. What cannot be
+// written is dropped.
+func Log(name, text string) {
+	f, err := os.OpenFile(filepath.Join(Logs, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
+}
+
+var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
+
+// Config is HTCondor's configuration here, with names in upper case, or an
+// empty map if it cannot be read.
+func Config() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded").Output()
+	if err != nil {
+		return map[string]string{}
+	}
+	return parseConfig(string(out))
+}
+
+func parseConfig(text string) map[string]string {
+	found := map[string]string{}
+	for _, m := range configLine.FindAllStringSubmatch(text, -1) {
+		found[strings.ToUpper(m[1])] = strings.TrimSpace(m[2])
+	}
+	return found
+}
+
+// settingKnobs are the knobs the programs read, by the names they use.
+var settingKnobs = [][2]string{
+	{"JOB_NETWORK", "HTC_EP_JOB_NETWORK"},
+	{"IMAGE", "HTC_EP_IMAGE"},
+	{"DEFAULT_IMAGE", "DEFAULT_CONTAINER_IMAGE"},
+	{"ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"},
+	{"OUTBOUND_CCB", "USE_OUTBOUND_CCB"},
+	{"KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY"},
+}
+
+// Settings is what the programs take from the release's settings, by the
+// names they use. What is not set is missing.
+func Settings() map[string]string { return settingsOf(Config()) }
+
+func settingsOf(found map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, k := range settingKnobs {
+		if v, ok := found[k[1]]; ok {
+			out[k[0]] = v
+		}
+	}
+	if v, ok := out["DEFAULT_IMAGE"]; ok {
+		out["DEFAULT_IMAGE"] = strings.TrimPrefix(strings.Trim(v, `"`), "docker://")
+	}
+	return out
+}
+
+// SaveLimits keeps in Limits what evict, which looks every second, takes
+// from the settings.
+func SaveLimits() {
+	found := Settings()
+	var b strings.Builder
+	for _, name := range []string{"KILL_FREE_MB"} {
+		if v, ok := found[name]; ok {
+			fmt.Fprintf(&b, "%s = %s\n", name, v)
+		}
+	}
+	if os.WriteFile(Limits+".new", []byte(b.String()), 0o644) == nil {
+		_ = os.Rename(Limits+".new", Limits)
+	}
+}
+
+var limitLine = regexp.MustCompile(`(?m)^([A-Z_]+) = (.*)$`)
+
+// SavedLimits is what SaveLimits kept, by name; empty if nothing was kept.
+func SavedLimits() map[string]string {
+	text, _ := Read(Limits)
+	out := map[string]string{}
+	for _, m := range limitLine.FindAllStringSubmatch(text, -1) {
+		out[m[1]] = m[2]
+	}
+	return out
+}
+
+// Uptime is the seconds since the machine started: the clock that is the
+// same in every container.
+func Uptime() float64 {
+	text, _ := Read("/proc/uptime")
+	f := strings.Fields(text)
+	if len(f) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(f[0], 64)
+	return v
+}
+
+var timeLine = regexp.MustCompile(`(?m)^Time = ([0-9.]+)$`)
+
+// Fresh is whether a report with a Time line is less than limit seconds old.
+// The clock is the uptime.
+func Fresh(text string, limit float64) bool { return freshAt(text, limit, Uptime()) }
+
+func freshAt(text string, limit, now float64) bool {
+	m := timeLine.FindStringSubmatch(text)
+	if m == nil {
+		return false
+	}
+	t, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return false
+	}
+	return 0 <= now-t && now-t < limit
+}
+
+var blockedLine = regexp.MustCompile(`(?m)^BlockedNets = "([0-9./,]+)"$`)
+
+// BlockedNetworks are the networks the guard keeps jobs out of, and false if
+// the guard is not at work. The guard checks its rules every 5 seconds, and
+// at once when they or the routes change.
+func BlockedNetworks() ([]netip.Prefix, bool) {
+	report, _ := Read(Guard)
+	return blockedIn(report, Uptime())
+}
+
+func blockedIn(report string, now float64) ([]netip.Prefix, bool) {
+	if !freshAt(report, 15, now) {
+		return nil, false
+	}
+	m := blockedLine.FindStringSubmatch(report)
+	if m == nil {
+		return nil, false
+	}
+	n, err := Nets(m[1])
+	if err != nil {
+		return nil, false
+	}
+	return n, true
+}
+
+// CacheRoom is the MB that the Pelican cache may use: its size, or half of
+// what is free above what is reserved if that is less. What it has already
+// counts as free, and it may keep it.
+func CacheRoom(size, reserved, free, used int64) int64 {
+	return max(0, min(size, max(used, floorDiv(free+used-reserved, 2))))
+}
+
+var cacheLine = regexp.MustCompile(`(?m)^(SizeMb|UsedMb|Device) = (\d+)$`)
+
+// CacheUnfilled is the MB that the Pelican cache may still take from the
+// disk where jobs' sandboxes are: what the startd keeps for it, as well as
+// RESERVED_DISK. As the cache fills, free space falls by as much as this
+// does, so what the startd offers stays the same. Nothing while the cache is
+// not running, and nothing if it keeps its objects on another file system.
+func CacheUnfilled() int64 {
+	status, _ := Read(filepath.Join(filepath.Dir(CacheSocket), "status"))
+	dev, ok := deviceOf(Execute)
+	if !ok {
+		return 0
+	}
+	return unfilled(status, Uptime(), dev)
+}
+
+func unfilled(status string, now float64, dev uint64) int64 {
+	if !freshAt(status, 30, now) {
+		return 0
+	}
+	found := map[string]string{}
+	for _, m := range cacheLine.FindAllStringSubmatch(status, -1) {
+		found[m[1]] = m[2]
+	}
+	device, err1 := strconv.ParseUint(found["Device"], 10, 64)
+	size, err2 := strconv.ParseInt(found["SizeMb"], 10, 64)
+	used, err3 := strconv.ParseInt(found["UsedMb"], 10, 64)
+	if err := errors.Join(err1, err2, err3); err != nil || device != dev {
+		return 0
+	}
+	return max(0, size-used)
+}
+
+var (
+	connectedLine = regexp.MustCompile(`(?m)^Connected = True$`)
+	reachableLine = regexp.MustCompile(`(?m)^Reachable = True$`)
+)
+
+// VPNWaiting is what the VPN still waits for, or "" if it is ready or
+// nothing here uses it.
+func VPNWaiting() string {
+	report, _ := Read(filepath.Join(Local, "vpn"))
+	return vpnWaiting(Settings(), report, Uptime())
+}
+
+func vpnWaiting(setting map[string]string, report string, now float64) string {
+	outbound := strings.EqualFold(setting["OUTBOUND_CCB"], "true")
+	if setting["JOB_NETWORK"] != "vpn" && !outbound {
+		return ""
+	}
+	if !freshAt(report, 15, now) {
+		return "the VPN's broker or its Docker driver is not running"
+	}
+	if !connectedLine.MatchString(report) {
+		return "the VPN's broker is not registered with the one at the other end"
+	}
+	// A daemon that started sooner would give an address at which nobody
+	// reaches it.
+	if outbound && !reachableLine.MatchString(report) {
+		return "this machine is not registered with the pool's CCB"
+	}
+	return ""
+}
+
+// Nets reads networks separated by commas, as Python's ip_network with
+// strict=False does: an address alone is a network of one, and the bits of a
+// network's address beyond its prefix are dropped.
+func Nets(text string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for n := range strings.SplitSeq(text, ",") {
+		if n == "" {
+			continue
+		}
+		p, err := Net(n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// Net reads one network, as Nets does.
+func Net(n string) (netip.Prefix, error) {
+	if !strings.Contains(n, "/") {
+		a, err := netip.ParseAddr(n)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, fmt.Errorf("%q does not appear to be an IPv4 or IPv6 network", n)
+		}
+		return netip.PrefixFrom(a, a.BitLen()), nil
+	}
+	p, err := netip.ParsePrefix(n)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q does not appear to be an IPv4 or IPv6 network", n)
+	}
+	return p.Masked(), nil
+}
