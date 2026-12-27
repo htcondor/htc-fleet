@@ -1,0 +1,373 @@
+// Package firewall keeps the execution point and the jobs off this machine
+// and its local networks.
+//
+//	firewall             load the rules once
+//	firewall --print     print them instead
+//	firewall --blocked   print the networks they block
+//
+// Jobs never reach this machine's networks, its own VPNs included. The
+// exceptions: the pool on port 9618 at any address, unless HTCondor reaches it
+// through the broker; the broker on its port at its public addresses, or at
+// those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers
+// on port 53.
+//
+// The rules decide each packet as it comes, without a list of this machine's
+// networks: a packet from the jobs or the execution point is let out only if
+// the route it takes leads to one of the machine's gateways, through the
+// interface it is on. A packet for a network the machine is directly on goes
+// to its destination itself, not to a gateway, and is refused, even when the
+// machine joined that network a moment ago. A gateway counts only if it is
+// reached through an interface that is not point-to-point, such as a VPN's
+// tunnel, and that is known; the far end of a point-to-point address never
+// counts. A network that a route spreads over a tunnel and another way is
+// refused outright. The gateways are the only list, and one that is missing
+// refuses traffic rather than letting it through. guard keeps it current. The
+// private, shared and reserved ranges are refused wherever they lead. The
+// exceptions come before all of that.
+//
+// In WSL, the only gateway is Windows, which passes traffic on to its own
+// networks too. There Windows' report, /run/htc-wsl/host, lists the networks
+// Windows reaches other than by its default route, and they are refused.
+// Without a recent report, or when Windows' default route is not through its
+// network hardware, as with a VPN that takes all traffic, there is no
+// gateway: only the pool, the broker, the name servers and the allowed
+// networks can be reached.
+package firewall
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	// Table is the rules' table, of the inet family.
+	Table = "htc_ep"
+	// Comment is on the table, followed by a nonce that is new with each
+	// load.
+	Comment = "htc-ep guard"
+	jobs    = "chtc-jobs0"
+)
+
+// eps are the execution point's bridges: chtc-ep0 is an earlier release's,
+// whose execution point may still be draining when these rules replace that
+// release's.
+var eps = []string{"htc-ep0", "chtc-ep0"}
+
+// private are never reachable, whatever the routes say.
+var private = mustNetworks("0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
+	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
+
+func mustNetworks(texts ...string) []netip.Prefix {
+	out := make([]netip.Prefix, len(texts))
+	for i, t := range texts {
+		out[i] = netip.MustParsePrefix(t)
+	}
+	return out
+}
+
+// State is what the rules are made from. Equal states make the same rules.
+type State struct {
+	Network
+	Pool       []netip.Addr
+	Resolvers  []netip.Addr
+	Allow      []netip.Prefix
+	Block      []netip.Prefix
+	BrokerPort int
+	// Broker are the broker's addresses that the execution point may reach:
+	// its public ones, and those the owner allows.
+	Broker []netip.Addr
+}
+
+// NewState works out the rules' state from the pool's addresses, the
+// machine's routes, interfaces and the far ends of its point-to-point
+// addresses, the broker and, in WSL, Windows' report; it reads the settings
+// and the name servers.
+func NewState(pool []string, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
+	windows *WindowsReport) (*State, error) {
+	s := &State{Network: NetworkState(routes, links, farEnds)}
+	found := map[netip.Addr]bool{}
+	for _, p := range pool {
+		a, err := ParseAddr(p)
+		if err != nil {
+			return nil, err
+		}
+		found[a] = true
+	}
+	s.Pool = sortedAddrs(found)
+	s.Resolvers = Resolvers()
+	var err error
+	if s.Allow, err = Networks(Setting("ALLOW_NETS"), 4); err != nil {
+		return nil, err
+	}
+	if s.Block, err = Networks(Setting("BLOCK_NETS"), 4); err != nil {
+		return nil, err
+	}
+	if windows != nil {
+		block := map[netip.Prefix]bool{}
+		for _, n := range slices.Concat(s.Block, windows.Refused) {
+			block[n] = true
+		}
+		s.Block = sortedPrefixes(block)
+		if !windows.Usable {
+			s.Nexthops = nil
+		}
+	}
+	if broker.Error != "" {
+		return nil, fmt.Errorf("%s", broker.Error)
+	}
+	s.BrokerPort = broker.Port
+	// Only the broker's public addresses, and those the owner allows
+	refused := s.Refused()
+	addresses := map[netip.Addr]bool{}
+	for _, b := range broker.Addresses {
+		a, err := ParseAddr(b)
+		if err != nil {
+			return nil, err
+		}
+		if within(a, s.Allow) || !within(a, refused) {
+			addresses[a] = true
+		}
+	}
+	s.Broker = sortedAddrs(addresses)
+	return s, nil
+}
+
+func within(a netip.Addr, nets []netip.Prefix) bool {
+	return slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(a) })
+}
+
+// Equal is whether two states make the same rules.
+func (s *State) Equal(o *State) bool {
+	return s != nil && o != nil && Rules(s, Comment) == Rules(o, Comment)
+}
+
+// Refused are the networks that the broker may not be in: the private and
+// reserved ranges, BLOCK_NETS, the networks this machine is on and the
+// gateways.
+func (s *State) Refused() []netip.Prefix {
+	set := map[netip.Prefix]bool{}
+	for _, n := range slices.Concat(private, s.Block, s.Local) {
+		set[n] = true
+	}
+	for _, g := range s.RefusedGateways {
+		set[netip.PrefixFrom(g, g.BitLen())] = true
+	}
+	return sortedPrefixes(set)
+}
+
+// Blocked are every network the rules keep the jobs from, those through
+// point-to-point interfaces included, as the report gives them.
+func (s *State) Blocked() string {
+	set := map[netip.Prefix]bool{}
+	for _, n := range slices.Concat(s.Refused(), s.Tunnelled) {
+		set[n] = true
+	}
+	return joinPrefixes(sortedPrefixes(set), ",")
+}
+
+// Elements writes addresses as a set's elements.
+func Elements(addrs []netip.Addr) string {
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = formatAddr(a)
+	}
+	return strings.Join(out, ", ")
+}
+
+func joinPrefixes(nets []netip.Prefix, sep string) string {
+	out := make([]string, len(nets))
+	for i, n := range nets {
+		out[i] = formatPrefix(n)
+	}
+	return strings.Join(out, sep)
+}
+
+// Rules are the rules, as nft reads them, with a comment on the table.
+func Rules(s *State, comment string) string {
+	quoted := make([]string, len(eps))
+	for i, e := range eps {
+		quoted[i] = `"` + e + `"`
+	}
+	ep := strings.Join(quoted, ", ")
+	bridges := ep + `, "` + jobs + `"`
+	var exceptions []string
+	// Docker looks names up at this machine's own resolvers, which may be
+	// local.
+	if len(s.Resolvers) > 0 {
+		exceptions = append(exceptions, "ip daddr { "+Elements(s.Resolvers)+" } meta l4proto { tcp, udp } th dport 53 accept")
+	}
+	// The pool and the broker may be on a network this machine is on, or in
+	// a private range.
+	if len(s.Pool) > 0 {
+		exceptions = append(exceptions, "iifname { "+ep+" } ip daddr { "+Elements(s.Pool)+" } tcp dport 9618 accept")
+	}
+	if len(s.Broker) > 0 && s.BrokerPort != 0 {
+		exceptions = append(exceptions, "iifname { "+ep+" } ip daddr { "+Elements(s.Broker)+" } tcp dport "+
+			strconv.Itoa(s.BrokerPort)+" accept")
+	}
+	if len(s.Allow) > 0 {
+		exceptions = append(exceptions, "ip daddr { "+joinPrefixes(s.Allow, ", ")+" } accept")
+	}
+	// A network that a route spreads over a tunnel and another way is
+	// refused outright.
+	blocked := slices.Concat(private, s.Block, s.Multipath)
+	nexthops := make([]string, len(s.Nexthops))
+	for i, h := range s.Nexthops {
+		nexthops[i] = `"` + h.Interface + `" . ` + formatAddr(h.Gateway)
+	}
+	gateways := ""
+	if len(nexthops) > 0 {
+		gateways = "elements = { " + strings.Join(nexthops, ", ") + " }"
+	}
+	// Earlier releases loaded these rules as the table chtc_spark, which the
+	// first two lines remove: left in place, its old settings would still
+	// apply to the jobs' network.
+	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways,
+		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, bridges)
+}
+
+const rulesText = `table inet chtc_spark {}
+delete table inet chtc_spark
+table inet %s {}
+delete table inet %s
+table inet %s {
+    comment "%s"
+    set blocked {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = { %s }
+    }
+    # Where this machine's routes lead to, other than to their destinations themselves,
+    # and not through a point-to-point interface, with the interface they lead out of
+    set gateways {
+        type ifname . ipv4_addr
+        %s
+    }
+    chain from_container {
+        ct state established,related accept
+        # This machine, and the ports that it publishes for containers
+        fib daddr type { local, broadcast, multicast } reject with icmpx admin-prohibited
+        ct status dnat reject with icmpx admin-prohibited
+        meta nfproto ipv6 drop
+        %s
+        ip daddr @blocked reject with icmp admin-prohibited
+        oifname . ip daddr @gateways reject with icmp admin-prohibited
+        tcp dport 25 reject
+        # Out through a gateway, or not at all
+        oifname . rt ip nexthop @gateways accept
+        reject with icmpx admin-prohibited
+    }
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname { %s } jump from_container
+        oifname { %s } ct state new drop
+    }
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname { %s } ct state established,related accept
+        iifname { %s } reject
+    }
+}
+`
+
+// Current is this machine's state now, with the pool's and the broker's
+// addresses.
+func Current(pool []string, broker Broker) (*State, error) {
+	routes, err := Routes()
+	if err != nil {
+		return nil, err
+	}
+	links, err := Links()
+	if err != nil {
+		return nil, err
+	}
+	peers, err := Peers()
+	if err != nil {
+		return nil, err
+	}
+	windows, err := WindowsHost()
+	if err != nil {
+		return nil, err
+	}
+	return NewState(pool, routes, links, broker, peers, windows)
+}
+
+// Nonce is a new nonce for the table's comment.
+func Nonce() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Main loads the rules once, or prints them, or the networks they block.
+func Main(args []string) int {
+	err := run(args)
+	var u usageError
+	if errors.As(err, &u) {
+		fmt.Fprintln(os.Stderr, string(u))
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "firewall: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+type usageError string
+
+func (u usageError) Error() string { return string(u) }
+
+func run(args []string) error {
+	pool := Lookup(PoolName())
+	routes, err := Routes()
+	if err != nil {
+		return err
+	}
+	links, err := Links()
+	if err != nil {
+		return err
+	}
+	broker := BrokerState()
+	peers, err := Peers()
+	if err != nil {
+		return err
+	}
+	windows, err := WindowsHost()
+	if err != nil {
+		return err
+	}
+	state, err := NewState(pool, routes, links, broker, peers, windows)
+	if err != nil {
+		return err
+	}
+	switch {
+	case slices.Equal(args, []string{"--blocked"}):
+		fmt.Println(state.Blocked())
+	case slices.Equal(args, []string{"--print"}):
+		fmt.Print(Rules(state, Comment))
+	case len(args) == 0:
+		_, err = Load(state, Nonce())
+		return err
+	default:
+		return usageError(fmt.Sprintf("usage: %s [--print | --blocked]", name()))
+	}
+	return nil
+}
+
+// name is how this program was run.
+func name() string {
+	if filepath.Base(os.Args[0]) == "htc-ep" {
+		return os.Args[0] + " firewall"
+	}
+	return os.Args[0]
+}

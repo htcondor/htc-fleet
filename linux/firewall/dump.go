@@ -1,0 +1,134 @@
+package firewall
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"slices"
+	"syscall"
+)
+
+// conn is a netlink socket to the kernel's routing.
+type conn interface {
+	Send([]byte) error
+	Recv([]byte) (int, error)
+	Close() error
+}
+
+// dial opens a netlink socket to the kernel's routing; only Linux has one.
+var dial = dialRoute
+
+// dump sends a dump request, and gives the payloads of the kernel's answers
+// of one type that keep holds for. A dump that the kernel says was
+// interrupted by a change is asked for again, up to 10 times.
+func dump(what string, requestType uint16, request []byte, answerType uint16, keep func([]byte) bool) ([][]byte, error) {
+	for range 10 {
+		found, interrupted, err := dumpOnce(what, requestType, request, answerType, keep)
+		if err != nil {
+			return nil, err
+		}
+		if !interrupted {
+			return found, nil
+		}
+	}
+	return nil, fmt.Errorf("the %s kept changing while they were listed", what)
+}
+
+func dumpOnce(what string, requestType uint16, request []byte, answerType uint16, keep func([]byte) bool) ([][]byte, bool, error) {
+	c, err := dial()
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = c.Close() }()
+	header := make([]byte, 16, 16+len(request))
+	binary.NativeEndian.PutUint32(header, uint32(16+len(request))) // #nosec G115 -- a small request
+	binary.NativeEndian.PutUint16(header[4:], requestType)
+	binary.NativeEndian.PutUint16(header[6:], nlmFRequest|nlmFDump)
+	binary.NativeEndian.PutUint32(header[8:], 1)
+	if err := c.Send(append(header, request...)); err != nil {
+		return nil, false, err
+	}
+	var found [][]byte
+	interrupted := false
+	buf := make([]byte, 1<<20)
+	for done := false; !done; {
+		n, err := c.Recv(buf)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, m := range Messages(buf[:n]) {
+			interrupted = interrupted || m.Flags&nlmFDumpIntr != 0
+			switch {
+			case m.Type == nlmsgDone:
+				done = true
+			case m.Type == nlmsgError:
+				if len(m.Payload) < 4 {
+					return nil, false, fmt.Errorf("listing the %s: an error message of %d bytes is too short", what, len(m.Payload))
+				}
+				if code := -int32(binary.NativeEndian.Uint32(m.Payload)); code != 0 { // #nosec G115 -- the kernel's errno
+					return nil, false, fmt.Errorf("[Errno %d] listing the %s: %s", code, what, strerror(syscall.Errno(code)))
+				}
+				done = true
+			case m.Type == answerType && keep(m.Payload):
+				found = append(found, slices.Clone(m.Payload))
+			}
+		}
+	}
+	return found, interrupted, nil
+}
+
+// Routes are every IPv4 route, in every table, as the kernel has them now.
+func Routes() ([]Route, error) { return routesOf(afInet) }
+
+func routesOf(family byte) ([]Route, error) {
+	request := make([]byte, 12)
+	request[0] = family
+	// A kernel without the family asked for, such as IPv6 when it is turned
+	// off, answers with the routes of every family.
+	found, err := dump("routes", rtmGetRoute, request, rtmNewRoute, func(p []byte) bool { return len(p) > 0 && p[0] == family })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Route, 0, len(found))
+	for _, p := range found {
+		r, err := ParseRoute(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// Links are every interface, as the kernel has them now, by index.
+func Links() (map[int32]Link, error) {
+	found, err := dump("interfaces", rtmGetLink, make([]byte, 16), rtmNewLink, func(p []byte) bool { return len(p) >= 16 })
+	if err != nil {
+		return nil, err
+	}
+	out := map[int32]Link{}
+	for _, p := range found {
+		i, l := ParseLink(p)
+		out[i] = l
+	}
+	return out, nil
+}
+
+// Peers are the far ends of this machine's IPv4 point-to-point addresses.
+func Peers() ([]netip.Addr, error) { return peersOf(afInet) }
+
+func peersOf(family byte) ([]netip.Addr, error) {
+	request := make([]byte, 8)
+	request[0] = family
+	found, err := dump("addresses", rtmGetAddr, request, rtmNewAddr, func(p []byte) bool { return len(p) > 0 && p[0] == family })
+	if err != nil {
+		return nil, err
+	}
+	set := map[netip.Addr]bool{}
+	for _, p := range found {
+		if a, ok := ParsePeer(p); ok {
+			set[a] = true
+		}
+	}
+	return sortedAddrs(set), nil
+}
