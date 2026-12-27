@@ -26,6 +26,28 @@ type Session struct {
 	FullScreen, FullScreenKnown bool
 }
 
+// HelperReport is what a session's helper tells the service.
+type HelperReport struct {
+	Idle time.Duration // since the session's last input
+	// FullScreen and FullScreenKnown, as in Session.
+	FullScreen, FullScreenKnown bool
+}
+
+// The values of SHQueryUserNotificationState's QUERY_USER_NOTIFICATION_STATE
+// that mean a program shows full screen: a full-screen program or
+// presentation settings, a full-screen Direct3D program, presentation mode.
+const (
+	qunsBusy                 = 2
+	qunsRunningD3DFullScreen = 3
+	qunsPresentationMode     = 4
+)
+
+// FullScreenState says whether a QUERY_USER_NOTIFICATION_STATE means that
+// the session shows a program full screen.
+func FullScreenState(state uint32) bool {
+	return state == qunsBusy || state == qunsRunningD3DFullScreen || state == qunsPresentationMode
+}
+
 // FullScreen says whether a session in use shows a program full screen. A
 // session in use whose helper has not said is a problem: whether it does
 // cannot be told.

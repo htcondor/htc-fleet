@@ -18,40 +18,42 @@ var (
 	advapi32 = windows.NewLazySystemDLL("advapi32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	netapi32 = windows.NewLazySystemDLL("netapi32.dll")
+	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	userenv  = windows.NewLazySystemDLL("userenv.dll")
 	wtsapi32 = windows.NewLazySystemDLL("wtsapi32.dll")
 	wslapi   = windows.NewLazySystemDLL("wslapi.dll")
 
-	procLogonUserW                  = advapi32.NewProc("LogonUserW")
-	procImpersonateNamedPipeClient  = advapi32.NewProc("ImpersonateNamedPipeClient")
-	procLsaOpenPolicy               = advapi32.NewProc("LsaOpenPolicy")
-	procLsaAddAccountRights         = advapi32.NewProc("LsaAddAccountRights")
-	procLsaRemoveAccountRights      = advapi32.NewProc("LsaRemoveAccountRights")
-	procLsaClose                    = advapi32.NewProc("LsaClose")
-	procLsaNtStatusToWinError       = advapi32.NewProc("LsaNtStatusToWinError")
-	procGetSystemTimes              = kernel32.NewProc("GetSystemTimes")
-	procGlobalMemoryStatusEx        = kernel32.NewProc("GlobalMemoryStatusEx")
-	procGetSystemPowerStatus        = kernel32.NewProc("GetSystemPowerStatus")
-	procPowerCreateRequest          = kernel32.NewProc("PowerCreateRequest")
-	procPowerSetRequest             = kernel32.NewProc("PowerSetRequest")
-	procPowerClearRequest           = kernel32.NewProc("PowerClearRequest")
-	procGetTickCount64              = kernel32.NewProc("GetTickCount64")
-	procGetSystemFirmwareTable      = kernel32.NewProc("GetSystemFirmwareTable")
-	procNetUserAdd                  = netapi32.NewProc("NetUserAdd")
-	procNetUserSetInfo              = netapi32.NewProc("NetUserSetInfo")
-	procNetUserDel                  = netapi32.NewProc("NetUserDel")
-	procNetUserGetLocalGroups       = netapi32.NewProc("NetUserGetLocalGroups")
-	procGetLastInputInfo            = user32.NewProc("GetLastInputInfo")
-	procGetProcessWindowStation     = user32.NewProc("GetProcessWindowStation")
-	procGetThreadDesktop            = user32.NewProc("GetThreadDesktop")
-	procGetUserObjectInformationW   = user32.NewProc("GetUserObjectInformationW")
-	procIsProcessInJob              = kernel32.NewProc("IsProcessInJob")
-	procLoadUserProfileW            = userenv.NewProc("LoadUserProfileW")
-	procUnloadUserProfile           = userenv.NewProc("UnloadUserProfile")
-	procDeleteProfileW              = userenv.NewProc("DeleteProfileW")
-	procWTSQuerySessionInformationW = wtsapi32.NewProc("WTSQuerySessionInformationW")
-	procWslConfigureDistribution    = wslapi.NewProc("WslConfigureDistribution")
+	procLogonUserW                   = advapi32.NewProc("LogonUserW")
+	procImpersonateNamedPipeClient   = advapi32.NewProc("ImpersonateNamedPipeClient")
+	procLsaOpenPolicy                = advapi32.NewProc("LsaOpenPolicy")
+	procLsaAddAccountRights          = advapi32.NewProc("LsaAddAccountRights")
+	procLsaRemoveAccountRights       = advapi32.NewProc("LsaRemoveAccountRights")
+	procLsaClose                     = advapi32.NewProc("LsaClose")
+	procLsaNtStatusToWinError        = advapi32.NewProc("LsaNtStatusToWinError")
+	procGetSystemTimes               = kernel32.NewProc("GetSystemTimes")
+	procGlobalMemoryStatusEx         = kernel32.NewProc("GlobalMemoryStatusEx")
+	procGetSystemPowerStatus         = kernel32.NewProc("GetSystemPowerStatus")
+	procPowerCreateRequest           = kernel32.NewProc("PowerCreateRequest")
+	procPowerSetRequest              = kernel32.NewProc("PowerSetRequest")
+	procPowerClearRequest            = kernel32.NewProc("PowerClearRequest")
+	procGetTickCount64               = kernel32.NewProc("GetTickCount64")
+	procGetSystemFirmwareTable       = kernel32.NewProc("GetSystemFirmwareTable")
+	procNetUserAdd                   = netapi32.NewProc("NetUserAdd")
+	procNetUserSetInfo               = netapi32.NewProc("NetUserSetInfo")
+	procNetUserDel                   = netapi32.NewProc("NetUserDel")
+	procNetUserGetLocalGroups        = netapi32.NewProc("NetUserGetLocalGroups")
+	procGetLastInputInfo             = user32.NewProc("GetLastInputInfo")
+	procSHQueryUserNotificationState = shell32.NewProc("SHQueryUserNotificationState")
+	procGetProcessWindowStation      = user32.NewProc("GetProcessWindowStation")
+	procGetThreadDesktop             = user32.NewProc("GetThreadDesktop")
+	procGetUserObjectInformationW    = user32.NewProc("GetUserObjectInformationW")
+	procIsProcessInJob               = kernel32.NewProc("IsProcessInJob")
+	procLoadUserProfileW             = userenv.NewProc("LoadUserProfileW")
+	procUnloadUserProfile            = userenv.NewProc("UnloadUserProfile")
+	procDeleteProfileW               = userenv.NewProc("DeleteProfileW")
+	procWTSQuerySessionInformationW  = wtsapi32.NewProc("WTSQuerySessionInformationW")
+	procWslConfigureDistribution     = wslapi.NewProc("WslConfigureDistribution")
 )
 
 const (
@@ -192,6 +194,24 @@ func lastInput() (uint32, error) {
 		return 0, err
 	}
 	return li.Time, nil
+}
+
+// notificationState is SHQueryUserNotificationState's for the caller's
+// session: whether a program shows full screen, among others.
+func notificationState() (uint32, error) {
+	var state uint32
+	hr, _, _ := procSHQueryUserNotificationState.Call(uintptr(unsafe.Pointer(&state)))
+	if hr != 0 {
+		return 0, fmt.Errorf("SHQueryUserNotificationState: HRESULT %#x", hr)
+	}
+	return state, nil
+}
+
+func titleCase(b bool) string {
+	if b {
+		return "True"
+	}
+	return "False"
 }
 
 // impersonateNamedPipeClient has this thread take on the identity of the

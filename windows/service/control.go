@@ -17,7 +17,7 @@ import (
 
 // What the people who use htc-wsl send the service, over its pipe.
 const (
-	KindInput   = "input"   // a session's helper: IdleMs
+	KindInput   = "input"   // a session's helper: IdleMs, and FullScreen if it can tell
 	KindControl = "control" // htc-wsl's commands: Command
 )
 
@@ -85,7 +85,11 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 			if err != nil {
 				return fmt.Errorf("an input report with IdleMs = %q", v)
 			}
-			s.P.Input(c.Session, time.Duration(ms)*time.Millisecond)
+			in := wsl.HelperReport{Idle: time.Duration(ms) * time.Millisecond}
+			if v, ok := r.Get("FullScreen"); ok {
+				in.FullScreen, in.FullScreenKnown = v == "True", v == "True" || v == "False"
+			}
+			s.P.Input(c.Session, in)
 		case KindControl:
 			name, _ := r.Get("Command")
 			if !busy.CompareAndSwap(false, true) {

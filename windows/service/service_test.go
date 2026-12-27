@@ -45,7 +45,7 @@ type fake struct {
 	restarts   []bool
 	stopped    bool // the distribution is stopped, so the next link starts a new boot
 	awake      bool
-	inputs     map[uint32]time.Duration
+	inputs     map[uint32]wsl.HelperReport
 	current    *fakeConn
 	ran        [][]string
 	settingsN  int
@@ -69,7 +69,7 @@ func (c *fakeConn) Wait() error                 { return <-c.done }
 
 func newFake(t *testing.T, conf string) *fake {
 	dir := t.TempDir()
-	f := &fake{t: t, inputs: map[uint32]time.Duration{}}
+	f := &fake{t: t, inputs: map[uint32]wsl.HelperReport{}}
 	f.places = wsl.Places{Conf: filepath.Join(dir, "win", "htc-fleet.conf"), Dir: filepath.Join(dir, "win", "config.d")}
 	f.lp = link.Paths{
 		Run:       filepath.Join(dir, "run"),
@@ -198,9 +198,9 @@ func (f *fake) Owner(*wsl.Settings) wsl.Owner {
 	return wsl.Owner{IdleSeconds: 600, Load: 0.25, Sessions: 1}
 }
 
-func (f *fake) Input(session uint32, idle time.Duration) {
+func (f *fake) Input(session uint32, r wsl.HelperReport) {
 	f.mu.Lock()
-	f.inputs[session] = idle
+	f.inputs[session] = r
 	f.mu.Unlock()
 }
 
@@ -457,9 +457,17 @@ func TestServiceControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the input", func() bool {
-		d := time.Duration(0)
-		f.get(func() { d = f.inputs[2] })
-		return d == 1500*time.Millisecond
+		var r wsl.HelperReport
+		f.get(func() { r = f.inputs[2] })
+		return r == wsl.HelperReport{Idle: 1500 * time.Millisecond}
+	})
+	if err := wsl.NewReport(KindInput).Set("IdleMs", "20").Set("FullScreen", "True").Encode(user.c); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "full screen", func() bool {
+		var r wsl.HelperReport
+		f.get(func() { r = f.inputs[2] })
+		return r == wsl.HelperReport{Idle: 20 * time.Millisecond, FullScreen: true, FullScreenKnown: true}
 	})
 }
 

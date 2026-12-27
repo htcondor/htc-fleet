@@ -158,6 +158,13 @@ func TestMeasureGPU(t *testing.T) {
 }
 
 func TestFullScreen(t *testing.T) {
+	// QUNS_NOT_PRESENT, BUSY, RUNNING_D3D_FULL_SCREEN, PRESENTATION_MODE,
+	// ACCEPTS_NOTIFICATIONS, QUIET_TIME, APP
+	for state, want := range map[uint32]bool{1: false, 2: true, 3: true, 4: true, 5: false, 6: false, 7: false} {
+		if FullScreenState(state) != want {
+			t.Errorf("QUERY_USER_NOTIFICATION_STATE %d: %v", state, !want)
+		}
+	}
 	quiet := Session{ID: 2, User: "alice", FullScreenKnown: true}
 	game := Session{ID: 3, User: "bob", FullScreen: true, FullScreenKnown: true}
 	silent := Session{ID: 4, User: "carol"}

@@ -44,8 +44,9 @@ type Platform interface {
 	Places() wsl.Places
 	// Owner is who uses the PC now.
 	Owner(s *wsl.Settings) wsl.Owner
-	// Input is a session's helper telling how long its user has been idle.
-	Input(session uint32, idle time.Duration)
+	// Input is a session's helper telling how long its user has been idle,
+	// and whether it shows a program full screen.
+	Input(session uint32, r wsl.HelperReport)
 	// Host is Windows' networks.
 	Host() (wsl.Host, error)
 	// Machine is what Windows knows of the PC.

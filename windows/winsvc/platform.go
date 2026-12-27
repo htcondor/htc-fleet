@@ -277,8 +277,8 @@ func (w *Platform) Leaving() {
 }
 
 // Input is a helper's report.
-func (w *Platform) Input(session uint32, idle time.Duration) {
-	w.tracker.input(session, idle, time.Now())
+func (w *Platform) Input(session uint32, r wsl.HelperReport) {
+	w.tracker.input(session, r, time.Now())
 }
 
 // Host is Windows' networks.

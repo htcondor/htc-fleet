@@ -77,12 +77,13 @@ func (t *tracker) refresh(now time.Time) ([]wsl.Session, error) {
 }
 
 // input is a helper's report.
-func (t *tracker) input(id uint32, idle time.Duration, now time.Time) {
+func (t *tracker) input(id uint32, r wsl.HelperReport, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if s, ok := t.sessions[id]; ok {
-		s.Input = now.Add(-idle)
+		s.Input = now.Add(-r.Idle)
 		s.Reported = now
+		s.FullScreen, s.FullScreenKnown = r.FullScreen, r.FullScreenKnown
 	}
 }
 
@@ -162,8 +163,9 @@ func startHelper(session uint32) (windows.Handle, error) {
 }
 
 // Helper is the command "session": it tells the service, each second, how
-// long the session's user has been idle. It ends when the service has been
-// gone a minute; the service starts it again.
+// long the session's user has been idle, and whether the session shows a
+// program full screen, which it looks at every 5 seconds. It ends when the
+// service has been gone a minute; the service starts it again.
 func Helper() error {
 	var since time.Time // when the service was last found gone
 	for {
@@ -188,6 +190,8 @@ func helperOnce() (connected bool, err error) {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
+	var full string // "True" or "False"; empty if it cannot be told
+	var looked time.Time
 	for {
 		last, err := lastInput()
 		if err != nil {
@@ -195,6 +199,15 @@ func helperOnce() (connected bool, err error) {
 		}
 		idle := uint32(tickCount64()) - last //nolint:gosec // GetLastInputInfo's ticks wrap at 2^32 ms; so does this
 		r := wsl.NewReport("input").Set("IdleMs", fmt.Sprint(idle))
+		if time.Since(looked) >= 5*time.Second {
+			looked, full = time.Now(), ""
+			if state, err := notificationState(); err == nil {
+				full = titleCase(wsl.FullScreenState(state))
+			}
+		}
+		if full != "" {
+			r.Set("FullScreen", full)
+		}
 		if err := r.Encode(f); err != nil {
 			return true, err
 		}
