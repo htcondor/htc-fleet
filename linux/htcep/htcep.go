@@ -37,7 +37,7 @@ const (
 
 // Federation is the federation whose objects the cache keeps.
 func Federation() string {
-	if f := os.Getenv("HTC_EP_FEDERATION"); f != "" {
+	if f, ok := os.LookupEnv("HTC_EP_FEDERATION"); ok {
 		return f
 	}
 	return "osg-htc.org"
