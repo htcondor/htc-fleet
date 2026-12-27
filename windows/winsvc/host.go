@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"strings"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -78,12 +76,8 @@ func watchHost(changed func()) (func(), error) {
 	return func() { _ = rc.Unregister(); _ = ac.Unregister() }, nil
 }
 
-// vmProcesses are the processes that run WSL's virtual machine, whose
-// processor time is the jobs', not the owner's.
-var vmProcesses = []string{"vmmem", "vmmemwsl", "vmwp.exe", "vmcompute.exe", "wslservice.exe", "wslhost.exe", "wsl.exe"}
-
-// loadMeter measures how many processors Windows keeps busy outside the
-// virtual machine.
+// loadMeter measures how many processors Windows keeps busy outside
+// htc-fleet's virtual machine.
 type loadMeter struct {
 	last     time.Time
 	lastBusy uint64 // all processors' busy time, 100 ns
@@ -91,20 +85,28 @@ type loadMeter struct {
 }
 
 // measure returns the load since the last call, or -1 the first time and
-// when it cannot be told.
-func (m *loadMeter) measure(now time.Time) float64 {
+// when it cannot be told. When the machine's processes are not known, it
+// leaves out every process that WSL's machines run as.
+func (m *loadMeter) measure(now time.Time, vm wsl.OurVM) float64 {
 	idle, kernel, user, err := systemTimes()
 	if err != nil {
 		return -1
 	}
 	busy := kernel + user - idle // kernel time includes idle time
-	vm := vmTimes()
-	defer func() { m.last, m.lastBusy, m.lastVM = now, busy, vm }()
+	pids := vm.PIDs
+	if vm.Problem != "" {
+		pids = map[uint32]bool{}
+		for _, p := range vm.ByName {
+			pids[p] = true
+		}
+	}
+	times := processTimes(pids)
+	defer func() { m.last, m.lastBusy, m.lastVM = now, busy, times }()
 	if m.last.IsZero() || busy < m.lastBusy {
 		return -1
 	}
 	var vmDelta uint64
-	for pid, t := range vm {
+	for pid, t := range times {
 		if before, ok := m.lastVM[pid]; ok && t >= before {
 			vmDelta += t - before
 		}
@@ -117,35 +119,17 @@ func (m *loadMeter) measure(now time.Time) float64 {
 	return max(0, owner/1e7/elapsed)
 }
 
-// vmTimes are the processor times of the virtual machine's processes.
-func vmTimes() map[uint32]uint64 {
+// processTimes are the processor times of some processes.
+func processTimes(pids map[uint32]bool) map[uint32]uint64 {
 	out := map[uint32]uint64{}
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return out
-	}
-	defer func() { _ = windows.CloseHandle(snap) }()
-	var e windows.ProcessEntry32
-	e.Size = uint32(unsafe.Sizeof(e))
-	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
-		name := strings.ToLower(windows.UTF16ToString(e.ExeFile[:]))
-		found := false
-		for _, v := range vmProcesses {
-			if name == v || strings.HasPrefix(name, "vmmem") {
-				found = true
-				break
-			}
-		}
-		if !found {
-			continue
-		}
-		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, e.ProcessID)
+	for pid := range pids {
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 		if err != nil {
 			continue
 		}
 		var c, x, k, u windows.Filetime
 		if windows.GetProcessTimes(h, &c, &x, &k, &u) == nil {
-			out[e.ProcessID] = ft(k) + ft(u)
+			out[pid] = ft(k) + ft(u)
 		}
 		_ = windows.CloseHandle(h)
 	}

@@ -133,7 +133,13 @@ The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists t
 | Battery power, with `ZYGOTE_WSL_ON_BATTERY = False` | jobs must leave |
 | A metered network: the internet connection's cost (WinRT `NetworkInformation`, or else `INetworkCostManager`) is fixed or variable, roaming, or near or over the data limit | no job starts |
 
-It also measures the processor time that Windows spends outside the virtual machine, as `OwnerLoad`: all processors' busy time less that of the processes `vmmem*`, `vmwp.exe`, `vmcompute.exe`, `wslservice.exe`, `wslhost.exe` and `wsl.exe`.
+It also measures the processor time that Windows spends outside htc-fleet's virtual machine, as `OwnerLoad`: all processors' busy time less that of htc-fleet's processes. They are found, every 5 seconds, by account, not by name, because the owner may run WSL, Docker Desktop, Windows Sandbox or Hyper-V machines of their own, whose processes have the same names:
+
+- WSL grants each virtual machine it starts access to the disks it attaches (`HcsGrantVmAccess`), which adds the machine's virtual account, `NT VIRTUAL MACHINE\<VM ID>` (a SID starting `S-1-5-83-1-`), to the disk's access control list. Those accounts on `C:\ProgramData\htc-fleet\wsl\ext4.vhdx` are htc-fleet's machines.
+- The machine's worker, `vmwp.exe`, runs as that account. Its memory process, `vmmem` or `vmmemWSL`, does too, or else has the worker as its parent.
+- Processes that run as `htc-fleet`, such as `wsl.exe`, are htc-fleet's; so are `vmcompute.exe` and `wslservice.exe`, which serve every machine.
+
+Without a running worker and memory process of ours, `OwnerLoad` leaves out the processes that every WSL machine runs as, by name (`vmmem*`, `vmwp.exe`, `wsl.exe`, `wslhost.exe`, `vmcompute.exe`, `wslservice.exe`), and the log says so. The GPU fails closed instead (see [The GPU](#the-gpu)).
 
 Every 5 seconds, and at once on a change, the service sends a report that `htc-wsl-link` writes to `/run/htc-wsl/owner`:
 
@@ -324,7 +330,7 @@ To find out on a Windows 11 PC, in this order:
 5. Whether `defaultVhdSize` applies to `wsl --import`.
 6. How long a new VPN's routes are reachable before `guard` blocks them.
 7. Whether `GetLastInputInfo` in a locked session sees input at the lock screen.
-8. Which processes hold the virtual machine's processor time on Windows 11 (the list above is a guess).
+8. Whether `vmwp.exe` and `vmmemWSL` of htc-fleet's machine run as its virtual account, and whether that account is on `ext4.vhdx` while it runs (WSL's source says so; Windows' behaviour is not documented): the log says when the machine's processes are not found.
 9. Whether the helper starts in a signed-in session from session 0 on `winsta0\default`.
 10. On a PC with an NVIDIA GPU, everything in [The GPU](#the-gpu): `/usr/lib/wsl` in htc-zygote's namespace, `--gpus` in Docker, `condor_gpu_discovery`, CUDA and Apptainer in a job.
 11. A test job, as `macmini/probe`, that tries interop, DrvFs, the LAN and the host from root in the distribution.

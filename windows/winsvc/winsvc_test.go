@@ -61,12 +61,39 @@ func TestReadMachine(t *testing.T) {
 
 func TestLoadMeter(t *testing.T) {
 	var m loadMeter
-	if l := m.measure(time.Now()); l != -1 {
+	self := wsl.OurVM{PIDs: map[uint32]bool{uint32(os.Getpid()): true}} //nolint:gosec // a PID
+	if l := m.measure(time.Now(), self); l != -1 {
 		t.Errorf("the first measure = %v", l)
 	}
 	time.Sleep(200 * time.Millisecond) // processor time has to pass
-	if l := m.measure(time.Now()); l < 0 {
+	if l := m.measure(time.Now(), self); l < 0 {
 		t.Errorf("load = %v", l)
+	}
+	if l := m.measure(time.Now(), wsl.OurVM{Problem: "unknown"}); l < 0 {
+		t.Errorf("load without the machine = %v", l)
+	}
+}
+
+// The runner has no htc-fleet machine: its processes are listed, with users,
+// and the machine is not found.
+func TestFindVM(t *testing.T) {
+	var l processLister
+	procs, err := l.list()
+	if err != nil || len(procs) < 10 {
+		t.Fatalf("%d processes: %v", len(procs), err)
+	}
+	users := 0
+	for _, p := range procs {
+		if p.User != "" {
+			users++
+		}
+	}
+	if users == 0 {
+		t.Error("no process's user was read")
+	}
+	vm := (&vmFinder{p: Paths{WSL: t.TempDir()}}).find()
+	if vm.Problem == "" {
+		t.Errorf("found a machine: %+v", vm)
 	}
 }
 
