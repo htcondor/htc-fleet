@@ -164,7 +164,7 @@ class Decide(unittest.TestCase):
 
     def test_an_old_report_says_nothing(self):
         text = "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
-        for uptime, want in ((110, [False, 70, None, 0.1] + [None] * 6), (200, [None] * 10)):
+        for uptime, want in ((110, [False, 70, None, 0.1] + [None] * 8), (200, [None] * 12)):
             with mock.patch.object(cs, "read", return_value=text), mock.patch.object(cs, "uptime", return_value=uptime):
                 self.assertEqual(list(probe.seen_by_watch().values()), want)
 
@@ -174,22 +174,36 @@ class GpuJobs(unittest.TestCase):
 
     LIMITS = {"IDLE_SECONDS": "900"}
 
+    SEEN = {"OwnerGPUIdleSeconds": 5000, "GPUMeasurementOK": True, "OwnerFullScreen": False}
+
     def test_what_cannot_be_seen_counts_as_use(self):
-        for seen in ({}, {"OwnerGPUIdleSeconds": 5000, "GPUMeasurementOK": None},
-                     {"OwnerGPUIdleSeconds": 5000, "GPUMeasurementOK": False},
-                     {"OwnerGPUIdleSeconds": None, "GPUMeasurementOK": True}):
+        for change in ({"OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None, "OwnerFullScreen": None},
+                       {"GPUMeasurementOK": None}, {"GPUMeasurementOK": False}, {"OwnerGPUIdleSeconds": None},
+                       {"OwnerFullScreen": None}):
+            seen = {**self.SEEN, **change}
             self.assertEqual(probe.gpu_jobs(seen, self.LIMITS), (False, True, "the owner's use of the GPU cannot be seen"), seen)
+        seen = {**self.SEEN, "GPUMeasurementOK": False, "GPUMeasurementReason": "the PC has 2 NVIDIA GPUs"}
+        self.assertEqual(probe.gpu_jobs(seen, self.LIMITS),
+                         (False, True, "the owner's use of the GPU cannot be seen: the PC has 2 NVIDIA GPUs"))
 
     def test_the_owners_use(self):
         for idle, want in ((10, (False, True, "the owner used the GPU 10 s ago")),
-                           (600, (False, False, "the owner used the GPU 10 min ago")),
-                           (901, (True, False, "the owner has not used the GPU for 15 min"))):
-            self.assertEqual(probe.gpu_jobs({"OwnerGPUIdleSeconds": idle, "GPUMeasurementOK": True}, self.LIMITS), want)
-        self.assertEqual(probe.gpu_jobs({"OwnerGPUIdleSeconds": 901, "GPUMeasurementOK": True}, {})[:2], (False, True))
+                           (59, (False, True, "the owner used the GPU 59 s ago")),
+                           (60, (False, False, "the owner used the GPU 1 min ago")),
+                           (899, (False, False, "the owner used the GPU 14 min ago")),
+                           (900, (True, False, "the owner has not used the GPU for 15 min"))):
+            self.assertEqual(probe.gpu_jobs({**self.SEEN, "OwnerGPUIdleSeconds": idle}, self.LIMITS), want)
+        self.assertEqual(probe.gpu_jobs(self.SEEN, {})[:2], (False, True))
 
-    def output(self, dxg, shared):
+    def test_full_screen(self):
+        """A program full screen keeps jobs with the GPU from starting; htc-wsl's idle time,
+        which it resets, makes them leave."""
+        self.assertEqual(probe.gpu_jobs({**self.SEEN, "OwnerFullScreen": True}, self.LIMITS),
+                         (False, False, "a program is full screen on Windows"))
+
+    def output(self, dxg, shared, gpu=""):
         report = ("OwnerPaused = False\nOwnerIdleSeconds = 4000\nOwnerGpuProcs = 0\nOwnerLoad = 0.1\n"
-                  "HostMemAvailableMb = 9000\nTime = 100\n")
+                  "HostMemAvailableMb = 9000\n" + gpu + "Time = 100\n")
         files = {cs.SHARED + "/owner": report, cs.LIMITS: f"SHARE_GPU = {shared}\n"}
         env = {"IDLE_SECONDS": "900", "OWNER_DISK_MB": "1", "START_FREE_MB": "1", "EVICT_FREE_MB": "1",
                "HURRY_FREE_MB": "1", "JOB_NETWORK": "none"}
@@ -210,6 +224,14 @@ class GpuJobs(unittest.TestCase):
             out = self.output(dxg, shared)
             self.assertNotIn("GpuJobs", out)
             self.assertTrue(out.endswith("\n-\n"))
+
+    def test_windows_says_why(self):
+        out = self.output(True, "true", 'GPUMeasurementOK = False\nGPUMeasurementReason = a "quoted" \\ reason\n')
+        self.assertIn('\nGpuJobsReason = "the owner\'s use of the GPU cannot be seen: a \\"quoted\\" \\\\ reason"\n', out)
+        self.assertNotIn("GPUMeasurementReason", out)
+        out = self.output(True, "true", "OwnerGPUIdleSeconds = 1000\nGPUMeasurementOK = True\nOwnerFullScreen = False\n")
+        self.assertIn("GpuJobsMayStart = True\nGpuJobsMustLeave = False\n", out)
+        self.assertIn("\nOwnerFullScreen = False\n", out)
 
 
 class FarEnd(unittest.TestCase):

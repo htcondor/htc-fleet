@@ -174,6 +174,8 @@ class Report(unittest.TestCase):
 class WindowsOwner(unittest.TestCase):
     """In WSL, the owner is the one Windows reports."""
 
+    NO_GPU = dict.fromkeys(watch.GPU_FIELDS)
+
     def owner(self, text, now=100.0, wsl=True):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "htc-wsl", "owner")
@@ -192,26 +194,45 @@ class WindowsOwner(unittest.TestCase):
         text = ("OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nNetworkMetered = True\n"
                 "Sessions = 1\nTime = 95.5\n")
         self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 600, "OwnerLoad": 0.25, "OwnerOnBattery": False,
-                                            "NetworkMetered": True, "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None})
+                                            "NetworkMetered": True, **self.NO_GPU})
 
     def test_the_owners_use_of_the_gpu(self):
-        """What htc-wsl is to report of the owner's use of the GPU, when it measures it."""
+        """What htc-wsl reports of the owner's use of the GPU flows through."""
         base = "OwnerIdleSeconds = 600\nTime = 99\n"
-        for lines, idle, ok in (("OwnerGPUIdleSeconds = 1834\nGPUMeasurementOK = True\n", 1834, True),
-                                ("OwnerGPUIdleSeconds = 0\nGPUMeasurementOK = False\n", 0, False),
-                                ("OwnerGPUIdleSeconds = -1\nGPUMeasurementOK = true\n", None, None),
-                                ("", None, None)):
+        measured = ("GPUMeasurementOK = True\nOwnerGPUIdleSeconds = 1834\nOwnerFullScreen = False\n"
+                    "GPUTotalMemoryMB = 12288\nOwnerGPULoad = 0.07\nOwnerGPULoadPeak = 0.31\nOwnerGPUVideoLoad = 0.00\n"
+                    "OwnerGPUMemoryMB = 612\nFleetGPUMemoryMB = 3000\n")
+        got = self.owner(base + measured)
+        self.assertEqual({k: got[k] for k in watch.GPU_FIELDS},
+                         {"OwnerGPUIdleSeconds": 1834, "GPUMeasurementOK": True, "GPUMeasurementReason": None,
+                          "OwnerFullScreen": False, "OwnerGPULoad": 0.07, "OwnerGPULoadPeak": 0.31,
+                          "OwnerGPUVideoLoad": 0.0, "OwnerGPUMemoryMB": 612, "FleetGPUMemoryMB": 3000,
+                          "GPUTotalMemoryMB": 12288})
+        doubt = ("GPUMeasurementOK = False\nGPUMeasurementReason = the PC has no NVIDIA GPU\n")
+        got = self.owner(base + doubt)
+        self.assertEqual((got["GPUMeasurementOK"], got["GPUMeasurementReason"], got["OwnerGPUIdleSeconds"]),
+                         (False, "the PC has no NVIDIA GPU", None))
+        for lines in ("OwnerGPUIdleSeconds = -1\nGPUMeasurementOK = true\nOwnerFullScreen = yes\n", ""):
             got = self.owner(base + lines)
-            self.assertEqual((got["OwnerGPUIdleSeconds"], got["GPUMeasurementOK"]), (idle, ok), lines)
+            self.assertEqual((got["OwnerGPUIdleSeconds"], got["GPUMeasurementOK"], got["OwnerFullScreen"]),
+                             (None, None, None), lines)
 
     def test_undefined_values(self):
         text = "OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"
         self.assertEqual(self.owner(text), {"OwnerIdleSeconds": 0, "OwnerLoad": None, "OwnerOnBattery": True,
-                                            "NetworkMetered": None, "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None})
+                                            "NetworkMetered": None, **self.NO_GPU})
+
+    def test_what_cannot_be_told(self):
+        """A PC that lends no GPU does not log the GPU's values as unknown."""
+        values = {"OwnerIdleSeconds": 5, "OwnerLoad": None, **self.NO_GPU, "GPUMeasurementOK": False}
+        self.assertEqual(watch.cannot_tell(values), ["OwnerLoad"])
+        values.update(GPUMeasurementOK=True, OwnerGPUIdleSeconds=5)
+        self.assertIn("OwnerFullScreen", watch.cannot_tell(values))
+        self.assertNotIn("OwnerGPUIdleSeconds", watch.cannot_tell(values))
 
     def test_missing_old_or_from_the_future_is_unknown(self):
         unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None,
-                   "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None}
+                   **self.NO_GPU}
         for text in (None, "OwnerIdleSeconds = 600\nTime = 80\n", "OwnerIdleSeconds = 600\nTime = 101\n",
                      "OwnerIdleSeconds = 600\n", "OwnerIdleSeconds = 600\nTime = soon\n"):
             self.assertEqual(self.owner(text), unknown, text)

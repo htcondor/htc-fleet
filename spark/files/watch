@@ -8,7 +8,7 @@ In WSL the owner is on Windows, whose report, /run/htc-wsl/owner, says how long 
 been idle, how busy they keep the processors, whether the PC runs on its battery, and
 whether its network is metered. Elsewhere htc-zygote says whether the network is metered.
 nvidia-smi in WSL cannot see Windows' processes, so the owner's use of a GPU that Windows
-lends is for Windows to report too.
+lends is for Windows to report too: GPU_FIELDS.
 
 HostUtcOffset is the machine's time zone now, in seconds east of UTC, from the copy of
 /etc/localtime that htc-zygote keeps.
@@ -218,36 +218,49 @@ def owner_idle():
     return min(idles)
 
 
+# What htc-wsl reports of the owner's use of the GPU that Windows lends, and how each reads.
+# Without GPUMeasurementOK = True the rest may be missing, and GPUMeasurementReason says why.
+GPU_FIELDS = {"OwnerGPUIdleSeconds": "int", "GPUMeasurementOK": "bool", "GPUMeasurementReason": "text",
+              "OwnerFullScreen": "bool", "OwnerGPULoad": "float", "OwnerGPULoadPeak": "float",
+              "OwnerGPUVideoLoad": "float", "OwnerGPUMemoryMB": "int", "FleetGPUMemoryMB": "int",
+              "GPUTotalMemoryMB": "int"}
+
+
+def parse(kind, text):
+    """A value of Windows' report, or None if it is missing or not of its kind."""
+    if kind == "int":
+        return int(text) if re.fullmatch(r"\d+", text) else None
+    if kind == "float":
+        return float(text) if re.fullmatch(r"\d+(\.\d+)?", text) else None
+    if kind == "bool":
+        return {"True": True, "False": False}.get(text)
+    return text if text not in ("", "undefined") else None
+
+
 def windows_owner(now=None):
     """In WSL, what Windows says of its owner; None elsewhere. A report that is missing or
-    old leaves everything unknown.
-
-    TODO: htc-wsl does not measure the owner's use of the GPU yet. It is to add
-    OwnerGPUIdleSeconds, seconds since the owner last used the GPU, and GPUMeasurementOK,
-    whether it can tell, to its report. Until then both are unknown, and owner-probe starts
-    no job with the GPU."""
+    old leaves everything unknown."""
     if not os.path.isdir(os.path.dirname(WINDOWS)):
         return None
     text = read(WINDOWS) or ""
     values = dict(re.findall(r"^(\w+) = (.*)$", text, re.M))
-    unknown = {"OwnerIdleSeconds": None, "OwnerLoad": None, "OwnerOnBattery": None, "NetworkMetered": None,
-               "OwnerGPUIdleSeconds": None, "GPUMeasurementOK": None}
+    kinds = {"OwnerIdleSeconds": "int", "OwnerLoad": "float", "OwnerOnBattery": "bool", "NetworkMetered": "bool",
+             **GPU_FIELDS}
     if now is None:
         now = float((read("/proc/uptime") or "0").split()[0])
     try:
         if not 0 <= now - float(values.get("Time", "")) < FRESH:
-            return unknown
+            return dict.fromkeys(kinds)
     except ValueError:
-        return unknown
-    idle, load = values.get("OwnerIdleSeconds", ""), values.get("OwnerLoad", "")
-    gpu_idle = values.get("OwnerGPUIdleSeconds", "")
-    flag = {"True": True, "False": False}
-    return {"OwnerIdleSeconds": int(idle) if re.fullmatch(r"\d+", idle) else None,
-            "OwnerLoad": float(load) if re.fullmatch(r"\d+(\.\d+)?", load) else None,
-            "OwnerOnBattery": flag.get(values.get("OwnerOnBattery")),
-            "NetworkMetered": flag.get(values.get("NetworkMetered")),
-            "OwnerGPUIdleSeconds": int(gpu_idle) if re.fullmatch(r"\d+", gpu_idle) else None,
-            "GPUMeasurementOK": flag.get(values.get("GPUMeasurementOK"))}
+        return dict.fromkeys(kinds)
+    return {name: parse(kind, values.get(name, "")) for name, kind in kinds.items()}
+
+
+def cannot_tell(values):
+    """The values that are unknown, for the log. Without a measurement of the GPU,
+    GPUMeasurementReason says why, and its values are left out."""
+    gpu_off = values.get("GPUMeasurementOK") is not True
+    return sorted(k for k, v in values.items() if v is None and not (gpu_off and k in GPU_FIELDS))
 
 
 def report(values):
@@ -316,7 +329,7 @@ def main():
         line = presence.update(values, time.monotonic())
         if line:
             print("watch: " + line, flush=True)
-        unknown = sorted(k for k, v in values.items() if v is None)
+        unknown = cannot_tell(values)
         if unknown != said:
             print("watch: cannot tell: " + ", ".join(unknown) if unknown else "watch: everything can be seen",
                   flush=True)
