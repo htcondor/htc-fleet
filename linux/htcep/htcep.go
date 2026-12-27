@@ -212,8 +212,8 @@ func Log(name, text string) {
 	if err != nil {
 		return
 	}
-	defer f.Close()
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
+	_ = f.Close()
 }
 
 var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)

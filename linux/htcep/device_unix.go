@@ -17,5 +17,5 @@ func deviceOf(path string) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return uint64(st.Dev), true //nolint:unconvert // int32 on darwin
+	return uint64(st.Dev), true //nolint:unconvert,gosec // int32 on darwin; a device number is never negative
 }
