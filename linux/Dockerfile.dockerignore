@@ -1,0 +1,15 @@
+*
+!go.mod
+!go.sum
+!api
+!internal
+!linux
+!macmini
+!policy
+!release
+!version
+linux/tests
+linux/files/*
+!linux/files/gpu-args
+!linux/files/seccomp.json
+**/node_modules

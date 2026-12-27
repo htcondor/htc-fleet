@@ -1,5 +1,8 @@
-# One image for every component of the release: HTCondor, the hook and the docker wrapper,
-# the owner watcher and the firewall guard.
+# One image for every component of the release: HTCondor, and htc-ep, which is the guard, the
+# owner watcher, the docker wrapper, HTCondor's hooks and the rest. Build it from the top of the
+# repository:
+#
+#   docker build -f linux/Dockerfile .
 #
 # htc-ccb and htc-ccb-vpn come from a golang-ccb release. Without CCB_VERSION the image has
 # neither, and the release with the VPN does not work.
@@ -8,6 +11,13 @@
 # pelican-server comes from a Pelican release. Without PELICAN_VERSION the image has none, and
 # there is no cache. pelican.env has the values.
 #   --build-arg PELICAN_VERSION=1.2.3 --build-arg PELICAN_SHA256_ARM64=... --build-arg PELICAN_SHA256_AMD64=...
+
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+ARG TARGETARCH
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -o /out/htc-ep ./linux/cmd/htc-ep
 
 FROM docker.io/htcondor/execute@sha256:76efa5f4aa04936f2d8e322a45b68adbb8b22f681e9fef5c0c4e8a7c6aa1ae8b AS htcondor
 
@@ -50,7 +60,15 @@ FROM htcondor
 RUN dnf -y install --setopt=install_weak_deps=False iproute nftables skopeo && dnf clean all && rm -rf /var/cache/dnf
 COPY --from=ccb /ccb/ /usr/local/bin/
 COPY --from=pelican /pelican/ /usr/local/bin/
-COPY files/ /usr/local/lib/htc-ep/
+COPY --from=go /out/htc-ep /usr/local/bin/htc-ep
+COPY linux/files/ /usr/local/lib/htc-ep/
+# Each program by the name that releases and HTCondor's configuration run it as.
+# linux/cmd/htc-ep's test checks that this is every program.
+RUN set -eu; \
+    for p in cache cache-reserve docker ep evict firewall guard logs owner-probe pelican_plugin \
+             prepare-job report run-sif self-test vpn-check watch; do \
+        ln -s /usr/local/bin/htc-ep "/usr/local/lib/htc-ep/$p"; \
+    done
 # The accounts that jobs run under get user numbers that nobody on the host has: the base
 # image starts at 1000, which is the owner's.
 RUN set -eu; \
