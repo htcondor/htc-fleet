@@ -27,7 +27,6 @@ const (
 	rtaTable    = 15
 	rtnUnicast  = 1
 	scopeLink   = 253
-	tableMain   = 254
 	rtmsgLen    = 12
 	rtnhLen     = 8
 	ifinfoLen   = 16
@@ -247,16 +246,16 @@ func parseAddr(b []byte) (farEnd, bool, error) {
 // and the far ends of its point-to-point addresses. links are the interfaces
 // by index. Each way a route goes is judged by its interface: one that is
 // point-to-point, of a kind that is a tunnel (tun and tap, WireGuard, GRE and
-// so on), or that is not in links, is a tunnel. Only the gateways of the
-// default routes of the main table are next hops. A gateway through a tunnel
-// is never one, nor, for IPv4, is its address through any interface, nor is
-// a far end; they are refused.
+// so on), or that is not in links, is a tunnel. Only the gateways of ways,
+// the routes that the kernel chooses for the internet after its policy rules,
+// are next hops. A gateway through a tunnel is never one, nor, for IPv4, is
+// its address through any interface, nor is a far end; they are refused.
 // Routes through a tunnel lead to Tunnelled, those that also go another way
 // to Multipath too, and none to a network the host is on. A route to a far end
 // alone, or to link-local or multicast addresses, does not count as leading
 // through a tunnel. An IPv6 gateway on an interface without a name is left
 // out.
-func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
+func networkOf(routes, ways []route, links map[int32]link, ends []farEnd) Network {
 	var n Network
 	tunnel := func(index int32) bool {
 		l, ok := links[index]
@@ -267,10 +266,9 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 		isEnd[e.addr] = true
 		n.Refused = append(n.Refused, e.addr)
 	}
-	var gateways, gateways6 []Gateway
+	gateways, gateways6 := n.wayOut(ways, tunnel, links, through)
 	for _, r := range routes {
 		v4 := r.dst.Addr().Is4()
-		leads := r.kind == rtnUnicast && r.table == tableMain && r.dst.Bits() == 0
 		var names []string
 		tunnelled := false
 		for _, h := range r.hops {
@@ -281,18 +279,9 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 					names = append(names, l.name)
 				}
 			}
-			name := links[h.ifindex].name
-			switch {
-			case !h.addr.IsValid():
-			case t:
+			if t && h.addr.IsValid() {
 				through[h.addr] = true
 				n.Refused = append(n.Refused, h.addr)
-			case !leads:
-				// Only a default route's gateway is a way out
-			case v4:
-				gateways = append(gateways, Gateway{Interface: name, Addr: h.addr})
-			case name != "":
-				gateways6 = append(gateways6, Gateway{Interface: name, Addr: h.addr})
 			}
 		}
 		if r.kind != rtnUnicast {
@@ -325,6 +314,31 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 		*list = slices.Compact(*list)
 	}
 	return n
+}
+
+// wayOut gives the gateways of the unicast routes of ways, IPv4 and IPv6,
+// other than those reached through a tunnel, which it notes as through and
+// refused.
+func (n *Network) wayOut(ways []route, tunnel func(int32) bool, links map[int32]link, through map[netip.Addr]bool) (gateways, gateways6 []Gateway) {
+	for _, r := range ways {
+		if r.kind != rtnUnicast {
+			continue
+		}
+		for _, h := range r.hops {
+			name := links[h.ifindex].name
+			switch {
+			case !h.addr.IsValid():
+			case tunnel(h.ifindex):
+				through[h.addr] = true
+				n.Refused = append(n.Refused, h.addr)
+			case h.addr.Is4():
+				gateways = append(gateways, Gateway{Interface: name, Addr: h.addr})
+			case name != "":
+				gateways6 = append(gateways6, Gateway{Interface: name, Addr: h.addr})
+			}
+		}
+	}
+	return gateways, gateways6
 }
 
 // tunnelled notes a unicast route that goes through a tunnel, by the names

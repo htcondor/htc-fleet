@@ -297,7 +297,7 @@ func TestPointToPoint(t *testing.T) {
 // end, as htc-ccb-vpn's are, changes nothing in the rules.
 func TestFarEndOnly(t *testing.T) {
 	links := map[int32]link{2: {"lan0", 0x1002, ""}, 7: {"ccb0", iffPtP | 0x1, "tun"}}
-	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: tableMain, hops: []hop{{2, addr("203.0.113.254")}}},
+	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{2, addr("203.0.113.254")}}},
 		{dst: pfx("203.0.113.0/24"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 2}}}}
 	compile := func(n Network) *Rules {
 		spec := sparkSpec()
@@ -308,9 +308,9 @@ func TestFarEndOnly(t *testing.T) {
 		}
 		return r
 	}
-	before := compile(networkOf(routes, links, nil))
+	before := compile(networkChosen(routes, links, nil))
 	routes = append(routes, route{dst: pfx("10.77.0.2/32"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 7}}})
-	after := compile(networkOf(routes, links, []farEnd{{7, addr("10.77.0.2")}}))
+	after := compile(networkChosen(routes, links, []farEnd{{7, addr("10.77.0.2")}}))
 	if !slices.Equal(after.Gateways, []netip.Addr{addr("203.0.113.254")}) || !slices.Equal(after.Gateways, before.Gateways) {
 		t.Errorf("Gateways %v, before %v", after.Gateways, before.Gateways)
 	}

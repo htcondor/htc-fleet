@@ -143,14 +143,9 @@ func waysOf(probes []netip.Addr) ([]Route, error) {
 	return out, nil
 }
 
-// noRoute are the errors with which the kernel says that no route leads to
-// an address: none at all, or one that refuses it (unreachable, prohibit,
-// blackhole).
-var noRoute = []syscall.Errno{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, syscall.EINVAL, syscall.ESRCH}
-
 // ask sends a request that is not a dump and gives the payload of the
-// kernel's answer of answerType, or none if the kernel answers with one of
-// noRoute.
+// kernel's answer of answerType, or none if the kernel answers that no route
+// leads there, as nets.NoRoute says.
 func ask(what string, requestType uint16, request []byte, answerType uint16) ([]byte, error) {
 	c, err := dial()
 	if err != nil {
@@ -181,7 +176,7 @@ func ask(what string, requestType uint16, request []byte, answerType uint16) ([]
 				if code == 0 {
 					continue
 				}
-				if slices.Contains(noRoute, code) {
+				if nets.NoRoute(code) {
 					return nil, nil
 				}
 				return nil, fmt.Errorf("asking for the %s: %w", what, code)

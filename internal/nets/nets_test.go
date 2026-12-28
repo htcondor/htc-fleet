@@ -16,8 +16,11 @@ package nets
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -61,5 +64,11 @@ func TestRouteQuery(t *testing.T) {
 		if !a.Is6() || !netip.MustParsePrefix("2000::/3").Contains(a) {
 			t.Errorf("%v", a)
 		}
+	}
+}
+
+func TestNoRoute(t *testing.T) {
+	if !NoRoute(fmt.Errorf("asking: %w", syscall.ENETUNREACH)) || NoRoute(syscall.EPERM) || NoRoute(errors.New("x")) || NoRoute(nil) {
+		t.Error("NoRoute")
 	}
 }

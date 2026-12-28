@@ -482,7 +482,10 @@ line, each with the hash of the one before. Older files are compressed.
   treated as the LAN: the networks the host is directly on through it are
   refused, and those behind its gateway are reached.
 - A zone's containers leave only through one of the host's gateways: those of
-  the default routes of the main routing table. A gateway counts only on the
+  the routes that the kernel chooses, after its policy rules, for a handful of
+  addresses across the internet, so a default route in another table that a
+  rule leads to counts, and one that wg-quick's rules pass over does not.
+  The routing policy is followed as it changes. A gateway counts only on the
   interface that leads to it, over IPv4 and IPv6. Without an IPv6 one,
   only the zone's exceptions leave over IPv6. Each way a route goes is
   judged by its interface: a gateway reached through a zone's bridge, a

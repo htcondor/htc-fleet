@@ -132,13 +132,13 @@ func ParsePorts(list []string) ([]Port, error) {
 // lead out of the machine (tun and tap, WireGuard, GRE and so on), or one the
 // host does not list.
 type Network struct {
-	// Gateways are the IPv4 gateways of the main table's default routes,
-	// that a zone may leave through, with the interface each is reached
+	// Gateways are the IPv4 gateways of the routes that the kernel chooses
+	// for the internet, after its policy rules, that a zone may leave through, with the interface each is reached
 	// through. None is reached through a tunnel, nor is any reached through
 	// one too, nor is any a far end of a point-to-point address.
 	Gateways []Gateway
-	// Gateways6 are the IPv6 gateways of the main table's default routes,
-	// that a zone may leave through, with the interface each is reached
+	// Gateways6 are the IPv6 gateways of the routes that the kernel chooses
+	// for the internet, that a zone may leave through, with the interface each is reached
 	// through, other than a tunnel.
 	Gateways6 []Gateway
 	// Refused are the gateways, IPv4 and IPv6, reached through a tunnel, and

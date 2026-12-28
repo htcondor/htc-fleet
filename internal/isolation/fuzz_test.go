@@ -72,7 +72,7 @@ func FuzzParseRoute(f *testing.F) {
 			}
 		}
 		links := map[int32]link{1: {"lo", iffLoopback, ""}, 2: {"lan0", 0, ""}, 3: {"eth1", 0, "bridge"}, 4: {"tun0", iffPtP, "tun"}, 5: {"tap0", 0x1002, "tun"}}
-		n := networkOf([]route{r}, links, []farEnd{{4, addr("10.8.0.1")}, {4, addr("fe80::8")}})
+		n := networkChosen([]route{r}, links, []farEnd{{4, addr("10.8.0.1")}, {4, addr("fe80::8")}})
 		checkNetwork(t, n)
 	})
 }

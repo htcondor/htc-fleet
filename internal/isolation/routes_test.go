@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/mdlayher/netlink"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // routeMsg makes an RTM_NEWROUTE payload.
@@ -23,6 +25,30 @@ func routeMsg(t testing.TB, family, dstLen, scope, kind uint8, attrs []netlink.A
 		b = append(b, a...)
 	}
 	return b
+}
+
+// networkChosen is networkOf where the kernel chooses as kernelChooses says.
+func networkChosen(routes []route, links map[int32]link, ends []farEnd) Network {
+	return networkOf(routes, kernelChooses(routes), links, ends)
+}
+
+// kernelChooses are the routes that a kernel with no policy rules but the
+// main table's chooses for nets.Probes4 and nets.Probes6: for each, the
+// first of the main table's routes with the longest prefix that holds it.
+func kernelChooses(routes []route) []route {
+	var out []route
+	for _, p := range slices.Concat(nets.Probes4, nets.Probes6) {
+		best := -1
+		for i, r := range routes {
+			if r.table == 254 && r.dst.Contains(p) && (best < 0 || r.dst.Bits() > routes[best].dst.Bits()) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			out = append(out, routes[best])
+		}
+	}
+	return out
 }
 
 // routeTable makes an RTM_NEWROUTE payload for a unicast default route of
@@ -162,7 +188,7 @@ func TestNetworkOf(t *testing.T) {
 	ends := []farEnd{{5, addr("128.105.82.1")}, {7, addr("10.77.0.2")}, {8, addr("2001:db8:9::1")}}
 	routes = append(routes, route{dst: pfx("10.77.0.2/32"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 7}}},
 		route{dst: pfx("fe80::/64"), kind: rtnUnicast, hops: []hop{{ifindex: 8}}}, route{dst: pfx("10.77.0.1/32"), kind: 2, scope: 254, hops: []hop{{ifindex: 7}}})
-	n := networkOf(routes, links, ends)
+	n := networkChosen(routes, links, ends)
 	if want := []Gateway{{"lan0", addr("203.0.113.254")}}; !slices.Equal(n.Gateways, want) {
 		t.Errorf("Gateways = %v, want %v: those of the main table's default routes, none through a tunnel, and no far end", n.Gateways, want)
 	}
@@ -188,7 +214,7 @@ func TestNetworkOf(t *testing.T) {
 	}
 	// Without the default route through eth1, the one through tun0 is bare
 	// too: no zone leaves through it.
-	if n := networkOf(slices.DeleteFunc(slices.Clone(routes), func(r route) bool { return r.dst.Bits() == 0 && r.hops[0].ifindex == 3 }), links, nil); !n.BareDefault {
+	if n := networkChosen(slices.DeleteFunc(slices.Clone(routes), func(r route) bool { return r.dst.Bits() == 0 && r.hops[0].ifindex == 3 }), links, nil); !n.BareDefault {
 		t.Error("a default route through a point-to-point interface is not bare")
 	}
 	if !n.BareDefault {
@@ -199,7 +225,7 @@ func TestNetworkOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := networkOf([]route{r}, links, nil); !n.BareDefault || len(n.OnLink) != 0 || len(n.Tunnelled) != 0 {
+	if n := networkChosen([]route{r}, links, nil); !n.BareDefault || len(n.OnLink) != 0 || len(n.Tunnelled) != 0 {
 		t.Errorf("an IPv6 default route without a gateway: %+v", n)
 	}
 	// A multipath default route with a hop through a tunnel
@@ -208,7 +234,7 @@ func TestNetworkOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := networkOf([]route{r}, links, nil); !n.BareDefault || !slices.Equal(n.Multipath, []netip.Prefix{pfx("0.0.0.0/0")}) ||
+	if n := networkChosen([]route{r}, links, nil); !n.BareDefault || !slices.Equal(n.Multipath, []netip.Prefix{pfx("0.0.0.0/0")}) ||
 		!slices.Equal(n.Gateways, []Gateway{{"lan0", addr("203.0.113.254")}}) || !slices.Equal(n.Refused, []netip.Addr{addr("10.8.0.1")}) {
 		t.Errorf("a multipath default route with a hop through a tunnel: %+v", n)
 	}
@@ -219,8 +245,55 @@ func TestNetworkOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := networkOf([]route{r}, links, ends); len(n.Gateways) != 0 {
+	if n := networkChosen([]route{r}, links, ends); len(n.Gateways) != 0 {
 		t.Errorf("a far end through the LAN is a gateway: %v", n.Gateways)
+	}
+}
+
+// TestTheRoutesTheKernelChooses: only the gateways of the routes that the
+// kernel chooses for the internet lead out, whatever table they are in, and
+// none through a tunnel.
+func TestTheRoutesTheKernelChooses(t *testing.T) {
+	links := map[int32]link{2: {"lan0", 0x1002, ""}, 3: {"eth0", 0x1043, ""}, 5: {"tun0", iffPtP | 0x1080, "tun"},
+		10: {"wg0", iffPtP | 0x1, "wireguard"}, 12: {"tap0", 0x1002, "tun"}}
+	lanDefault := route{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{2, addr("192.168.1.1")}}}
+	for _, c := range []struct {
+		name         string
+		routes, ways []route
+		want         []Gateway
+		want6        []Gateway
+	}{
+		// Docker Desktop's VM: no default route in the main table; policy
+		// rules lead to table 2's
+		{"a default route of another table", []route{
+			{dst: pfx("192.168.65.0/24"), kind: rtnUnicast, scope: scopeLink, table: 254, hops: []hop{{ifindex: 3}}},
+			{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 2, hops: []hop{{3, addr("192.168.65.1")}}},
+			{dst: pfx("::/0"), kind: rtnUnicast, table: 2, hops: []hop{{3, addr("fdc4:f303:9324::1")}}},
+		}, []route{
+			{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 2, hops: []hop{{3, addr("192.168.65.1")}}},
+			{dst: pfx("::/0"), kind: rtnUnicast, table: 2, hops: []hop{{3, addr("fdc4:f303:9324::1")}}},
+		}, []Gateway{{"eth0", addr("192.168.65.1")}}, []Gateway{{"eth0", addr("fdc4:f303:9324::1")}}},
+		// wg-quick: all unmarked traffic goes to table 51820, past the main
+		// table's default route
+		{"wg-quick", []route{lanDefault, {dst: pfx("0.0.0.0/0"), kind: rtnUnicast, scope: scopeLink, table: 51820, hops: []hop{{ifindex: 10}}}},
+			[]route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, scope: scopeLink, table: 51820, hops: []hop{{ifindex: 10}}}}, nil, nil},
+		{"a full tunnel", []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{5, addr("10.8.0.1")}}}, lanDefault},
+			[]route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{5, addr("10.8.0.1")}}}}, nil, nil},
+		{"0.0.0.0/1 and 128.0.0.0/1", []route{
+			{dst: pfx("0.0.0.0/1"), kind: rtnUnicast, scope: scopeLink, table: 254, hops: []hop{{ifindex: 5}}},
+			{dst: pfx("128.0.0.0/1"), kind: rtnUnicast, scope: scopeLink, table: 254, hops: []hop{{ifindex: 5}}}, lanDefault,
+		}, []route{
+			{dst: pfx("0.0.0.0/1"), kind: rtnUnicast, scope: scopeLink, table: 254, hops: []hop{{ifindex: 5}}},
+			{dst: pfx("128.0.0.0/1"), kind: rtnUnicast, scope: scopeLink, table: 254, hops: []hop{{ifindex: 5}}},
+		}, nil, nil},
+		{"a tap VPN", []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{12, addr("10.8.0.1")}}}, lanDefault},
+			[]route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{12, addr("10.8.0.1")}}}}, nil, nil},
+		{"a route that refuses", []route{lanDefault}, []route{{dst: pfx("0.0.0.0/0"), kind: 6, table: 254, hops: []hop{{}}}}, nil, nil},
+	} {
+		n := networkOf(c.routes, c.ways, links, nil)
+		if !slices.Equal(n.Gateways, c.want) || !slices.Equal(n.Gateways6, c.want6) {
+			t.Errorf("%s: %v %v, want %v %v", c.name, n.Gateways, n.Gateways6, c.want, c.want6)
+		}
 	}
 }
 

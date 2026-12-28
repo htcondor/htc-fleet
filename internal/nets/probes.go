@@ -16,7 +16,10 @@ package nets
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
+	"slices"
+	"syscall"
 )
 
 // Probes4 and Probes6 are addresses on the internet, one in each eighth of
@@ -46,6 +49,19 @@ const (
 	rtaDst       = 1
 	rtmFFibMatch = 0x2000 // RTM_F_FIB_MATCH
 )
+
+// noRoute are the errors with which the kernel answers RouteQuery when no
+// route leads to the address: none at all, one that refuses it
+// (unreachable, prohibit, blackhole), or a family that is turned off.
+var noRoute = []syscall.Errno{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, syscall.EINVAL, syscall.ESRCH,
+	syscall.EAFNOSUPPORT}
+
+// NoRoute is whether an answer to RouteQuery says that no route leads to the
+// address.
+func NoRoute(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && slices.Contains(noRoute, errno)
+}
 
 // RouteQuery is the payload of an RTM_GETROUTE request for the route that
 // the kernel chooses for traffic that this machine sends to dst, without a
