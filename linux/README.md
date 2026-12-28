@@ -188,8 +188,9 @@ and the query part of URLs.
 The pool token needs the identity `EP@POOL` and only the `ADVERTISE_STARTD`
 authorization.
 
-The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
-(`oci`: `.sif` images run as Docker images), `JobNetwork`, `JobsReason`, which says why it takes
+The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, which is
+`True` if self-test converted a `.sif` image, `SifMethod` (`oci`: `.sif`
+images run as Docker images), `JobNetwork`, `JobsReason`, which says why it takes
 jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
 `unseen`, `memory`, `disk`, `load`, `schedule`, `fault`, `vpn` and `draining`, and
 `JobsBlockedReason`, the reasons of those categories that come first: a
@@ -215,9 +216,15 @@ the same path. Objects that need a token, and those larger than a quarter of the
 cache, are downloaded without it. The machine's owner can read what is cached.
 
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
-and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip or
-zstd, and not encrypted; an `osdf://` one whose checksum the cache gives is
-downloaded only if the machine has not converted it before. `container_target_dir` works with `.sif` images, as with Apptainer. These do not work: images in private registries, images in
+and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip,
+zstd, xz or lz4, not encrypted, and of at most 4M files and directories. An
+`osdf://` one whose MD5 the cache gives is downloaded only if the machine has
+not converted it before; the download counts against the job's disk while it
+lasts, and the converted image against no job's. Its job gets an entry in
+`/etc/passwd` and `/etc/group`, `APPTAINER_CONTAINER` and `APPTAINER_NAME`,
+as with Apptainer; `docker_override_entrypoint` runs the executable through
+Apptainer's action, as `apptainer exec` does. `container_target_dir` works
+with `.sif` images, as with Apptainer. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
 `condor_ssh_to_job`, `condor_chirp`, jobs' own transfer plugins, and
 pre- and post-commands.

@@ -60,22 +60,50 @@ they neither replace nor remove the owner's.
 
 **`.sif` images** become Docker images, and their jobs run as any other job's:
 no FUSE, user namespaces or mounts. `sif-image` reads the image's SquashFS
-partition and writes a `docker load` archive of one layer, with
-`/.singularity.d/actions/exec` as the entrypoint and the job's directory as
-`HOME`, as Apptainer gives them. Device nodes are left out, and setuid and
-setgid bits cleared. The image is converted when the starter creates the
-job's container, and named by its content, so a later job with the same image
-starts from it:
+partition, compressed with gzip, zstd, xz or lz4, and writes a `docker load`
+archive of one layer, with the job's directory as `HOME`, as Apptainer gives
+it. Device nodes are left out, and setuid and setgid bits cleared. An image
+with `/.singularity.d/actions/exec` and a shell starts through
+`/.singularity.d/htc-ep/start`, which adds the job's user and group to
+`/etc/passwd` and `/etc/group`, named by the job's `Owner`, and then runs the
+action; the layer makes those two files writable by any user. The job gets
+`APPTAINER_CONTAINER`, `APPTAINER_NAME` and their `SINGULARITY_` equivalents.
+With `docker_override_entrypoint`, the image keeps its entrypoint and the
+executable comes first in the command, as with `apptainer exec`.
 
-- A file in the job's directory is read by a container of the release's image,
-  as the slot user and without a network, and named by its SHA-256.
+The image is converted when the starter creates the job's container, and
+named by its content, so a later job with the same image starts from it.
+`sif-image` runs in a container of the release's image, as the slot user,
+without a network, within the job's CPU set or CPU shares, or two CPUs if
+the starter gives neither, and with memory for the number of inodes in the
+image's superblock: 256 MiB and 1 KiB for each, `GOMEMLIMIT` just below it.
+An image of more than 4M inodes is refused. A file system may have at most
+8 MiB in one directory listing and 256 MiB of paths; names in a directory
+must be sorted and listed once, no two directories may share a listing, and
+files may share whole blocks but not parts of blocks.
+
+- A file in the job's directory is converted there, after a smaller container
+  reads its superblock, and named by its SHA-256.
 - An `osdf://` or `pelican://osg-htc.org/` image is not downloaded by
-  `pelican_plugin` if the cache gives its checksum (crc32c or MD5). The image
-  is named by the object's path and that checksum. If no image of that name is
-  on the machine, `docker` downloads the object through the cache in `ep`,
-  checks the checksum, and converts it; with an image of the same SHA-256 it
-  only names it again. Blocks already in the layer are freed from the
-  downloaded file as the conversion goes.
+  `pelican_plugin` if the cache gives its MD5. The image is named by the
+  object's path and that MD5. If no image of that name is on the machine,
+  `docker` downloads the object through the cache in `ep`, or with HTCondor's
+  plugin with an environment of its own, into the job's directory, where it
+  counts against the job's disk; it checks the MD5, and the crc32c if the
+  cache gives one, and converts the object there. With an image of the same
+  SHA-256 it only names it again. Blocks already in the layer are freed from
+  the downloaded file as the conversion goes, on a file system that can. An
+  object of which the cache gives only a crc32c is downloaded by
+  `pelican_plugin` and converted as a file.
+- A converted image, which every job with the same image shares, counts
+  against no job's disk, as a downloaded registry image does not.
+
+A bad image, one of more than 4M inodes and one compressed with lzo or lzma
+is refused, and the job held. A conversion that runs out of memory or disk,
+fails in Docker or takes more than an hour fails as well, unless the machine
+has a fault: then the job waits, as any job does, for the startd to evict it.
+A conversion's container is removed however the conversion ends, and the
+images of one that failed after `docker load` took its archive.
 
 A job's `container_target_dir`, which `docker` reads from the ad in the
 job's directory, mounts the directory there as well; the job starts there,
@@ -83,7 +111,8 @@ and `HOME`, its command and the environment variables that name the directory
 name it there instead, as HTCondor's Singularity support does.
 
 `self-test` checks, when `ep` starts, that a container made the way a job's is
-starts and can be killed.
+starts and can be killed. It converts a small image as a job's `.sif` image is
+converted, without loading it, and `HasSIF` is `True` only if that works.
 
 **The GPU** goes to the job through `--gpus all`, so that it gets the driver's
 libraries as well as the devices. On a machine without a GPU, the containers
