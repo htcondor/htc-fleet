@@ -29,11 +29,20 @@ def mem_available_mb():
     return None
 
 
+def mem_total_mb():
+    for line in (cs.read("/proc/meminfo") or "").splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) // 1024
+    return None
+
+
 def floor_mb():
+    """KillFreeMemory, or without it 6144 MB, but no more than a 16th of the machine's memory."""
     try:
         return int(cs.limits()["KILL_FREE_MB"])
     except (KeyError, ValueError):
-        return 6144
+        total = mem_total_mb()
+        return 6144 if total is None else min(6144, max(256, total // 16))
 
 
 def kill_starters():
@@ -67,14 +76,14 @@ def kill_containers():
 def main():
     low = False
     while True:
-        free = mem_available_mb()
-        if free is not None and free < floor_mb():
+        free, floor = mem_available_mb(), floor_mb()
+        if free is not None and free < floor:
             # Again every second while memory is short, in case something has just started.
             killed = kill_starters()
             contained = kill_containers()
             if not low:
                 cs.log("MemoryLog", f"{free} MB of memory left; killed {killed} processes"
-                       f"{' and the jobs containers' if contained else ''}")
+                       f"{' and the jobs containers' if contained else ''} (KillFreeMemory: {floor} MB)")
             low = True
         else:
             low = False
