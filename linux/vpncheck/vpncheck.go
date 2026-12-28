@@ -17,14 +17,19 @@
 // not, no job starts and a running one leaves. While the broker is not
 // registered with the one at the other end, no job starts.
 //
-// With USE_OUTBOUND_CCB it also sees whether the pool's CCB has given this
-// machine an address, and that the daemons get it.
+// With USE_OUTBOUND_CCB it also sees whether the daemons have an address
+// that the pool's CCB gave this machine: whether the shared port that runs
+// now has written one with a CCB ID where the daemons take their address
+// from. Until it has, the shared port is told to write it again. HTCondor's
+// CCB and the broker keep a machine's CCB ID when they start again, so the ID
+// seldom changes while the machine runs, and when it does the shared port
+// writes the new address within 5 minutes.
 //
-// Both are read from the logs of the broker and of the shared port, from the
-// start of each log's rotation to the other name and on: what a log says
-// counts only if the process that writes it, now running, wrote it, so that
-// neither what a process said before it stopped nor what one said before the
-// container started again counts.
+// Whether the broker is registered is read from its log, from the start of
+// the log's rotation to the other name and on. What the log says counts only
+// if the broker that runs now wrote it, so that neither what a broker said
+// before it stopped nor what one said before the container started again
+// counts.
 package vpncheck
 
 import (
@@ -35,7 +40,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,20 +71,19 @@ var (
 var (
 	state = regexp.MustCompile(`msg="(?:(\*\* CCB starting|upstream registration dropped)|inside CCB registered upstream` +
 		`|upstream registration resumed|upstream assigned this CCB a new tunnel contact)`)
-	registration = regexp.MustCompile(`CCBListener: registered with CCB server .* as ccbid ([^ \t\n\r\f\v]+)|STARTING UP`)
-	myAddress    = regexp.MustCompile(`(?m)^MyAddress = "<(.*)>"$`)
-	// The times of the broker's lines and of HTCondor's
+	myAddress = regexp.MustCompile(`(?m)^MyAddress = "<(.*)>"$`)
+	// brokerTime is the time of a line of the broker's.
 	brokerTime = regexp.MustCompile(`(?:^|\s)time=(\S+)`)
-	stampTime  = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}`)
 )
 
-// The processes that write the logs, as /proc names them
+// The processes that write the broker's log and the shared port's address,
+// as /proc names them
 const (
 	brokerName     = "htc-ccb"
 	sharedPortName = "condor_shared_p"
 )
 
-// slack is how much sooner than a process started a line of its may seem to
+// slack is how much sooner than a process started what it wrote may seem to
 // have been written: the times are to the second.
 const slack = 2 * time.Second
 
@@ -125,21 +128,20 @@ func startedIn(proc, name string) (time.Time, bool) {
 	return newest, found
 }
 
-// current is whether a line written at a time was written by the process of
-// a name that runs now.
+// current is whether what was written at a time was written by the process
+// of a name that runs now.
 func current(at time.Time, name string) bool {
 	since, ok := started(name)
 	return ok && !at.IsZero() && !at.Before(since.Add(-slack))
 }
 
-// timeOf is when a line of the broker's, or of HTCondor's, was written, or
-// the zero time.
+// timeOf is when a line of the broker's was written, or the zero time.
 func timeOf(line string) time.Time {
-	if m := brokerTime.FindStringSubmatch(line); m != nil {
-		t, _ := time.Parse(time.RFC3339Nano, m[1])
-		return t
+	m := brokerTime.FindStringSubmatch(line)
+	if m == nil {
+		return time.Time{}
 	}
-	t, _ := time.ParseInLocation("01/02/06 15:04:05", stampTime.FindString(line), time.Local)
+	t, _ := time.Parse(time.RFC3339Nano, m[1])
 	return t
 }
 
@@ -234,52 +236,37 @@ func (e *farEnd) update() bool {
 }
 
 // The shared port is told to reconfigure at once, then after first, then
-// twice as long each time up to longest, until the daemons have the address
-// or the CCB gives another.
+// twice as long each time up to longest, until the daemons have an address
+// from the pool's CCB.
 const (
 	first   = 30.0
 	longest = 600.0
 )
 
-// poolCCB is whether the daemons have the address that the pool's CCB gave
+// poolCCB is whether the daemons have an address that the pool's CCB gave
 // this machine.
 type poolCCB struct {
-	history
-	ccbid  string
-	at     time.Time // when the shared port said so
 	clock  func() float64
 	told   *float64
 	wait   float64
 	reload func()
 }
 
-func newPoolCCB(path string, clock func() float64) *poolCCB {
-	return &poolCCB{history: newHistory(path), clock: clock, wait: first, reload: func() {
-		cmd := exec.CommandContext(context.Background(), "pkill", "-HUP", "-x", "condor_shared_p")
+func newPoolCCB(clock func() float64) *poolCCB {
+	return &poolCCB{clock: clock, wait: first, reload: func() {
+		cmd := exec.CommandContext(context.Background(), "pkill", "-HUP", "-x", sharedPortName)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		_ = cmd.Run()
 	}}
 }
 
 func (p *poolCCB) update() bool {
-	for _, line := range p.lines() {
-		m := registration.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		ccbid := m[1]
-		if ccbid != p.ccbid {
+	if fi, err := os.Stat(sharedPortAd); err == nil && current(fi.ModTime(), sharedPortName) {
+		ad, _ := htcep.Read(sharedPortAd)
+		if m := myAddress.FindStringSubmatch(ad); m != nil && namesCCBID(m[1]) {
 			p.told, p.wait = nil, first
+			return true
 		}
-		p.ccbid, p.at = ccbid, timeOf(line)
-	}
-	if p.ccbid == "" || !current(p.at, sharedPortName) {
-		return false
-	}
-	ad, _ := htcep.Read(sharedPortAd)
-	if m := myAddress.FindStringSubmatch(ad); m != nil && holds(unquote(m[1]), p.ccbid) {
-		p.told, p.wait = nil, first
-		return true
 	}
 	now := p.clock()
 	if p.told == nil || now-*p.told >= p.wait {
@@ -292,15 +279,11 @@ func (p *poolCCB) update() bool {
 	return false
 }
 
-// holds is whether an address names a CCB ID: followed by & or a space, or
-// at its end.
-func holds(address, ccbid string) bool {
-	for i := 0; i+len(ccbid) <= len(address); i++ {
-		if !strings.HasPrefix(address[i:], ccbid) {
-			continue
-		}
-		rest := address[i+len(ccbid):]
-		if rest == "" || rest == "\n" || rest[0] == '&' || rest[0] == ' ' {
+// namesCCBID is whether an address, without its angle brackets, has a CCB ID.
+func namesCCBID(address string) bool {
+	_, params, _ := strings.Cut(address, "?")
+	for param := range strings.SplitSeq(params, "&") {
+		if name, value, _ := strings.Cut(param, "="); name == "CCBID" && value != "" {
 			return true
 		}
 	}
@@ -337,7 +320,7 @@ func Main([]string) int {
 	start := time.Now()
 	clock := func() float64 { return time.Since(start).Seconds() }
 	far := newFarEnd(filepath.Join(htcep.Logs, "CcbLog"))
-	pool := newPoolCCB(filepath.Join(htcep.Logs, "SharedPortLog"), clock)
+	pool := newPoolCCB(clock)
 	outbound, readAt := false, math.Inf(-1)
 	for {
 		if clock()-readAt >= 60 {
@@ -355,12 +338,4 @@ func Main([]string) int {
 		}
 		time.Sleep(5 * time.Second)
 	}
-}
-
-// unquote replaces each %xx escape by the byte it stands for, if all can be.
-func unquote(s string) string {
-	if u, err := url.PathUnescape(s); err == nil {
-		return u
-	}
-	return s
 }

@@ -71,65 +71,71 @@ func TestFollowsTheBrokersLog(t *testing.T) {
 const ad = "RequestsFailed = 1\nMyAddress = \"<10.92.0.4:9618?%saddrs=10.92.0.4-9618&alias=spark&noUDP>\"\n" +
 	"SharedPortCommandSinfuls = \"<10.92.0.4:9618?alias=spark>\"\n"
 
-func sharedPort(t *testing.T) string {
+const given = "CCBID=192.0.2.1:9618%3faddrs%3d192.0.2.1-9618%26alias%3dcm%26noUDP%26sock%3dcollector#1&PrivNet=spark-1&"
+
+// sharedPort has the shared port write its ad, with what goes into its
+// address, at a time.
+func sharedPort(t *testing.T, params string, at time.Time) {
 	t.Helper()
-	dir := t.TempDir()
-	before := sharedPortAd
-	sharedPortAd = filepath.Join(dir, "ad")
-	t.Cleanup(func() { sharedPortAd = before })
-	return dir
+	if err := os.WriteFile(sharedPortAd, []byte(fmt.Sprintf(ad, params)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sharedPortAd, at, at); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func TestTheDaemonsGetTheAddressThatTheCCBGave(t *testing.T) {
-	given := func(number int) string {
-		return fmt.Sprintf(ad, fmt.Sprintf("CCBID=192.0.2.1:9618%%3faddrs%%3d192.0.2.1-9618%%26alias%%3dcm%%26noUDP%%26sock%%3dcollector#%d", number)+
-			"&PrivNet=spark-1&")
-	}
-	runningSince(t, time.Unix(1, 0))
-	dir := sharedPort(t)
-	told := false
-	pool := newPoolCCB(filepath.Join(dir, "SharedPortLog"), func() float64 { return 0 })
-	pool.reload = func() { told = true }
-	defer pool.log.Close()
-	registered := "CCBListener: registered with CCB server cm.example.org as ccbid 192.0.2.1:9618?addrs=192.0.2.1-9618&alias=cm&noUDP&sock=collector#"
-	// What the log says, the address that the daemons see, whether they can
-	// be reached, whether the shared port is told
+func sharedPortAt(t *testing.T) {
+	t.Helper()
+	before := sharedPortAd
+	sharedPortAd = filepath.Join(t.TempDir(), "ad")
+	t.Cleanup(func() { sharedPortAd = before })
+}
+
+func TestTheDaemonsGetAnAddressFromTheCCB(t *testing.T) {
+	began := time.Date(2026, 12, 19, 19, 45, 15, 0, time.UTC)
+	runningSince(t, began)
+	sharedPortAt(t)
+	told := 0
+	pool := newPoolCCB(func() float64 { return 0 })
+	pool.reload = func() { told++ }
+	// What the shared port wrote and when, whether the daemons can be
+	// reached, whether the shared port is told
 	for _, c := range []struct {
-		text, ad   string
+		params     string
+		at         time.Time
 		want, told bool
 	}{
-		{"** condor_shared_port (CONDOR_SHARED_PORT) STARTING UP", "", false, false},
-		{"CCBListener: connection to CCB server cm.example.org failed", fmt.Sprintf(ad, ""), false, false},
-		{registered + "1", fmt.Sprintf(ad, ""), false, true},
-		{"", given(1), true, false},
-		{registered + "1", given(1), true, false},
-		{registered + "12", given(1), false, true},
-		{registered + "1", given(12), false, true},
-		{"** condor_shared_port (CONDOR_SHARED_PORT) STARTING UP", given(1), false, false},
+		{"", time.Time{}, false, true}, // nothing written
+		{"", began.Add(time.Second), false, false},
+		{given, began.Add(time.Minute), true, false},
+		{given, began.Add(-time.Hour), false, true}, // by the shared port before
+		{"CCBID=&", began.Add(time.Minute), false, false},
+		{"XCCBID=a#1&", began.Add(time.Minute), false, false},
+		{given, began.Add(2 * time.Minute), true, false},
 	} {
-		appendTo(t, filepath.Join(dir, "SharedPortLog"), "12/19/26 19:45:15 "+c.text+"\n")
-		if c.ad != "" {
-			if err := os.WriteFile(sharedPortAd, []byte(c.ad), 0o600); err != nil {
-				t.Fatal(err)
-			}
+		if c.at.IsZero() {
+			_ = os.Remove(sharedPortAd)
+		} else {
+			sharedPort(t, c.params, c.at)
 		}
-		told = false
-		if got := pool.update(); got != c.want || told != c.told {
-			t.Errorf("%s: %v, told %v", c.text, got, told)
+		was := told
+		if got := pool.update(); got != c.want || (told > was) != c.told {
+			t.Errorf("%q at %v: %v, told %v", c.params, c.at, got, told > was)
 		}
+	}
+	runningSince(t, time.Time{})
+	if pool.update() {
+		t.Error("reachable without a shared port")
 	}
 }
 
 func TestTheSharedPortIsToldLessOften(t *testing.T) {
 	runningSince(t, time.Unix(1, 0))
-	dir := sharedPort(t)
-	if err := os.WriteFile(sharedPortAd, []byte(fmt.Sprintf(ad, "")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	appendTo(t, filepath.Join(dir, "SharedPortLog"), "12/19/26 19:45:15 CCBListener: registered with CCB server cm as ccbid 192.0.2.1:9618#1\n")
+	sharedPortAt(t)
+	sharedPort(t, "", time.Unix(2, 0))
 	now := 0.0
-	pool := newPoolCCB(filepath.Join(dir, "SharedPortLog"), func() float64 { return now })
-	defer pool.log.Close()
+	pool := newPoolCCB(func() float64 { return now })
 	var told []float64
 	for ; now < 400; now += 5 {
 		called := false
@@ -143,6 +149,21 @@ func TestTheSharedPortIsToldLessOften(t *testing.T) {
 	}
 	if !slices.Equal(told, []float64{0, 30, 90, 210}) {
 		t.Error(told)
+	}
+	sharedPort(t, given, time.Unix(3, 0))
+	if !pool.update() || pool.told != nil || pool.wait != first {
+		t.Error("not as at first once reachable")
+	}
+}
+
+func TestNamesCCBID(t *testing.T) {
+	for address, want := range map[string]bool{
+		"10.0.0.1:9618?" + given + "addrs=x": true, "10.0.0.1:9618?addrs=x&CCBID=a#1": true, "10.0.0.1:9618?CCBID=": false,
+		"10.0.0.1:9618?addrs=x&alias=CCBID=a": false, "10.0.0.1:9618": false, "CCBID=a#1": false,
+	} {
+		if got := namesCCBID(address); got != want {
+			t.Errorf("%q: %v", address, got)
+		}
 	}
 }
 
@@ -171,28 +192,6 @@ func TestWhatADriverAnswers(t *testing.T) {
 	} {
 		if got := implementsDriver([]byte(body)); got != want {
 			t.Errorf("%s: %v", body, got)
-		}
-	}
-}
-
-func TestUnquote(t *testing.T) {
-	for in, want := range map[string]string{
-		"abc": "abc", "a%20b": "a b", "%3f%3D%26": "?=&", "%": "%", "%zz": "%zz", "%e2%82%ac": "\u20ac",
-	} {
-		if got := unquote(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestHolds(t *testing.T) {
-	for _, c := range []struct {
-		address, ccbid string
-		want           bool
-	}{{"a#1&b", "a#1", true}, {"a#12&b", "a#1", false}, {"x a#1", "a#1", true}, {"a#1 x", "a#1", true}, {"a#1\n", "a#1", true},
-		{"a#1\n\n", "a#1", false}, {"a#12 a#1", "a#1", true}, {"", "a", false}} {
-		if got := holds(c.address, c.ccbid); got != c.want {
-			t.Errorf("%q %q: %v", c.address, c.ccbid, got)
 		}
 	}
 }
@@ -250,29 +249,6 @@ func TestWhatTheBrokerSaidBeforeItStarted(t *testing.T) {
 	appendTo(t, path, brokerLine(began.Add(61*time.Second), "inside CCB registered upstream"))
 	if !e.update() {
 		t.Error("not connected")
-	}
-}
-
-func TestWhatTheSharedPortSaidBeforeItStarted(t *testing.T) {
-	dir := sharedPort(t)
-	began := time.Date(2026, 12, 19, 19, 45, 15, 0, time.Local)
-	stamp := func(at time.Time) string { return at.Format("01/02/06 15:04:05 ") }
-	registered := "CCBListener: registered with CCB server cm as ccbid 192.0.2.1:9618#1\n"
-	appendTo(t, filepath.Join(dir, "SharedPortLog.old"), stamp(began)+registered)
-	appendTo(t, filepath.Join(dir, "SharedPortLog"), stamp(began.Add(time.Hour))+"Something else\n")
-	if err := os.WriteFile(sharedPortAd, []byte(fmt.Sprintf(ad, "CCBID=192.0.2.1:9618#1&")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runningSince(t, began.Add(-time.Minute))
-	pool := newPoolCCB(filepath.Join(dir, "SharedPortLog"), func() float64 { return 0 })
-	defer pool.log.Close()
-	pool.reload = func() { t.Error("told") }
-	if !pool.update() {
-		t.Error("not reachable after the log was rotated")
-	}
-	runningSince(t, began.Add(time.Hour)) // started again, and has yet to register
-	if pool.update() {
-		t.Error("reachable at the address it had before")
 	}
 }
 
