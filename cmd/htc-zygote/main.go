@@ -288,7 +288,14 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		}
 	}
 	if notice := setup.Stale(); notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
-		a.SetNotice(refresh(ctx, a.Log(), notice, setup.RefreshOutside, setup.Stale))
+		a.SetNotice(refresh(ctx, a.Log(), notice, func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) }, setup.Stale))
+	}
+	// From where an earlier version put it, the program moved; systemd runs it
+	// from its new place, in its own domain under SELinux.
+	moved := os.Getenv("NOTIFY_SOCKET") != "" && setup.Moved(self, os.Args[0])
+	if moved {
+		a.Log().Info("starting again from where the program now is; containers keep running")
+		a.StartAgain()
 	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
@@ -321,7 +328,9 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	a.Log().Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
 	if a.Replaced() {
-		slog.Info("a new version is in place; containers keep running")
+		if !moved {
+			slog.Info("a new version is in place; containers keep running")
+		}
 		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
 			slog.Warn("could not keep the streams of jobs' containers for the next run", "error", err)
 		}

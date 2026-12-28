@@ -326,7 +326,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	a.sampler.finish()
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
 	a.logs.close()
-	if ctx.Err() != nil && !a.engine.replaced {
+	if ctx.Err() != nil && !a.engine.replaced && !a.engine.again {
 		// The components are gone, and so are their sockets.
 		a.engine.jobs.Close()
 		// Whoever comes next may be long in coming.
@@ -376,6 +376,8 @@ func (a *Agent) whyStopped(ctx context.Context) string {
 	switch {
 	case a.engine.replaced:
 		return "to start a new version; containers keep running"
+	case a.engine.again:
+		return "to start again from where the program now is; containers keep running"
 	case ctx.Err() == nil:
 		return "to start again; containers keep running"
 	}

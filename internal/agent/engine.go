@@ -209,6 +209,7 @@ type engine struct {
 	info      *docker.Info
 	tokens    tokenKeeper
 	replaced  bool // a new version of this program is in place
+	again     bool // the program is to be started again before it begins
 	// isolating are the plans whose isolation is kept, the goal's first.
 	isolating []*plan
 }
@@ -266,6 +267,13 @@ func (e *engine) wake() {
 // run works until ctx ends, then stops every component before it returns. If
 // leave is closed instead, it returns at once and leaves them running.
 func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
+	if e.again {
+		if ctx.Err() == nil {
+			close(e.ended)
+			return
+		}
+		e.again = false // asked to stop, it stops everything
+	}
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	isolating := make(chan struct{})
 	defer func() {

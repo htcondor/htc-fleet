@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	program     = "/usr/local/lib/htc-zygote/htc-zygote"
+	program     = "/opt/htc-zygote/bin/htc-zygote"
 	hostImage   = "zyg-host-test"
 	machineCA   = "/usr/local/share/ca-certificates/zyg.crt"
 	machineConf = "/etc/htc-zygote/config.json"
@@ -201,7 +201,7 @@ func TestHost(t *testing.T) {
 	if out, err := m.install(s); err == nil || !strings.Contains(out, "nothing was installed") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if out := m.sh("ls -d /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/htc-zygote 2>/dev/null || true"); out != "" {
+	if out := m.sh("ls -d /opt/htc-zygote /usr/local/sbin/htc-zygote /etc/htc-zygote 2>/dev/null || true"); out != "" {
 		t.Errorf("left %s", out)
 	}
 
@@ -419,7 +419,7 @@ func TestPackage(t *testing.T) {
 	if out, err := m.try("cmp " + machineConf + " /var/lib/htc-zygote/settings.json"); err != nil {
 		t.Errorf("the copy of the settings: %v %s", err, out)
 	}
-	if out, err := m.try("ls /usr/local/lib/htc-zygote /usr/local/sbin/htc-zygote /etc/systemd/system/htc*"); err == nil {
+	if out, err := m.try("ls /opt/htc-zygote /usr/local/sbin/htc-zygote /etc/systemd/system/htc*"); err == nil {
 		t.Errorf("files beside the package's: %s", out)
 	}
 	enroll(t, s, "exec", m.name, "htc-zygote", "enroll")

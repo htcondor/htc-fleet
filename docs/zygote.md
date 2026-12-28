@@ -17,6 +17,14 @@ machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
 Run the same line again to upgrade.
 
+With SELinux, the installer gives `/opt/htc-zygote/bin` the labels of the
+policy, `bin_t`, and systemd runs the agent as `unconfined_service_t`; a
+package's `/usr/sbin/htc-zygote` is `bin_t` too. Earlier versions of the
+installer put the program in `/usr/local/lib/htc-zygote`, which the policy
+labels `lib_t`. systemd then runs the agent as `init_t`, which may connect
+neither to Docker nor to the service. Running the installer again moves the
+program.
+
 ### From a package
 
 The service's Add a machine page offers RPM and deb packages, for x86_64 and
@@ -525,13 +533,23 @@ the owner resumes. The release's epoch counts only once it is good.
 An agent that the installer put in place updates itself when the service passes
 on a signed update. Containers keep running. The new version has two starts of
 up to two minutes to reach Docker and the service; otherwise the shell script
-`/usr/local/lib/htc-zygote/guard`, which systemd runs before each start, puts the
+`/opt/htc-zygote/bin/guard`, which systemd runs before each start, puts the
 previous version back.
 
 An update replaces the program only. Once it works, it has `systemd-run`
 rewrite a unit, slice or guard of another version. If that fails, it goes on
 with the old ones and reports, as a problem with its installation, that the
 installer must be run again. The update counts as installed either way.
+
+An update that works in `/usr/local/lib/htc-zygote`, where earlier versions of
+the installer put the program, moves there: the rewrite copies the program to
+`/opt/htc-zygote/bin`, labels it, rewrites the units, guard and command, and
+deletes `/usr/local/lib/htc-zygote`. The agent then exits, and systemd starts it
+from `/opt/htc-zygote/bin`; containers keep running. The installer, run over
+such an installation, does the same, and leaves in `/usr/local/lib/htc-zygote`
+a link to the new program for the agent that runs from there; the reload that
+follows starts the new program through it, which then has systemd start it
+again. The next installation, or `remove`, deletes the link.
 
 An agent from a deb or RPM is left to the package manager, which upgrades it
 from the service's repository, until its owner, or staff, turns on automatic
@@ -590,7 +608,7 @@ it is installed.
 | `/etc/htc-zygote/config.json` | Settings of earlier releases, if the administrator has any |
 | `/var/lib/htc-zygote/` | Service and release keys that `install` kept in JSON, host key, state, pool token, audit trail, logs and activity that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
-| `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
+| `/opt/htc-zygote/bin/` | Program, previous version, guard, and the state of an update on trial |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
 | `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |
 
