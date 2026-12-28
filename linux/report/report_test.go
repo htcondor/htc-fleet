@@ -560,3 +560,40 @@ func TestJobValuesThatCannotBe(t *testing.T) {
 		t.Errorf("%v, %v", jobs, err)
 	}
 }
+
+func TestLongValuesFit(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	slots := fmt.Sprintf(`[{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20, "JobsBlockedBy": "owner", "JobsBlockedReason": %q}]`, long)
+	fake(t, startdAnswers{slots: ptr(slots)}, ptr(ready), "")
+	movedPath = filepath.Join(t.TempDir(), "bytes-moved.json")
+	var many []job
+	for i := range list {
+		many = append(many, testJob(strings.Repeat("a", 128), fmt.Sprintf("%d.0", i), strings.Repeat("p", 128)))
+	}
+	historyOf = func() (int64, int64, []job) { return most, most, many }
+	for _, values := range [][]field{report(time.Now().Add(limit)),
+		{{"JobsDone", int64(most)}, {"JobsCut", int64(most)}, {"BytesIn", int64(most)}, {"BytesOut", int64(most)},
+			{"CpusBusy", int64(most)}, {"GpusBusy", int64(most)}, {"JobsBlockedBy", long + "\r\x00"}, {"JobsReason", long}, {"Jobs", many}}} {
+		text := strings.Join(lines(values), "\n") + "\n"
+		got, err := release.ParseReport(text)
+		if err != nil || len(text) > room || len(got.Jobs) == 0 || len(got.JobsReason) > release.MaxReason ||
+			!strings.HasSuffix(got.JobsReason, "...") || strings.ContainsAny(text, "\r\x00") {
+			t.Errorf("%d bytes, %d jobs, %d bytes of reason, %v", len(text), len(got.Jobs), len(got.JobsReason), err)
+		}
+	}
+}
+
+func TestTheVPNInTime(t *testing.T) {
+	r := newReporter(t)
+	fake(t, startdAnswers{}, ptr(""), "")
+	movedPath = r.moved
+	unblock := make(chan struct{})
+	defer close(unblock)
+	vpnWaiting = func() string { <-unblock; return "" }
+	began := time.Now()
+	got := values(report(time.Now().Add(200 * time.Millisecond)))
+	if got["JobsBlockedBy"] != "vpn" || got["JobsReason"] != "waiting for the VPN: its settings could not be read in time" ||
+		time.Since(began) > 2*time.Second {
+		t.Errorf("%v after %v", got, time.Since(began))
+	}
+}
