@@ -231,7 +231,7 @@ func TestTheReport(t *testing.T) {
 	}
 	b, _ := os.ReadFile(report) //nolint:gosec // below the test's directory
 	_, rest, _ := strings.Cut(string(b), "\n")
-	if !strings.HasPrefix(string(b), "Time = ") || rest != `BlockedNets = "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,`+
+	if !strings.HasPrefix(string(b), "Time = ") || rest != `BlockedNets = "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,`+
 		`172.16.0.0/12,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4"`+"\n"+
 		`Gateways = "203.0.113.253,203.0.113.254"`+"\n" {
 		t.Error(string(b))

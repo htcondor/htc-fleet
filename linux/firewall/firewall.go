@@ -37,10 +37,11 @@
 // ipvlan or veth interface, so that the tun, tap and WireGuard interfaces of
 // VPNs never count, nor do kinds that are not known here; the far end of a
 // point-to-point address never counts. A network that a route spreads over a
-// tunnel and another way is refused outright. The gateways are the only list, and one that is missing
-// refuses traffic rather than letting it through. guard keeps it current. The
-// private, shared and reserved ranges are refused wherever they lead. The
-// exceptions come before all of that.
+// tunnel and another way is refused outright. The gateways are the only
+// list, and one that is missing refuses traffic rather than letting it
+// through. guard keeps it current. The private, shared and reserved ranges,
+// and the cloud's services for virtual machines, are refused wherever they
+// lead. The exceptions come before all of that.
 //
 // In WSL, the only gateway is Windows, which passes traffic on to its own
 // networks too. There Windows' report, /run/htc-wsl/host, lists the networks
@@ -77,9 +78,13 @@ const (
 // release's.
 var eps = []string{"htc-ep0", "chtc-ep0"}
 
-// private are never reachable, whatever the routes say.
+// private are never reachable, whatever the routes say: the private, shared
+// and reserved ranges, and the cloud's own services for a virtual machine.
+// Those are at 169.254.169.254 on most clouds (AWS, Google, Azure, Oracle and
+// others), and at 168.63.129.16 on Azure, which is a public address. IPv6,
+// where AWS's are also at fd00:ec2::254, is dropped altogether.
 var private = mustNetworks("0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
+	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "168.63.129.16/32")
 
 func mustNetworks(texts ...string) []netip.Prefix {
 	out := make([]netip.Prefix, len(texts))

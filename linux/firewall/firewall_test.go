@@ -717,10 +717,11 @@ func TestTheBrokerIsReachedAtItsPublicAddressesOnly(t *testing.T) {
 	}
 }
 
-func TestTheReservedRangesAreRefused(t *testing.T) {
+func TestTheReservedRangesAndTheCloudsServicesAreRefused(t *testing.T) {
 	_, lines := rules(t, rulesCase{})
 	blocked := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "elements = { 0.0.0.0/8") })]
-	for _, n := range []string{"0.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "10.0.0.0/8", "100.64.0.0/10"} {
+	for _, n := range []string{"0.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "10.0.0.0/8", "100.64.0.0/10",
+		"169.254.0.0/16", "168.63.129.16/32"} {
 		if !strings.Contains(blocked, n) {
 			t.Error(n)
 		}
@@ -897,7 +898,7 @@ table inet htc_ep {
         type ipv4_addr
         flags interval
         auto-merge
-        elements = { 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, 168.63.129.16/32 }
     }
     # The gateways of the main table's default routes, not through a tunnel, with the
     # interface they lead out of
