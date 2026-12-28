@@ -17,6 +17,7 @@ package preparejob
 import (
 	"errors"
 	"maps"
+	"net"
 	"net/netip"
 	"regexp"
 	"strconv"
@@ -40,6 +41,7 @@ type run struct {
 	settings map[string]string
 	blocked  string
 	unready  bool
+	failure  error // of the lookup
 }
 
 // hookOut is the hook's output for an ad, by name.
@@ -63,7 +65,12 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 			n, err := nets.Parse(r.blocked)
 			return n, err == nil
 		},
-		lookup: func(string, int) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr(r.address)}, nil },
+		lookup: func(string, int) ([]netip.Addr, error) {
+			if r.failure != nil || r.address == "none" {
+				return nil, r.failure
+			}
+			return []netip.Addr{netip.MustParseAddr(r.address)}, nil
+		},
 	}
 	out, err := h.decide(parse(strings.Join(lines, "\n") + "\n"))
 	if ref, ok := errors.AsType[refusal](err); ok {
@@ -164,6 +171,23 @@ func TestRegistriesNearTheOwnerAreRefused(t *testing.T) {
 	allowed["ALLOW_NETS"] = "10.0.0.0/24"
 	if out := hookOut(t, dockerJob, run{address: "10.0.0.1", settings: allowed}); out["HookStatusCode"] != "" {
 		t.Errorf("allowed: %q", out)
+	}
+}
+
+func TestARegistryThatCannotBeLookedUpIsNotAllowed(t *testing.T) {
+	for _, c := range []struct {
+		r    run
+		want string
+	}{
+		{run{failure: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}}, "1"},
+		{run{failure: &net.DNSError{Err: "i/o timeout", Name: "x", IsTimeout: true, IsTemporary: true}}, "300"},
+		{run{failure: &net.DNSError{Err: "server misbehaving", Name: "x"}}, "300"},
+		{run{failure: errors.New("no resolver")}, "300"},
+		{run{address: "none"}, "300"},
+	} {
+		if out := hookOut(t, dockerJob, c.r); out["HookStatusCode"] != c.want {
+			t.Errorf("%v: %q", c.r.failure, out)
+		}
 	}
 }
 

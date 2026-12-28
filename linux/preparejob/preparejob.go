@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/htcondor/htc-fleet/internal/nets"
 
@@ -161,7 +162,9 @@ func lookup(host string, _ int) ([]netip.Addr, error) {
 	if a, ok := inetAton(host); ok {
 		return []netip.Addr{a}, nil
 	}
-	found, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	found, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -217,12 +220,18 @@ func inetAton(s string) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true //nolint:gosec // the bytes of 32 bits
 }
 
-// checkRegistry refuses a registry on this machine or near it.
+// checkRegistry refuses a registry on this machine or near it, or one whose
+// addresses cannot be found: a name that does not exist holds the job, as
+// the download would, and any other failure sends it back to run, here or
+// elsewhere.
 func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error {
 	host, port := htcep.Registry(image)
 	found, err := h.lookup(host, port)
-	if err != nil {
-		return nil // the download will fail, and say so
+	if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
+		return refusal{hold, "the container image's registry has no address"}
+	}
+	if err != nil || len(found) == 0 {
+		return refusal{requeue, "the container image's registry could not be looked up"}
 	}
 	for _, address := range found {
 		address = address.WithZone("")
