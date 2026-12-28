@@ -41,6 +41,9 @@ func machineFault(ctx context.Context, network string) string {
 			return "the VPN is not running"
 		}
 	}
+	if network == "nat" && !htcep.WayOut() {
+		return "this machine has no way to the internet"
+	}
 	n := htcep.Networks[network]
 	seen, err := output(ctx, 4*time.Second, docker, "network", "inspect", "-f",
 		`{{.Driver}} {{index .Options "com.docker.network.bridge.name"}}`, n.Name)
