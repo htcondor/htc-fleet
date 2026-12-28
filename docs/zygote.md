@@ -307,6 +307,12 @@ line, each with the hash of the one before. Older files are compressed.
 - `/run/htc-zygote/host/localtime` is a copy of the machine's
   `/etc/localtime`, made when htc-zygote starts; it is empty if the machine
   has none, which is UTC, and missing if it cannot be read.
+- `/run/htc-zygote/host/resolv.conf` holds the `nameserver` lines of the name
+  servers that Docker gives containers: those of `/etc/resolv.conf`, or of
+  systemd-resolved's `/run/systemd/resolve/resolv.conf` when the first names
+  `127.0.0.53` alone, without loopback addresses. htc-zygote reads them every
+  5 seconds and rewrites the file when they change; it is missing while they
+  cannot be read.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version

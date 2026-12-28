@@ -42,9 +42,12 @@ var (
 	Conf = envOr("HTC_EP_CONF", "/etc/htc-ep/network")
 	// Windows is where Windows' report is; it is there only in WSL.
 	Windows = envOr("HTC_EP_WINDOWS", "/run/htc-wsl")
-	// ResolvConfs are where the name servers are: the first if it can be
-	// read, else the second.
-	ResolvConfs = [2]string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
+	// ResolvConfs are where the name servers are: the first that can be
+	// read. The first is the fleet agent's copy of those that Docker gives
+	// containers, which it keeps current; the others are what this
+	// container sees without it, of which /etc/resolv.conf is as it was when
+	// the container started.
+	ResolvConfs = []string{"/run/htc-zygote/host/resolv.conf", "/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
 )
 
 func envOr(name, otherwise string) string {
@@ -255,11 +258,13 @@ func windowsHost(now *float64) (*WindowsReport, error) {
 // Resolvers are this machine's own IPv4 name servers, to which Docker sends
 // the containers' lookups.
 func Resolvers() []netip.Addr {
-	path := ResolvConfs[0]
-	if syscall.Access(path, 4) != nil { // R_OK
-		path = ResolvConfs[1]
+	text := ""
+	for _, path := range ResolvConfs {
+		if syscall.Access(path, 4) == nil { // R_OK
+			text, _ = htcep.Read(path)
+			break
+		}
 	}
-	text, _ := htcep.Read(path)
 	found := map[netip.Addr]bool{}
 	for line := range strings.Lines(text) {
 		words := strings.Fields(line)

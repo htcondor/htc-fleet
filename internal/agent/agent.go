@@ -261,6 +261,9 @@ func (a *Agent) build(opts Options) error {
 	if err := a.files.setLocaltime(); err != nil {
 		a.log.Warn("components cannot tell the machine's time zone", "error", err)
 	}
+	if err := a.files.setResolvers(); err != nil {
+		a.log.Warn("components cannot tell the machine's name servers", "error", err)
+	}
 	return a.files.setOwner(a.store.get().Paused)
 }
 
@@ -314,6 +317,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	wg.Go(func() { a.keepUp(side, "judging an update", a.log, a.judgeUpdate) })
 	wg.Go(func() { a.keepUp(side, "measuring", a.log, a.sampler.run) })
 	wg.Go(func() { a.keepUp(side, "watching the network", a.log, a.watchMetered) })
+	wg.Go(func() { a.keepUp(side, "watching the name servers", a.log, a.watchResolvers) })
 	// Sending goes on while everything is being stopped.
 	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
 	sent := make(chan struct{})

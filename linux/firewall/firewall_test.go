@@ -491,10 +491,10 @@ func settings(t *testing.T, conf map[string]string, resolvers ...string) {
 		r.WriteString("nameserver " + a + "\n")
 	}
 	before, beforeResolv, beforeWindows := Conf, ResolvConfs, Windows
-	Conf, ResolvConfs = filepath.Join(dir, "network"), [2]string{filepath.Join(dir, "none"), filepath.Join(dir, "resolv.conf")}
+	Conf, ResolvConfs = filepath.Join(dir, "network"), []string{filepath.Join(dir, "none"), filepath.Join(dir, "none2"), filepath.Join(dir, "resolv.conf")}
 	Windows = filepath.Join(dir, "htc-wsl")
 	t.Cleanup(func() { Conf, ResolvConfs, Windows = before, beforeResolv, beforeWindows })
-	for path, text := range map[string]string{Conf: b.String(), ResolvConfs[1]: r.String()} {
+	for path, text := range map[string]string{Conf: b.String(), ResolvConfs[2]: r.String()} {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -610,6 +610,22 @@ func TestNameServersAreReachedOnlyOutOfAWayOut(t *testing.T) {
 	if strings.Contains(text, " . \"") || strings.Contains(text, "dport 53 accept") {
 		t.Error(text)
 	}
+}
+
+func TestTheNameServersAreReadFromTheFirstFileThatCanBe(t *testing.T) {
+	settings(t, nil, "203.0.113.53")
+	equal(t, texts(Resolvers()), []string{"203.0.113.53"})
+	for i, text := range map[int]string{1: "nameserver 10.8.0.53\n", 0: "nameserver 192.168.1.1\nnameserver 127.0.0.53\n"} {
+		if err := os.WriteFile(ResolvConfs[i], []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	equal(t, texts(Resolvers()), []string{"192.168.1.1"}, "the agent's copy")
+	// An empty copy is the agent's word that there are none.
+	if err := os.WriteFile(ResolvConfs[0], nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, texts(Resolvers()), nil, "none")
 }
 
 func TestTheGatewaysAreTheOnlyListOfThisMachinesNetworks(t *testing.T) {
