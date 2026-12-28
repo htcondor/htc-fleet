@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/mdlayher/netlink"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // From linux/rtnetlink.h and linux/if_link.h; the numbers are the kernel's,
@@ -22,12 +24,16 @@ const (
 	rtaOif      = 4
 	rtaGateway  = 5
 	rtaMultpath = 9
+	rtaTable    = 15
 	rtnUnicast  = 1
 	scopeLink   = 253
+	tableMain   = 254
 	rtmsgLen    = 12
 	rtnhLen     = 8
 	ifinfoLen   = 16
 	iflaIfname  = 3
+	iflaLinkinf = 18 // IFLA_LINKINFO
+	iflaInfKind = 1  // IFLA_INFO_KIND, within it
 	iffLoopback = 0x8
 	iffPtP      = 0x10 // IFF_POINTOPOINT
 	ifaddrLen   = 8
@@ -47,6 +53,7 @@ type route struct {
 	dst   netip.Prefix
 	kind  uint8 // RTN_*
 	scope uint8
+	table uint32
 	// hops are the ways it goes, one or, for a multipath route, more. A route
 	// over a nexthop object, as the kernel gives it without
 	// nexthop_compat_mode, names no interface: its one hop has index 0.
@@ -68,6 +75,7 @@ func (r route) gateways() int {
 type link struct {
 	name  string
 	flags uint32 // IFF_*
+	kind  string // IFLA_INFO_KIND: "" for network hardware
 }
 
 // pointToPoint is whether an interface is point-to-point, such as a VPN's
@@ -75,6 +83,11 @@ type link struct {
 func (l link) pointToPoint() bool {
 	return l.flags&iffPtP != 0 && l.flags&iffLoopback == 0
 }
+
+// tunnel is whether nothing may leave through an interface: one that is
+// point-to-point, or of a kind that nets.WayOutKind refuses, such as tun
+// (tap interfaces too), wireguard, gre or vxlan.
+func (l link) tunnel() bool { return l.pointToPoint() || !nets.WayOutKind(l.kind) }
 
 // hop is the index of an interface a route goes through, and its gateway
 // there, if it has one.
@@ -98,7 +111,7 @@ func parseRoute(b []byte) (route, bool, error) {
 	default:
 		return route{}, false, nil
 	}
-	r := route{kind: b[7], scope: b[6], dst: netip.PrefixFrom(zero, 0)}
+	r := route{kind: b[7], scope: b[6], table: uint32(b[4]), dst: netip.PrefixFrom(zero, 0)}
 	dstLen := int(b[1])
 	ad, err := netlink.NewAttributeDecoder(b[rtmsgLen:])
 	if err != nil {
@@ -123,6 +136,10 @@ func parseRoute(b []byte) (route, bool, error) {
 			}
 		case rtaMultpath:
 			r.hops = append(r.hops, nexthops(v, zero)...)
+		case rtaTable:
+			if len(v) == 4 {
+				r.table = binary.NativeEndian.Uint32(v)
+			}
 		}
 	}
 	if len(r.hops) == 0 {
@@ -160,7 +177,7 @@ func nexthops(b []byte, zero netip.Addr) (out []hop) {
 }
 
 // parseLink reads an RTM_NEWLINK message's payload: the interface's index,
-// name and flags.
+// name, flags and kind.
 func parseLink(b []byte) (int32, link, error) {
 	if len(b) < ifinfoLen {
 		return 0, link{}, errors.New("a link message is too short")
@@ -172,8 +189,18 @@ func parseLink(b []byte) (int32, link, error) {
 		return 0, link{}, err
 	}
 	for ad.Next() {
-		if ad.Type() == iflaIfname {
+		switch ad.Type() {
+		case iflaIfname:
 			l.name, _, _ = strings.Cut(ad.String(), "\x00")
+		case iflaLinkinf:
+			ad.Nested(func(nad *netlink.AttributeDecoder) error {
+				for nad.Next() {
+					if nad.Type() == iflaInfKind {
+						l.kind, _, _ = strings.Cut(nad.String(), "\x00")
+					}
+				}
+				return nil
+			})
 		}
 	}
 	return index, l, ad.Err()
@@ -219,9 +246,11 @@ func parseAddr(b []byte) (farEnd, bool, error) {
 // networkOf works out what the rules need of the host's routes, interfaces
 // and the far ends of its point-to-point addresses. links are the interfaces
 // by index. Each way a route goes is judged by its interface: one that is
-// point-to-point, such as a VPN's tunnel, or that is not in links, is a
-// tunnel. A gateway through a tunnel is never a next hop, nor, for IPv4, is
-// its address through any interface, nor is a far end; they are refused.
+// point-to-point, of a kind that is a tunnel (tun and tap, WireGuard, GRE and
+// so on), or that is not in links, is a tunnel. Only the gateways of the
+// default routes of the main table are next hops. A gateway through a tunnel
+// is never one, nor, for IPv4, is its address through any interface, nor is
+// a far end; they are refused.
 // Routes through a tunnel lead to Tunnelled, those that also go another way
 // to Multipath too, and none to a network the host is on. A route to a far end
 // alone, or to link-local or multicast addresses, does not count as leading
@@ -231,7 +260,7 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 	var n Network
 	tunnel := func(index int32) bool {
 		l, ok := links[index]
-		return !ok || l.pointToPoint()
+		return !ok || l.tunnel()
 	}
 	isEnd, through := map[netip.Addr]bool{}, map[netip.Addr]bool{}
 	for _, e := range ends {
@@ -241,6 +270,7 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 	var gateways, gateways6 []Gateway
 	for _, r := range routes {
 		v4 := r.dst.Addr().Is4()
+		leads := r.kind == rtnUnicast && r.table == tableMain && r.dst.Bits() == 0
 		var names []string
 		tunnelled := false
 		for _, h := range r.hops {
@@ -257,6 +287,8 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 			case t:
 				through[h.addr] = true
 				n.Refused = append(n.Refused, h.addr)
+			case !leads:
+				// Only a default route's gateway is a way out
 			case v4:
 				gateways = append(gateways, Gateway{Interface: name, Addr: h.addr})
 			case name != "":
@@ -296,7 +328,7 @@ func networkOf(routes []route, links map[int32]link, ends []farEnd) Network {
 }
 
 // tunnelled notes a unicast route that goes through a tunnel, by the names
-// of the point-to-point interfaces it goes through.
+// of the tunnels it goes through.
 func (n *Network) tunnelled(r route, names []string, isEnd map[netip.Addr]bool) {
 	if r.dst.Bits() == 0 {
 		n.BareDefault = true

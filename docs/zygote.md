@@ -472,22 +472,21 @@ line, each with the hash of the one before. Older files are compressed.
   exceptions are reached wherever they are: the pool on port 9618 at any
   address, the name servers on port 53, the zone's networks, and the zone's
   hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
-  recognised by its point-to-point interface, as tun, WireGuard and PPP
-  interfaces are. A VPN over an Ethernet-like (TAP) interface, such as
-  ZeroTier or OpenVPN's tap, and IPsec by policy are treated as the LAN: the
-  networks the host is directly on through them are refused, and those behind
-  their gateways are reached.
-- A zone's containers leave only through one of the host's gateways. A
-  gateway counts only on the interface that leads to it, over IPv4 and IPv6.
-  Without an IPv6 one,
+  recognised by its interface: a point-to-point one, or a tun or tap
+  (ZeroTier, OpenVPN), WireGuard, GRE or other tunnel. IPsec by policy is
+  treated as the LAN: the networks the host is directly on through it are
+  refused, and those behind its gateway are reached.
+- A zone's containers leave only through one of the host's gateways: those of
+  the default routes of the main routing table. A gateway counts only on the
+  interface that leads to it, over IPv4 and IPv6. Without an IPv6 one,
   only the zone's exceptions leave over IPv6. Each way a route goes is
   judged by its interface: a gateway reached through a zone's bridge, a
-  point-to-point interface, or an interface the host does not list (as for a
+  tunnel, or an interface the host does not list (as for a
   route over a nexthop object) is not one of the host's gateways, over IPv4
   or IPv6, and neither is the far end of a point-to-point address.
 - The networks the host is directly on are those its routes reach without a
-  gateway through an interface that is not point-to-point. The networks its
-  routes reach through a point-to-point interface, the fixed private, special
+  gateway through an interface that is not a tunnel. The networks its
+  routes reach through a tunnel, the fixed private, special
   and reserved ranges, and the far end of a point-to-point address are
   refused too, and listed in `BlockedNets` and `BlockedNets6`. A network
   that a multipath route spreads over a tunnel and another way is refused

@@ -125,43 +125,43 @@ func ParsePorts(list []string) ([]Port, error) {
 	return out, nil
 }
 
-// Network is what the rules need of the host's routes.
+// Network is what the rules need of the host's routes. A tunnel is an
+// interface that is point-to-point, such as a VPN's, of a kind that does not
+// lead out of the machine (tun and tap, WireGuard, GRE and so on), or one the
+// host does not list.
 type Network struct {
-	// Gateways are the IPv4 gateways of every route, in every table, that a
-	// zone may leave through, with the interface each is reached through.
-	// None is reached through a point-to-point interface, such as a VPN's
-	// tunnel, or one the host does not list, nor is any reached through one
-	// of those too, nor is any a far end of a point-to-point address.
+	// Gateways are the IPv4 gateways of the main table's default routes,
+	// that a zone may leave through, with the interface each is reached
+	// through. None is reached through a tunnel, nor is any reached through
+	// one too, nor is any a far end of a point-to-point address.
 	Gateways []Gateway
-	// Gateways6 are the IPv6 gateways of every route, in every table, that a
-	// zone may leave through, with the interface each is reached through,
-	// other than a point-to-point one or one the host does not list.
+	// Gateways6 are the IPv6 gateways of the main table's default routes,
+	// that a zone may leave through, with the interface each is reached
+	// through, other than a tunnel.
 	Gateways6 []Gateway
-	// Refused are the gateways, IPv4 and IPv6, reached through a
-	// point-to-point interface or one the host does not list, and the far
-	// ends of point-to-point addresses. They are refused, and are never a
-	// way out.
+	// Refused are the gateways, IPv4 and IPv6, reached through a tunnel, and
+	// the far ends of point-to-point addresses. They are refused, and are
+	// never a way out.
 	Refused []netip.Addr
-	// PointToPoint are the names of the point-to-point interfaces, other
-	// than loopback, that a unicast route leads through, other than to the
-	// interface's far end alone. The report names them.
+	// PointToPoint are the names of the tunnels, other than loopback, that a
+	// unicast route leads through, other than to the interface's far end
+	// alone. The report names them.
 	PointToPoint []string
 	// Tunnelled are the networks, IPv4 and IPv6, that unicast routes lead to
-	// through a point-to-point interface or one the host does not list. The
-	// rules need no list of them; the report names them.
+	// through a tunnel. The rules need no list of them; the report names
+	// them.
 	Tunnelled []netip.Prefix
 	// Multipath are those of Tunnelled whose routes also go other ways,
 	// which the rules refuse outright.
 	Multipath []netip.Prefix
 	// OnLink are the networks the host is directly on, IPv4 and IPv6:
-	// unicast routes without a gateway through interfaces that the host
-	// lists and that are not point-to-point, of scope link for IPv4, and
-	// other than link-local and multicast ones for IPv6. The rules need no
-	// list of them; the report names them.
+	// unicast routes without a gateway through interfaces other than
+	// tunnels, of scope link for IPv4, and other than link-local and
+	// multicast ones for IPv6. The rules need no list of them; the report
+	// names them.
 	OnLink []netip.Prefix
 	// BareDefault is a default route, IPv4 or IPv6, without a gateway or
-	// through a point-to-point interface or one the host does not list,
-	// which no zone can use.
+	// through a tunnel, which no zone can use.
 	BareDefault bool
 }
 

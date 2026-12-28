@@ -295,8 +295,8 @@ func TestPointToPoint(t *testing.T) {
 // TestFarEndOnly: a point-to-point interface whose only route is to its far
 // end, as htc-ccb-vpn's are, changes nothing in the rules.
 func TestFarEndOnly(t *testing.T) {
-	links := map[int32]link{2: {"lan0", 0x1002}, 7: {"ccb0", iffPtP | 0x1}}
-	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, hops: []hop{{2, addr("203.0.113.254")}}},
+	links := map[int32]link{2: {"lan0", 0x1002, ""}, 7: {"ccb0", iffPtP | 0x1, "tun"}}
+	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: tableMain, hops: []hop{{2, addr("203.0.113.254")}}},
 		{dst: pfx("203.0.113.0/24"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 2}}}}
 	compile := func(n Network) *Rules {
 		spec := sparkSpec()

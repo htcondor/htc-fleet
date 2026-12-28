@@ -25,6 +25,18 @@ func routeMsg(t testing.TB, family, dstLen, scope, kind uint8, attrs []netlink.A
 	return b
 }
 
+// routeTable makes an RTM_NEWROUTE payload for a unicast default route of
+// table, with RTA_TABLE too if attr is given.
+func routeTable(t testing.TB, family, table uint8, attr []byte, attrs []netlink.Attribute) []byte {
+	t.Helper()
+	if attr != nil {
+		attrs = append(attrs, netlink.Attribute{Type: rtaTable, Data: attr})
+	}
+	b := routeMsg(t, family, 0, 0, rtnUnicast, attrs)
+	b[4] = table
+	return b
+}
+
 func ipBytes(s string) []byte { return addr(s).AsSlice() }
 
 // multipath makes RTA_MULTIPATH with a gateway on each hop, each on the
@@ -118,6 +130,15 @@ func TestNetworkOf(t *testing.T) {
 		}),
 		// 128.107.0.0/16 over a nexthop object, without nexthop_compat_mode
 		routeMsg(t, afInet, 16, universe, rtnUnicast, []netlink.Attribute{{Type: rtaDst, Data: ipBytes("128.107.0.0")}, {Type: 30, Data: oif(7)}}),
+		// Default routes of other tables: table 100, in the header, and table
+		// 1000, which only RTA_TABLE can hold
+		routeTable(t, afInet, 100, nil, []netlink.Attribute{{Type: rtaGateway, Data: ipBytes("203.0.113.9")}, {Type: rtaOif, Data: oif(2)}}),
+		routeTable(t, afInet6, 252, binary.NativeEndian.AppendUint32(nil, 1000), []netlink.Attribute{
+			{Type: rtaGateway, Data: ipBytes("fe80::99")}, {Type: rtaOif, Data: oif(2)}}),
+		// Default routes through a tap interface and a gretap one, which
+		// report no point-to-point flag
+		routeMsg(t, afInet, 0, universe, rtnUnicast, []netlink.Attribute{{Type: rtaGateway, Data: ipBytes("192.0.2.1")}, {Type: rtaOif, Data: oif(10)}}),
+		routeMsg(t, afInet, 0, universe, rtnUnicast, []netlink.Attribute{{Type: rtaGateway, Data: ipBytes("192.0.2.2")}, {Type: rtaOif, Data: oif(11)}}),
 	}
 	var routes []route
 	for _, m := range msgs {
@@ -133,21 +154,23 @@ func TestNetworkOf(t *testing.T) {
 	if _, _, err := parseRoute([]byte{afInet}); err == nil {
 		t.Error("a short message was read")
 	}
-	links := map[int32]link{1: {"lo", iffLoopback | iffPtP}, 2: {"lan0", 0x1002}, 3: {"eth1", 0x1002}, 4: {"chtc-jobs0", 0x1002}, 5: {"tun0", iffPtP | 0x1080},
-		6: {`a"b`, iffPtP}, 7: {"ccb0", iffPtP | 0x1}, 8: {"wg0", iffPtP | 0x1}}
+	links := map[int32]link{1: {"lo", iffLoopback | iffPtP, ""}, 2: {"lan0", 0x1002, ""}, 3: {"eth1", 0x1002, "bond"}, 4: {"chtc-jobs0", 0x1002, "bridge"},
+		5: {"tun0", iffPtP | 0x1080, "tun"}, 6: {`a"b`, iffPtP, ""}, 7: {"ccb0", iffPtP | 0x1, "tun"}, 8: {"wg0", iffPtP | 0x1, "wireguard"},
+		10: {"tap0", 0x1002, "tun"}, 11: {"gre1", 0x1002, "gretap"}}
 	// The far ends of tun0 and of ccb0, which has no other route, and of wg0
 	// over IPv6
 	ends := []farEnd{{5, addr("128.105.82.1")}, {7, addr("10.77.0.2")}, {8, addr("2001:db8:9::1")}}
 	routes = append(routes, route{dst: pfx("10.77.0.2/32"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 7}}},
 		route{dst: pfx("fe80::/64"), kind: rtnUnicast, hops: []hop{{ifindex: 8}}}, route{dst: pfx("10.77.0.1/32"), kind: 2, scope: 254, hops: []hop{{ifindex: 7}}})
 	n := networkOf(routes, links, ends)
-	if want := []Gateway{{"lan0", addr("203.0.113.2")}, {"eth1", addr("203.0.113.3")}, {"lan0", addr("203.0.113.254")}}; !slices.Equal(n.Gateways, want) {
-		t.Errorf("Gateways = %v, want %v: none through a tunnel, and no far end", n.Gateways, want)
+	if want := []Gateway{{"lan0", addr("203.0.113.254")}}; !slices.Equal(n.Gateways, want) {
+		t.Errorf("Gateways = %v, want %v: those of the main table's default routes, none through a tunnel, and no far end", n.Gateways, want)
 	}
-	if want := []Gateway{{"lan0", addr("fe80::1")}, {"lan0", addr("fe80::2")}, {"eth1", addr("fe80::3")}}; !slices.Equal(n.Gateways6, want) {
+	if want := []Gateway{{"lan0", addr("fe80::1")}}; !slices.Equal(n.Gateways6, want) {
 		t.Errorf("Gateways6 = %v, want %v", n.Gateways6, want)
 	}
-	if want := []netip.Addr{addr("10.8.0.1"), addr("10.8.0.2"), addr("10.77.0.2"), addr("128.105.82.1"), addr("2001:db8:9::1"), addr("fe80::9")}; !slices.Equal(n.Refused, want) {
+	if want := []netip.Addr{addr("10.8.0.1"), addr("10.8.0.2"), addr("10.77.0.2"), addr("128.105.82.1"), addr("192.0.2.1"), addr("192.0.2.2"),
+		addr("2001:db8:9::1"), addr("fe80::9")}; !slices.Equal(n.Refused, want) {
 		t.Errorf("Refused = %v, want %v", n.Refused, want)
 	}
 	if want := []netip.Prefix{pfx("128.106.0.0/16")}; !slices.Equal(n.Multipath, want) {
@@ -156,7 +179,7 @@ func TestNetworkOf(t *testing.T) {
 	if want := []netip.Prefix{pfx("172.30.0.0/24"), pfx("198.51.101.0/24"), pfx("203.0.113.0/24"), pfx("2001:db8:1::/64")}; !slices.Equal(n.OnLink, want) {
 		t.Errorf("OnLink = %v, want %v", n.OnLink, want)
 	}
-	if want := []string{`a"b`, "tun0"}; !slices.Equal(n.PointToPoint, want) {
+	if want := []string{`a"b`, "gre1", "tap0", "tun0"}; !slices.Equal(n.PointToPoint, want) {
 		t.Errorf("PointToPoint = %v, want %v: ccb0 and wg0 lead nowhere but to their far ends", n.PointToPoint, want)
 	}
 	if want := []netip.Prefix{pfx("0.0.0.0/0"), pfx("10.0.0.0/8"), pfx("128.104.0.0/16"), pfx("128.105.82.0/23"), pfx("128.106.0.0/16"),
@@ -223,8 +246,20 @@ func TestParseLink(t *testing.T) {
 	msg = append(msg, make([]byte, 8)...)                          // flags, change
 	binary.NativeEndian.PutUint32(msg[8:], iffPtP|0x1)
 	index, l, err := parseLink(append(msg, a...))
-	if index != 7 || l != (link{"lan0", iffPtP | 0x1}) || err != nil {
+	if index != 7 || l != (link{"lan0", iffPtP | 0x1, ""}) || err != nil {
 		t.Errorf("parseLink = %d, %+v, %v", index, l, err)
+	}
+	info, err := netlink.MarshalAttributes([]netlink.Attribute{{Type: 2, Data: []byte{0}}, {Type: iflaInfKind, Data: []byte("tun\x00")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = netlink.MarshalAttributes([]netlink.Attribute{{Type: iflaIfname, Data: []byte("tap0\x00")}, {Type: iflaLinkinf, Data: info}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.NativeEndian.PutUint32(msg[8:], 0x1002)
+	if _, l, err := parseLink(append(msg, a...)); l != (link{"tap0", 0x1002, "tun"}) || !l.tunnel() || err != nil {
+		t.Errorf("a tap interface: %+v, %v", l, err)
 	}
 	if _, _, err := parseLink(msg[:8]); err == nil {
 		t.Error("a short message was read")
