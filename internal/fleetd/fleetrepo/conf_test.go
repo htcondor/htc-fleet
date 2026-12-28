@@ -208,8 +208,9 @@ func TestConfProfileIncludeRefusals(t *testing.T) {
 	}
 }
 
-// Includes may not go deeper than maxIncludeDepth, and a value that refers
-// to itself grows by its own line at each one.
+// Includes may not go deeper than maxIncludeDepth, a value that refers to
+// itself grows by its own line at each one, and no profile is read past
+// maxFile bytes.
 func TestConfProfileIncludeLimits(t *testing.T) {
 	pub, key := newKey(t)
 	knobs := &release.Release{
@@ -247,6 +248,11 @@ func TestConfProfileIncludeLimits(t *testing.T) {
 	}
 	if _, err := parse(chain(maxIncludeDepth + 1)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d deep", maxIncludeDepth)) {
 		t.Fatalf("a chain %d deep: %v", maxIncludeDepth+1, err)
+	}
+	big := chain(1)
+	big["p0"] += "# " + strings.Repeat("x", maxFile) + "\n"
+	if _, err := parse(big); err == nil || !strings.Contains(err.Error(), "MaxSourceBytes") {
+		t.Fatalf("a profile of more than %d bytes: %v", maxFile, err)
 	}
 }
 
