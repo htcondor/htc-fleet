@@ -95,6 +95,8 @@ name=$(tr -cd 'A-Za-z0-9.-' < /host/hostname 2>/dev/null | cut -d. -f1)
 echo "NETWORK_HOSTNAME = ${name:-spark}-scavenge" > "$run/name.conf"
 # The daemons in this container reach each other directly; all others go through CCB.
 echo "PRIVATE_NETWORK_NAME = spark-$(< /proc/sys/kernel/random/uuid)" >> "$run/name.conf"
+# HTCondor's configuration includes this file, so nothing here reads it before it exists.
+: > "$run/detected.conf"
 
 # Everything worth knowing from afar goes to standard output.
 for log in ContainerLog MemoryLog PolicyLog; do install -o condor -g condor -m 640 /dev/null "/var/log/condor/$log"; done
@@ -114,7 +116,6 @@ undrain() {
 }
 trap 'if [[ -n $master ]]; then undrain; kill -TERM $master; else exit 0; fi; stopping=1' TERM INT
 stopping=
-: > "$run/detected.conf"
 
 # In the release with the VPN, the broker carries the cache's network, and may carry the
 # jobs' and HTCondor's own connections. The cache's container cannot start before it runs.

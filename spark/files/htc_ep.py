@@ -6,6 +6,7 @@ import ipaddress
 import os
 import re
 import subprocess
+import sys
 import time
 
 LIB = os.path.dirname(os.path.abspath(__file__))
@@ -191,6 +192,8 @@ def save_limits():
     """Keep in LIMITS what evict, which looks every second, and the docker wrapper take from
     the settings."""
     found = settings()
+    if "KILL_FREE_MB" not in found:
+        print("ep: HTCondor's configuration gave no HTC_EP_KILL_FREE_MEMORY", file=sys.stderr)
     try:
         with open(LIMITS + ".new", "w") as f:
             f.writelines(f"{name} = {found[name]}\n" for name in ("KILL_FREE_MB", "SHARE_GPU") if name in found)
