@@ -375,6 +375,16 @@ func TestAJobCannotNameAUsersNameForAnImage(t *testing.T) {
 	}
 }
 
+// TestAUsersTagOfAConvertedImageIsNotAJobsImage: the name HTCondor gives a
+// converted image for a user is not one a job may run from.
+func TestAUsersTagOfAConvertedImageIsNotAJobsImage(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	image := "htcondor.org/a_at_x/" + file
+	if why := refused(t, with(starter, []string{image, "./run"})); !strings.Contains(why, "may not name") {
+		t.Errorf("%s: %s", image, why)
+	}
+}
+
 func TestRefusalsSayWhatWasAsked(t *testing.T) {
 	for _, c := range []struct {
 		args []string

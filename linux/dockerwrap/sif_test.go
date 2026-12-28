@@ -372,7 +372,7 @@ func TestConversionFailures(t *testing.T) {
 		{name: "bad image", exit: "1", msg: "not a valid squashfs file system", refused: true, says: "not a valid squashfs"},
 		{name: "killed", exit: "137", says: "out of memory"},
 		{name: "out of memory", exit: "2", oom: "true", says: "out of memory"},
-		{name: "no room", exit: "3", says: "disk space"},
+		{name: "no room", exit: "3", says: "disk is too full"},
 		{name: "docker", exit: "125", msg: "daemon", says: "status 125"},
 		{name: "too many inodes", inspect: fmt.Sprintf(`{"Inodes":%d}`, sifimage.MaxInodes+1), refused: true, says: "at most"},
 	} {

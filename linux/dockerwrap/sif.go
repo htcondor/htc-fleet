@@ -258,7 +258,7 @@ func (w wrapper) runConversion(ctx context.Context, j job, c conversion) error {
 	case code == 137 || code == -9 || oomKilled(name):
 		return failure("the conversion ran out of memory")
 	case code == sifimage.ExitNoRoom:
-		return failure("there is not enough disk space to convert the .sif image")
+		return failure("the disk is too full to convert the .sif image")
 	case code == 1:
 		return refusal("the .sif image could not be converted: " + lastLine(said.String()))
 	}
@@ -336,7 +336,7 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 	if o, ok := sifimage.Lookup(ctx, w.cacheSocket, n.Path); ok {
 		var st unix.Statfs_t
 		if unix.Statfs(j.workdir, &st) == nil && free(st) < 3*o.Size {
-			return failure("there is not enough disk space for the .sif image")
+			return failure("the disk is too full to download and convert the .sif image")
 		}
 	}
 	folder, err := os.MkdirTemp(lockDir, ".image-")
