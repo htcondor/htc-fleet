@@ -87,11 +87,12 @@ func interfaceAddrs() []netip.Addr {
 }
 
 // refusedNets are not tested, besides what is not global unicast: private,
-// shared and special networks, and those that lead to IPv4 through IPv6.
+// shared and special networks, Azure's platform address 168.63.129.16, and
+// those that lead to IPv4 through IPv6.
 var refusedNets = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
-		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "168.63.129.16/32",
 		"64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16", "fc00::/7",
 	} {
 		out = append(out, netip.MustParsePrefix(s))
