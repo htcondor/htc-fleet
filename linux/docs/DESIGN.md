@@ -136,7 +136,8 @@ as the host's VPN tunnels, to private, shared, loopback, link-local, multicast
 and reserved ranges, to the host's gateways and the far ends of its
 point-to-point links, to the other bridge and to port 25, and everything over
 IPv6. Before those refusals, DNS to the host's resolvers on port 53 is allowed
-wherever they are, and so are `HTC_EP_ALLOWED_NETWORKS`, the pool's port 9618
+where they are on the host itself or reached through the way out described
+next, and so are `HTC_EP_ALLOWED_NETWORKS`, the pool's port 9618
 from `htc-ep` at any address unless `USE_OUTBOUND_CCB` is on, and, with `vpn`, the broker's port of
 `CCB_OUTBOUND_NEXT_HOP` from `htc-ep` at the broker's public addresses and at
 those in `HTC_EP_ALLOWED_NETWORKS`. Nothing outside can open a connection to

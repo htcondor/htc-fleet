@@ -712,7 +712,7 @@ func TestKernel(t *testing.T) {
 		}
 		reload(t, "a name server on the host", func(c *config) { c.resolvers = "nameserver 203.0.113.1\nnameserver 2001:db8:1::1\n" })
 		for _, a := range []string{"203.0.113.1", "2001:db8:1::1"} {
-			w.try("job to the host's name server, DNS", false, "job", a, 53)
+			w.try("job to the host's name server, DNS", true, "job", a, 53)
 			w.try("job to the host's name server, anything else", false, "job", a, 80)
 		}
 	})

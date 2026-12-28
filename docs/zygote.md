@@ -470,8 +470,11 @@ line, each with the hash of the one before. Older files are compressed.
   htc-zygote stops.
 - Jobs never reach the machine's networks, including its own VPNs. A zone's
   exceptions are reached wherever they are: the pool on port 9618 at any
-  address, the name servers on port 53, the zone's networks, and the zone's
-  hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
+  address, the zone's networks, and the zone's hosts at public addresses or
+  in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. The name servers are reached on port 53
+  through the interface of one of the host's gateways (described next), or
+  at one of the host's own addresses, such as a dnsmasq on the LAN address
+  or WSL's 10.255.255.254; nothing else of the host is. A VPN is
   recognised by its interface: a point-to-point one, or a tun or tap
   (ZeroTier, OpenVPN), WireGuard, GRE or other tunnel. IPsec by policy is
   treated as the LAN: the networks the host is directly on through it are

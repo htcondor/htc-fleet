@@ -2,6 +2,7 @@ package isolation
 
 import (
 	"flag"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -361,6 +362,57 @@ func TestGatewaysOnBridges(t *testing.T) {
 		if s.Name == setGateways && !slices.Equal(s.Gateways, want.Gateways4) ||
 			s.Name == setGateways6 && !slices.Equal(s.Gateways, want6) {
 			t.Errorf("set %s: %v %v", s.Name, s.Elements, s.Gateways)
+		}
+	}
+}
+
+// TestResolversWayOut: the name servers are reached on port 53 only through
+// the gateways' interfaces, and, at the host's own addresses, from the
+// zones' bridges; neither without a gateway of the family.
+func TestResolversWayOut(t *testing.T) {
+	spec := sparkSpec()
+	spec.Network.Gateways = append(spec.Network.Gateways, Gateway{"eth1", addr("198.51.100.254")})
+	spec.Network.Gateways6 = nil
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, local []string
+	for _, c := range r.Chains {
+		for _, rule := range c.Rules {
+			if rule.DAddr != "reach_jobs_1" && rule.DAddr6 != "reach6_jobs_1" {
+				continue
+			}
+			what := fmt.Sprintf("%s %s %s%s %s", c.Name, rule.IIf, rule.OIf, rule.DAddr+rule.DAddr6, rule.Port)
+			if c.Name == chainInput {
+				local = append(local, what)
+			} else {
+				out = append(out, what)
+			}
+		}
+	}
+	if want := []string{"reach_jobs  eth1reach_jobs_1 53/tcp", "reach_jobs  lan0reach_jobs_1 53/tcp",
+		"reach_jobs  eth1reach_jobs_1 53/udp", "reach_jobs  lan0reach_jobs_1 53/udp"}; !slices.Equal(out, want) {
+		t.Errorf("the name servers' rules: %q, want %q", out, want)
+	}
+	if want := []string{"input chtc-jobs0 reach_jobs_1 53/tcp", "input chtc-jobs0 reach_jobs_1 53/udp"}; !slices.Equal(local, want) {
+		t.Errorf("the name servers on the host: %q, want %q", local, want)
+	}
+	input := r.Chains[len(r.Chains)-1].Rules
+	first := slices.IndexFunc(input, func(r Rule) bool { return r.DAddr != "" })
+	if reject := slices.IndexFunc(input, func(r Rule) bool { return r.Verdict.Kind == RejectPort }); first < 0 || reject < first {
+		t.Error("the name servers on the host are not accepted before the bridges' traffic to the host is refused")
+	}
+	// Without any gateway, the name servers are reached nowhere.
+	spec.Network.Gateways = nil
+	if r, err = Compile(spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.Chains {
+		for _, rule := range c.Rules {
+			if rule.Port.Number == 53 {
+				t.Errorf("chain %s: a rule for the name servers without a gateway: %+v", c.Name, rule)
+			}
 		}
 	}
 }

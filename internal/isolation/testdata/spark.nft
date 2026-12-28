@@ -95,10 +95,10 @@ table inet htc_zygote {
 	}
 
 	chain reach_ep {
-		ip daddr @reach_ep_1 tcp dport 53 accept
-		ip daddr @reach_ep_1 udp dport 53 accept
-		ip6 daddr @reach6_ep_1 tcp dport 53 accept
-		ip6 daddr @reach6_ep_1 udp dport 53 accept
+		oifname "lan0" ip daddr @reach_ep_1 tcp dport 53 accept
+		oifname "lan0" ip daddr @reach_ep_1 udp dport 53 accept
+		oifname "lan0" ip6 daddr @reach6_ep_1 tcp dport 53 accept
+		oifname "lan0" ip6 daddr @reach6_ep_1 udp dport 53 accept
 		ip daddr @reach_ep_2 tcp dport 9618 accept
 		ip6 daddr @reach6_ep_2 tcp dport 9618 accept
 		ip daddr @reach_ep_3 accept
@@ -106,10 +106,10 @@ table inet htc_zygote {
 	}
 
 	chain reach_jobs {
-		ip daddr @reach_jobs_1 tcp dport 53 accept
-		ip daddr @reach_jobs_1 udp dport 53 accept
-		ip6 daddr @reach6_jobs_1 tcp dport 53 accept
-		ip6 daddr @reach6_jobs_1 udp dport 53 accept
+		oifname "lan0" ip daddr @reach_jobs_1 tcp dport 53 accept
+		oifname "lan0" ip daddr @reach_jobs_1 udp dport 53 accept
+		oifname "lan0" ip6 daddr @reach6_jobs_1 tcp dport 53 accept
+		oifname "lan0" ip6 daddr @reach6_jobs_1 udp dport 53 accept
 		ip daddr @reach_jobs_2 accept
 	}
 
@@ -134,6 +134,18 @@ table inet htc_zygote {
 		iifname "chtc-ep0" icmpv6 type nd-neighbor-advert ip6 hoplimit 255 accept
 		iifname "chtc-jobs0" icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 accept
 		iifname "chtc-jobs0" icmpv6 type nd-neighbor-advert ip6 hoplimit 255 accept
+		iifname "htc-ep0" ip daddr @reach_ep_1 tcp dport 53 accept
+		iifname "htc-ep0" ip daddr @reach_ep_1 udp dport 53 accept
+		iifname "htc-ep0" ip6 daddr @reach6_ep_1 tcp dport 53 accept
+		iifname "htc-ep0" ip6 daddr @reach6_ep_1 udp dport 53 accept
+		iifname "chtc-ep0" ip daddr @reach_ep_1 tcp dport 53 accept
+		iifname "chtc-ep0" ip daddr @reach_ep_1 udp dport 53 accept
+		iifname "chtc-ep0" ip6 daddr @reach6_ep_1 tcp dport 53 accept
+		iifname "chtc-ep0" ip6 daddr @reach6_ep_1 udp dport 53 accept
+		iifname "chtc-jobs0" ip daddr @reach_jobs_1 tcp dport 53 accept
+		iifname "chtc-jobs0" ip daddr @reach_jobs_1 udp dport 53 accept
+		iifname "chtc-jobs0" ip6 daddr @reach6_jobs_1 tcp dport 53 accept
+		iifname "chtc-jobs0" ip6 daddr @reach6_jobs_1 udp dport 53 accept
 		iifname "htc-ep0" reject
 		iifname "chtc-ep0" reject
 		iifname "chtc-jobs0" reject

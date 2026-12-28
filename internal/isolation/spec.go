@@ -74,8 +74,9 @@ type Zone struct {
 // Reach is an exception, accepted in order before the refusals. Exactly one
 // of Resolvers, Host and Nets says what it opens.
 type Reach struct {
-	// Resolvers opens DNS, TCP and UDP port 53, to Spec.Resolvers. It takes
-	// no ports.
+	// Resolvers opens DNS, TCP and UDP port 53, to Spec.Resolvers: through
+	// the interfaces of the family's gateways, and at the host's own
+	// addresses, only while the family has a gateway. It takes no ports.
 	Resolvers bool
 	// Host is a name, for messages; Addrs are its IPv4 and IPv6 addresses.
 	Host  string
