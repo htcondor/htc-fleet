@@ -69,6 +69,7 @@ func TestLoadMeter(t *testing.T) {
 	if l := m.measure(time.Now(), self); l < 0 {
 		t.Errorf("load = %v", l)
 	}
+	time.Sleep(200 * time.Millisecond) // Windows' clock moves in ticks
 	if l := m.measure(time.Now(), wsl.OurVM{Problem: "unknown"}); l < 0 {
 		t.Errorf("load without the machine = %v", l)
 	}

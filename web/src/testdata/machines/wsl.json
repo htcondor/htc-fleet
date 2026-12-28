@@ -235,6 +235,17 @@
         }
       },
       {
+        "name": "HTC_EP_SHARE_GPU",
+        "type": "bool",
+        "description": "Whether jobs may use the NVIDIA GPU that Windows lends, if it lends one. A job that asks for it starts only while Windows reports that the owner leaves the GPU free. Jobs that ask for no GPU run either way.",
+        "inherited": "false",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false
+      },
+      {
         "name": "HurryFreeMemory",
         "type": "int",
         "description": "Free memory below which the job is killed. At most a 24th of the virtual machine's memory.",
@@ -446,6 +457,7 @@
         ],
         "powers": [
           "starts containers for its jobs, with only what jobs need",
+          "uses the GPUs",
           "has the capability CHOWN",
           "has the capability DAC_OVERRIDE",
           "has the capability FOWNER",
@@ -464,7 +476,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/30-defaults.conf",
-            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 1024\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_LENDING_HOURS = \nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 768\nKillFreeMemory = 512\nRESERVED_DISK = 8192\nRESERVED_MEMORY = 4096\nSTART = ($(START))\nStartFreeMemory = 8192\nStartIdleTime = 900\n"
+            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 1024\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_LENDING_HOURS = \nHTC_EP_PELICAN_CACHE_SIZE = 0\nHTC_EP_SHARE_GPU = false\nHurryFreeMemory = 768\nKillFreeMemory = 512\nRESERVED_DISK = 8192\nRESERVED_MEMORY = 4096\nSTART = ($(START))\nStartFreeMemory = 8192\nStartIdleTime = 900\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/40-profile.conf",
@@ -484,7 +496,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/80-wsl.conf",
-            "text": "# The virtual machine's memory bounds the settings below, whatever was set: on a PC with\n# 16 GB the virtual machine has 8, unless ZYGOTE_WSL_MEMORY_MB says otherwise. A job that\n# uses all it asked for leaves RESERVED_MEMORY, less what the system here takes.\nRESERVED_MEMORY = min({$(RESERVED_MEMORY), max({1536, $(DETECTED_MEMORY) / 8})})\nStartFreeMemory = min({$(StartFreeMemory), $(DETECTED_MEMORY) / 4})\nEvictFreeMemory = min({$(EvictFreeMemory), $(DETECTED_MEMORY) / 16})\nHurryFreeMemory = min({$(HurryFreeMemory), $(DETECTED_MEMORY) / 24})\nKillFreeMemory = min({$(KillFreeMemory), $(DETECTED_MEMORY) / 32})\n"
+            "text": "# The virtual machine's memory bounds the settings below, whatever was set: on a PC with\n# 16 GB the virtual machine has 8, unless ZYGOTE_WSL_MEMORY_MB says otherwise. A job that\n# uses all it asked for leaves RESERVED_MEMORY, less what the system here takes.\nRESERVED_MEMORY = min({$(RESERVED_MEMORY), max({1536, $(DETECTED_MEMORY) / 8})})\nStartFreeMemory = min({$(StartFreeMemory), $(DETECTED_MEMORY) / 4})\nEvictFreeMemory = min({$(EvictFreeMemory), $(DETECTED_MEMORY) / 16})\nHurryFreeMemory = min({$(HurryFreeMemory), $(DETECTED_MEMORY) / 24})\nKillFreeMemory = min({$(KillFreeMemory), $(DETECTED_MEMORY) / 32})\n\n# The GPU that Windows may lend counts only if the owner shares it, and if it worked in the\n# self-test's job. The startd counts GPUs as it starts; a change of HTC_EP_SHARE_GPU\n# replaces this container.\nif ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nelif $(HTC_EP_GPU_BROKEN:false)\n    STARTD_DETECT_GPUS = false\nendif\n# Unlike a Spark, a PC that shares its GPU also runs jobs that ask for none, beside a job\n# that has the GPU in the same partitionable slot.\nWantsThisMachine = (TARGET.is_resumable ?: False)\n# A job with the GPU starts only while owner-probe says that the owner leaves it free on\n# Windows, and leaves once they use it or that cannot be seen.\nSTART = ($(START)) \u0026\u0026 ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) \u003e 0 \u0026\u0026 GpuJobsMustLeave =!= False)\n# Nor does a drain keep it running beside the owner.\nMaxJobRetirementTime = ifThenElse((MY.GPUs ?: 0) \u003e 0 \u0026\u0026 GpuJobsMustLeave =!= False, 0, $(MaxJobRetirementTime))\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/90-release.conf",
