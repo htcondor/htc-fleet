@@ -13,6 +13,7 @@ import (
 const (
 	gpuEvery   = 2 * time.Second
 	gpuAdapter = time.Minute
+	gpuRelist  = 10 * time.Second // the soonest after the last for an adapter that the counters name
 )
 
 // The counters, in English. Utilization Percentage is PDH's own rate over
@@ -38,7 +39,8 @@ type gpuSampler struct {
 	said     string // what was last logged
 	heavy    bool
 	query    *pdhQuery
-	fresh    bool // the query has one sample, which a rate needs two of
+	fresh    bool              // the query has one sample, which a rate needs two of
+	ignored  map[wsl.LUID]bool // adapters in the counters that DXGI does not list
 }
 
 // report is the GPU's part of the owner's report. It starts or stops the
@@ -53,6 +55,7 @@ func (g *gpuSampler) report(lend bool, now time.Time) wsl.GPU {
 	if !g.on {
 		g.on, g.stop, g.done = true, make(chan struct{}), make(chan struct{})
 		g.meter, g.listed, g.off = wsl.NewGPUMeter(now), time.Time{}, "the GPU has not been looked at yet"
+		g.ignored = nil
 		go g.run(g.stop, g.done)
 	}
 	if g.off != "" {
@@ -165,15 +168,21 @@ func (g *gpuSampler) observe(now time.Time) (wsl.GPUObservation, bool) {
 		o.Problem = "the GPU's performance counters cannot be read: " + err.Error()
 		return o, true
 	}
-	if wsl.UnknownAdapter(s, g.adapters) {
+	// Only the lent adapter is measured. Another that DXGI does not list
+	// may be the lent one under a new LUID, after its driver restarted;
+	// one still unlisted after DXGI is asked again, such as an NPU, is
+	// left alone.
+	if len(wsl.UnknownLUIDs(s, g.adapters, g.ignored)) > 0 && now.Sub(g.listed) >= gpuRelist {
 		g.listAdapters(now)
 		if g.off != "" {
 			o.Problem = g.off
 			return o, true
 		}
-		if wsl.UnknownAdapter(s, g.adapters) {
-			o.Problem = "the GPU's counters name an adapter that DXGI does not list"
-			return o, true
+		if g.ignored == nil {
+			g.ignored = map[wsl.LUID]bool{}
+		}
+		for _, l := range wsl.UnknownLUIDs(s, g.adapters, g.ignored) {
+			g.ignored[l] = true
 		}
 	}
 	procs, vm := g.vm.find()

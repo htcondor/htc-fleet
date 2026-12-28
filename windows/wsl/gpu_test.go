@@ -2,6 +2,7 @@ package wsl
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -143,17 +144,23 @@ func TestMeasureGPU(t *testing.T) {
 		t.Errorf("not ours: %+v", u)
 	}
 
+}
+
+func TestUnknownLUIDs(t *testing.T) {
+	npu, fresh := LUID{0, 0xD1A9}, LUID{0, 0xD1AA}
 	adapters := []GPUAdapter{{LUID: lent}, {LUID: LUID{0, 0xE000}}}
-	if UnknownAdapter(GPUSample{Engines: []CounterValue{engine(1, nvLUID, 0, "3D", 1)}, Memory: []CounterValue{memory(1, intelLUID, 1)}}, adapters) {
-		t.Error("known adapters are unknown")
+	s := GPUSample{Engines: []CounterValue{engine(1, nvLUID, 0, "3D", 1), engine(1, "0x00000000_0x0000D1A9", 0, "Compute", 1),
+		engine(2, "0x00000000_0x0000D1A9", 0, "Compute", 1), {Instance: "garbage"}},
+		Memory: []CounterValue{memory(1, intelLUID, 1), memory(1, "0x00000000_0x0000D1AA", 1)}}
+	if got := UnknownLUIDs(s, adapters, nil); !slices.Equal(got, []LUID{npu, fresh}) {
+		t.Errorf("unknown: %v", got)
 	}
-	for _, s := range []GPUSample{
-		{Engines: []CounterValue{engine(1, "0x00000000_0x0000D1A9", 0, "3D", 1)}},
-		{Memory: []CounterValue{memory(1, "0x00000000_0x0000D1A9", 1)}},
-	} {
-		if !UnknownAdapter(s, adapters) {
-			t.Errorf("%+v: a new adapter is known", s)
-		}
+	// An NPU that DXGI does not list is looked for once.
+	if got := UnknownLUIDs(s, adapters, map[LUID]bool{npu: true}); !slices.Equal(got, []LUID{fresh}) {
+		t.Errorf("past the ignored: %v", got)
+	}
+	if got := UnknownLUIDs(s, append(adapters, GPUAdapter{LUID: fresh}), map[LUID]bool{npu: true}); got != nil {
+		t.Errorf("all known: %v", got)
 	}
 }
 

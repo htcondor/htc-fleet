@@ -181,7 +181,7 @@ In WSL, a GPU that fails the self-test's job is dropped, not the PC: the test ru
 
 `nvidia-smi` in WSL cannot see Windows' processes, so the service measures the owner's use of the GPU on Windows, while `ZYGOTE_WSL_GPU` is `True`:
 
-1. It lists the GPU adapters with DXGI at start, every minute, and at once when the counters name an adapter it did not list. It lends the one NVIDIA (`VendorId` `0x10DE`) hardware adapter; on a PC with two or more it lends none, since a job could not be told which it gets.
+1. It lists the GPU adapters with DXGI at start, every minute, and within 10 seconds when the counters name an adapter it did not list. An adapter still not listed then, such as an NPU, is left alone. It lends the one NVIDIA (`VendorId` `0x10DE`) hardware adapter; on a PC with two or more it lends none, since a job could not be told which it gets.
 2. Every 2 seconds it reads, through PDH, `\GPU Engine(*)\Utilization Percentage` and `\GPU Process Memory(*)\Local Usage`, whose instances are named `pid_N_luid_0xH_0xL_phys_N_eng_N_engtype_X`, and keeps the lent adapter's. Utilization Percentage is PDH's own rate; the raw `Running Time` has no documented unit.
 3. It sums each engine over the processes that use it, apart from htc-fleet's machine's processes ([The owner](#the-owner)), at most 100%, and takes the busiest engine but video as the owner's load, and the busiest video engine (decode, encode, processing) apart. The owner's memory is the sum of `Local Usage` over their processes but `dwm.exe` and `explorer.exe`.
 
@@ -194,7 +194,7 @@ The owner counts as using the GPU heavily when any of these holds; heavy use end
 | The owner's memory on the GPU | 1 GB, or 15% of the GPU's if more |
 | A session shows a program full screen | yes |
 
-Video does not count, nor the jobs' own use. `GPUMeasurementOK` is `False`, and counts as heavy use, when the counters cannot be read, htc-fleet's machine's processes are not found, the counters name an adapter that DXGI does not list, a session in use does not say whether it is full screen, or the last sample is older than 15 seconds.
+Video does not count, nor the jobs' own use. `GPUMeasurementOK` is `False`, and counts as heavy use, when the counters cannot be read, the lent adapter disappears, htc-fleet's machine's processes are not found, a session in use does not say whether it is full screen, or the last sample is older than 15 seconds. Heavy use ends 2 minutes after the doubt does.
 
 | In `/run/htc-wsl/owner` | |
 |---|---|

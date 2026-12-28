@@ -201,21 +201,27 @@ func MeasureGPU(s GPUSample, luid LUID, ours map[uint32]bool, names map[uint32]s
 	return u
 }
 
-// UnknownAdapter says whether a sample has an adapter that DXGI did not list:
-// one that came, or whose LUID changed when its driver started again.
-func UnknownAdapter(s GPUSample, adapters []GPUAdapter) bool {
-	known := func(l LUID) bool {
-		return slices.ContainsFunc(adapters, func(a GPUAdapter) bool { return a.LUID == l })
+// UnknownLUIDs are the adapters in a sample that are neither among
+// adapters nor in ignored: one that came, one whose LUID changed when its
+// driver started again, or a compute-only adapter, such as an NPU, that
+// DXGI does not list.
+func UnknownLUIDs(s GPUSample, adapters []GPUAdapter, ignored map[LUID]bool) []LUID {
+	var out []LUID
+	add := func(l LUID) {
+		if !ignored[l] && !slices.Contains(out, l) &&
+			!slices.ContainsFunc(adapters, func(a GPUAdapter) bool { return a.LUID == l }) {
+			out = append(out, l)
+		}
 	}
 	for _, c := range s.Engines {
-		if in, ok := ParseEngineInstance(c.Instance); ok && !known(in.LUID) {
-			return true
+		if in, ok := ParseEngineInstance(c.Instance); ok {
+			add(in.LUID)
 		}
 	}
 	for _, c := range s.Memory {
-		if in, ok := ParseMemoryInstance(c.Instance); ok && !known(in.LUID) {
-			return true
+		if in, ok := ParseMemoryInstance(c.Instance); ok {
+			add(in.LUID)
 		}
 	}
-	return false
+	return out
 }
