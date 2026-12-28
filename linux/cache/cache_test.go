@@ -200,6 +200,25 @@ func TestAPartIsNotHandedOnAsTheWhole(t *testing.T) {
 	}
 }
 
+func TestHTTP10IsRefused(t *testing.T) {
+	d := newDoorTest(t)
+	var dialer net.Dialer
+	c, err := dialer.DialContext(context.Background(), "unix", d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = io.WriteString(c, "GET /public/cut HTTP/1.0\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusHTTPVersionNotSupported || len(d.pelican.Seen()) != 0 {
+		t.Errorf("%d; Pelican saw %v", resp.StatusCode, d.pelican.Seen())
+	}
+}
+
 func TestPelicanGetsThePathOfTheObject(t *testing.T) {
 	d := newDoorTest(t)
 	d.ask("HEAD", "/public/./x/../a%20b//c%3Fd?e=f")

@@ -302,6 +302,11 @@ func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	err := func() error {
+		if !r.ProtoAtLeast(1, 1) {
+			// A cut-off answer must not read as whole: HTTP/1.0 ends an answer by
+			// closing the connection, as the door does when it cannot finish one.
+			return &refused{http.StatusHTTPVersionNotSupported, "HTTP/1.1 is needed"}
+		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, "PROPFIND":
 		default:
