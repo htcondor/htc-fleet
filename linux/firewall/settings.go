@@ -57,7 +57,7 @@ func envOr(name, otherwise string) string {
 // readSettings reads the rendered network file's NAME=value settings, each
 // split at commas and spaces. A file that cannot be read is an error.
 func readSettings() (map[string][]string, error) {
-	b, err := os.ReadFile(Conf)
+	b, err := os.ReadFile(Conf) // #nosec G304 -- the rendered network file
 	if err != nil {
 		return nil, fmt.Errorf("the settings cannot be read: %w", err)
 	}

@@ -605,8 +605,7 @@ func TestNameServersAreReachedOnlyOutOfAWayOut(t *testing.T) {
 	}
 	// Without a way out, as with a VPN that takes all traffic, no name
 	// server is reached.
-	full := append(vpnRoutes, route(l, oif(vpn)))
-	_, lines = rules(t, rulesCase{found: full, noDefault: true, resolvers: []string{"203.0.113.53", "10.8.0.53"}})
+	_, lines = rules(t, rulesCase{found: [][]byte{vpnRoutes[0], route(l, oif(vpn))}, noDefault: true, resolvers: []string{"203.0.113.53", "10.8.0.53"}})
 	text := strings.Join(lines, "\n")
 	if strings.Contains(text, " . \"") || strings.Contains(text, "dport 53 accept") {
 		t.Error(text)
