@@ -44,14 +44,15 @@ networks, including its own VPNs. The exceptions: the execution point reaches
 the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
 broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
-`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. A VPN is
-recognised by its point-to-point interface, as tun, WireGuard and PPP
-interfaces are. A VPN over an Ethernet-like (TAP) interface, such as ZeroTier
-or OpenVPN's tap, and IPsec by policy are treated as the LAN: the networks the
-machine is directly on through them are refused, and those behind their
-gateways are reached. Jobs reach the internet only through a gateway that is not behind a
-point-to-point interface: where the default route has none, they reach
-nothing.
+`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. Jobs
+reach the internet only through a gateway of a default route of the main
+routing table, reached through network hardware or a bridge, bond, VLAN,
+macvlan, ipvlan or veth interface: never through a point-to-point interface,
+nor a tun or tap interface (as ZeroTier and OpenVPN use), WireGuard, or any
+other kind of tunnel. A gateway that only other routes name, such as a VPN's,
+leads nowhere, and where no default route has such a gateway, jobs reach
+nothing. IPsec by policy is not recognised: traffic it takes from the LAN's
+gateway is reached.
 
 ## Settings
 
@@ -147,7 +148,7 @@ through a CCB cannot use the machine.
 | `/run/htc-ep-cache` | The Pelican cache's socket, for jobs, and its size and use; only `cache` writes above it |
 | Docker volume `htc-ep-pelican` | The objects that the Pelican cache has. Uninstalling htc-zygote removes it. |
 | Docker networks `htc-ep` and `chtc-jobs` (`chtc-vpn` with the VPN) | Bridges `htc-ep0` and `chtc-jobs0` |
-| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind one of the machine's gateways, other than those through a point-to-point interface, so a network or VPN the machine joins is out of their reach at once. |
+| nftables table `inet htc_ep` | The firewall. It stays when `guard` stops. Jobs reach only what is behind the gateways of the machine's default routes, other than those through a tunnel, so a network or VPN the machine joins is out of their reach at once. |
 | AppArmor profiles `htc-ep` and `htc-ep-watch` | |
 
 Earlier releases used `/run/chtc-spark`, `/var/lib/chtc-spark`, the

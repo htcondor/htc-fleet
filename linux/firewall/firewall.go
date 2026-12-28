@@ -27,14 +27,17 @@
 //
 // The rules decide each packet as it comes, without a list of this machine's
 // networks: a packet from the jobs or the execution point is let out only if
-// the route it takes leads to one of the machine's gateways, through the
-// interface it is on. A packet for a network the machine is directly on goes
-// to its destination itself, not to a gateway, and is refused, even when the
-// machine joined that network a moment ago. A gateway counts only if it is
-// reached through an interface that is not point-to-point, such as a VPN's
-// tunnel, and that is known; the far end of a point-to-point address never
-// counts. A network that a route spreads over a tunnel and another way is
-// refused outright. The gateways are the only list, and one that is missing
+// the route it takes leads to a gateway of one of the default routes of the
+// main routing table, through the interface it is on. A packet for a network
+// the machine is directly on goes to its destination itself, not to a
+// gateway, and is refused, even when the machine joined that network a moment
+// ago; so is one that another route sends to another gateway. A gateway
+// counts only if it is reached through an interface that is no tunnel: known,
+// not point-to-point, and network hardware or a bridge, bond, VLAN, macvlan,
+// ipvlan or veth interface, so that the tun, tap and WireGuard interfaces of
+// VPNs never count, nor do kinds that are not known here; the far end of a
+// point-to-point address never counts. A network that a route spreads over a
+// tunnel and another way is refused outright. The gateways are the only list, and one that is missing
 // refuses traffic rather than letting it through. guard keeps it current. The
 // private, shared and reserved ranges are refused wherever they lead. The
 // exceptions come before all of that.
@@ -251,8 +254,8 @@ table inet %s {
         auto-merge
         elements = { %s }
     }
-    # Where this machine's routes lead to, other than to their destinations themselves,
-    # and not through a point-to-point interface, with the interface they lead out of
+    # The gateways of the main table's default routes, not through a tunnel, with the
+    # interface they lead out of
     set gateways {
         type ifname . ipv4_addr
         %s

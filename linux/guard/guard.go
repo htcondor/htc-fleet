@@ -312,13 +312,13 @@ func (g *Guard) apply() (ok bool) {
 		g.fail(err)
 		return false
 	}
-	news := fmt.Sprintf("blocking %s; gateways %s; point-to-point %s", state.Blocked(),
+	news := fmt.Sprintf("blocking %s; gateways %s; tunnels %s", state.Blocked(),
 		or(firewall.Elements(state.Gateways), "none"), or(strings.Join(state.Tunnels, ", "), "none"))
 	if g.news == nil || news != *g.news {
 		g.say(loaded + news)
 	}
 	if state.BareDefault && !g.bareDefault {
-		g.say("a default route has no gateway, or goes through a point-to-point or unknown interface; jobs cannot use it")
+		g.say("a default route has no gateway, or goes through a tunnel or an unknown interface; jobs cannot use it")
 	}
 	g.news, g.bareDefault = &news, state.BareDefault
 	g.mu.Lock()

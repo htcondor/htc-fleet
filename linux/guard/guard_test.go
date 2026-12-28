@@ -249,8 +249,8 @@ func TestWhatIsSaid(t *testing.T) {
 	p.apply()
 	p.listing = "loaded again"
 	p.apply()
-	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; point-to-point tun0, wg0",
-		"a default route has no gateway, or goes through a point-to-point or unknown interface; jobs cannot use it"}) {
+	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; tunnels tun0, wg0",
+		"a default route has no gateway, or goes through a tunnel or an unknown interface; jobs cannot use it"}) {
 		t.Error(said)
 	}
 }

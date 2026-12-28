@@ -55,8 +55,8 @@ const (
 )
 
 func interfaces(more map[int32]Link) map[int32]Link {
-	out := map[int32]Link{lo: {"lo", 0x8 | 0x1}, lan: {"lan0", 0x2 | 0x1 | 0x1000}, vpn: {"tun0", 0x10 | 0x80 | 0x1 | 0x1000},
-		7: {"htc-ep0", 0x2 | 0x1}, 8: {`wg"0`, 0x10 | 0x1}}
+	out := map[int32]Link{lo: {"lo", 0x8 | 0x1, ""}, lan: {"lan0", 0x2 | 0x1 | 0x1000, ""}, vpn: {"tun0", 0x10 | 0x80 | 0x1 | 0x1000, ""},
+		7: {"htc-ep0", 0x2 | 0x1, ""}, 8: {`wg"0`, 0x10 | 0x1, ""}}
 	for i, l := range more {
 		out[i] = l
 	}
@@ -71,6 +71,7 @@ type spec struct {
 	kind    byte
 	hops    []hop
 	oif     int32
+	table   byte
 }
 
 // hop is a gateway, or none, through an interface.
@@ -87,10 +88,11 @@ func scope(x byte) opt            { return func(s *spec) { s.scope = x } }
 func kind(k byte) opt             { return func(s *spec) { s.kind = k } }
 func oif(i int32) opt             { return func(s *spec) { s.oif = i } }
 func multipath(hops ...hop) opt   { return func(s *spec) { s.hops = hops } }
+func table(x byte) opt            { return func(s *spec) { s.table = x } }
 func through(g string) hop        { return hop{g, lan} }
 
 func route(opts ...opt) []byte {
-	s := spec{kind: rtnUnicast, oif: lan}
+	s := spec{kind: rtnUnicast, oif: lan, table: rtTableMain}
 	for _, o := range opts {
 		o(&s)
 	}
@@ -118,7 +120,7 @@ func route(opts ...opt) []byte {
 		}
 		attrs = append(attrs, attribute(rtaMultipath, hops)...)
 	}
-	return append([]byte{afInet, s.bits, 0, 0, 254, 3, s.scope, s.kind, 0, 0, 0, 0}, attrs...)
+	return append([]byte{afInet, s.bits, 0, 0, s.table, 3, s.scope, s.kind, 0, 0, 0, 0}, attrs...)
 }
 
 func parse(t *testing.T, payloads ...[]byte) []Route {
@@ -188,8 +190,8 @@ func TestTheStateOfTheNetwork(t *testing.T) {
 		route(dst("198.51.100.7", 32), scope(rtScopeLink)), route(dst("128.104.0.0", 15), via("203.0.113.253")),
 		route(dst("203.0.113.1", 32), scope(254), kind(2))) // the machine's own address, in table local
 	n := NetworkState(found, interfaces(nil), nil)
-	equal(t, texts(n.Gateways), []string{"203.0.113.253", "203.0.113.254"})
-	equal(t, n.RefusedGateways, n.Gateways)
+	equal(t, texts(n.Gateways), []string{"203.0.113.254"}, "only the default route leads out")
+	equal(t, texts(n.RefusedGateways), []string{"203.0.113.253", "203.0.113.254"})
 	equal(t, texts(n.Local), []string{"198.51.100.7/32", "203.0.113.0/24"})
 	if n.BareDefault || len(n.Tunnels) != 0 || len(n.Tunnelled) != 0 {
 		t.Errorf("tun0 has no route: %+v", n)
@@ -276,13 +278,15 @@ func TestAMultipathRouteWithAHopThroughATunnel(t *testing.T) {
 	if n.BareDefault {
 		t.Error("bare default")
 	}
-	// Through the LAN alone, it is an ordinary route.
+	// Through the LAN alone, it is an ordinary route, and as a default
+	// route, both of its gateways lead out.
 	n = NetworkState(parse(t, route(dst("128.104.0.0", 16), multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))),
 		interfaces(nil), nil)
-	equal(t, texts(n.Gateways), []string{"192.168.86.1", "192.168.86.2"})
-	if len(n.Tunnelled) != 0 || len(n.Multipath) != 0 {
+	if len(n.Gateways) != 0 || len(n.Tunnelled) != 0 || len(n.Multipath) != 0 {
 		t.Errorf("%+v", n)
 	}
+	n = NetworkState(parse(t, route(multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))), interfaces(nil), nil)
+	equal(t, texts(n.Gateways), []string{"192.168.86.1", "192.168.86.2"})
 }
 
 func TestAMultipathDefaultWithAHopThroughATunnel(t *testing.T) {
@@ -308,16 +312,59 @@ func TestAFarEndIsNeverAGateway(t *testing.T) {
 	}
 }
 
-func TestThePointToPointInterfaces(t *testing.T) {
-	found := PointToPoint(interfaces(map[int32]Link{10: {"wg0", 0x10 | 0x8}, 11: {"ppp0", 0x10}}))
-	want := map[int32]string{vpn: "tun0", 8: `wg"0`, 11: "ppp0"}
-	if len(found) != len(want) {
-		t.Errorf("not loopback: %v", found)
-	}
-	for i, n := range want {
-		if found[i] != n {
-			t.Errorf("not loopback: %v", found)
+func TestWhichInterfacesAreTunnels(t *testing.T) {
+	links := interfaces(map[int32]Link{10: {"wg0", 0x10 | 0x8, ""}, 11: {"ppp0", 0x10, ""}, 12: {"tap0", 0x1043, "tun"},
+		13: {"ztabcdef", 0x1043, "tun"}, 14: {"wg1", 0x91, "wireguard"}, 15: {"vx0", 0x1043, "vxlan"}, 16: {"br0", 0x1043, "bridge"},
+		17: {"eth0", 0x1043, "veth"}, 18: {"bond0", 0x1043, "bond"}, 19: {"eth0.5", 0x1043, "vlan"}, 20: {"gretap0", 0x1043, "gretap"},
+		21: {"x0", 0x1043, "a kind not known"}})
+	for i, want := range map[int32]bool{lan: false, lo: false, 7: false, 10: false, 16: false, 17: false, 18: false, 19: false,
+		vpn: true, 8: true, 11: true, 12: true, 13: true, 14: true, 15: true, 20: true, 21: true, 99: true} {
+		if Tunnel(links, i) != want {
+			t.Errorf("%d %+v: %v", i, links[i], !want)
 		}
+	}
+}
+
+func TestAVPNOnATapInterfaceIsNoWayOut(t *testing.T) {
+	// OpenVPN on a tap interface, which is not point-to-point, with a
+	// gateway of its own, beside the LAN's default route
+	links := interfaces(map[int32]Link{12: {"tap0", 0x1043, "tun"}})
+	found := parse(t, route(dst("0.0.0.0", 1), via("10.8.0.1"), oif(12)), route(dst("128.0.0.0", 1), via("10.8.0.1"), oif(12)),
+		route(dst("10.8.0.0", 24), scope(rtScopeLink), oif(12)), route(via("192.168.1.1")), route(dst("192.168.1.0", 24), scope(rtScopeLink)))
+	n := NetworkState(found, links, nil)
+	if !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+		t.Error(n.Nexthops)
+	}
+	equal(t, texts(n.Tunnelled), []string{"0.0.0.0/1", "10.8.0.0/24", "128.0.0.0/1"})
+	equal(t, n.Tunnels, []string{"tap0"})
+	equal(t, texts(n.Local), []string{"192.168.1.0/24"})
+	// As a default route of its own, ahead of the LAN's
+	n = NetworkState(parse(t, route(via("10.8.0.1"), oif(12)), route(via("192.168.1.1"))), links, nil)
+	if !n.BareDefault || !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+		t.Errorf("%+v", n)
+	}
+	// One whose interface cannot be told from hardware is still no way out
+	// but through a default route.
+	links[12] = Link{"tap0", 0x1043, ""}
+	n = NetworkState(found, links, nil)
+	if !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+		t.Error(n.Nexthops)
+	}
+}
+
+func TestOnlyTheMainTablesDefaultRoutesLeadOut(t *testing.T) {
+	found := parse(t, route(via("192.168.1.1")), route(via("192.168.1.2"), table(100)), route(via("192.168.1.3"), kind(6)),
+		route(dst("128.104.0.0", 16), via("192.168.1.4")))
+	n := NetworkState(found, interfaces(nil), nil)
+	equal(t, texts(n.Gateways), []string{"192.168.1.1"})
+	equal(t, texts(n.RefusedGateways), []string{"192.168.1.1", "192.168.1.2", "192.168.1.3", "192.168.1.4"})
+	// A table above 255 is in RTA_TABLE.
+	big := append(route(via("192.168.1.5"), table(252)), attribute(rtaTable, binary.NativeEndian.AppendUint32(nil, 1000))...)
+	if r := parse(t, big)[0]; r.Table != 1000 {
+		t.Error(r.Table)
+	}
+	if n := NetworkState(parse(t, big), interfaces(nil), nil); len(n.Gateways) != 0 {
+		t.Error(n.Gateways)
 	}
 }
 
@@ -364,8 +411,12 @@ func TestAnInterface(t *testing.T) {
 	payload = binary.NativeEndian.AppendUint32(payload, 0x10|0x1)
 	payload = append(payload, 0, 0, 0, 0)
 	payload = append(payload, attribute(iflaIfname, []byte("tun0\x00"))...)
-	if i, l := ParseLink(payload); i != vpn || l != (Link{"tun0", 0x11}) {
+	if i, l := ParseLink(payload); i != vpn || l != (Link{"tun0", 0x11, ""}) {
 		t.Error(i, l)
+	}
+	info := attribute(iflaLinkinfo|0x8000, slices.Concat(attribute(iflaInfoKind, []byte("tun\x00")), attribute(2, []byte{1, 2, 3, 4})))
+	if _, l := ParseLink(append(payload, info...)); l != (Link{"tun0", 0x11, "tun"}) {
+		t.Error(l)
 	}
 }
 
@@ -399,7 +450,7 @@ func TestADumpOfTheInterfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(links) != 1 || links[lan] != (Link{"lan0", 0x1003}) {
+	if len(links) != 1 || links[lan] != (Link{"lan0", 0x1003, ""}) {
 		t.Error(links)
 	}
 }
@@ -564,7 +615,7 @@ func TestNothingLeavesThroughAVPNButTheExceptions(t *testing.T) {
 
 func TestAPointToPointInterfaceWithoutRoutesChangesNothing(t *testing.T) {
 	s0, _ := rules(t, rulesCase{})
-	ccb := map[int32]Link{12: {"ccb0", 0x10 | 0x1}}
+	ccb := map[int32]Link{12: {"ccb0", 0x10 | 0x1, ""}}
 	s1, _ := rules(t, rulesCase{links: ccb})
 	if !s0.Equal(s1) || len(s1.Tunnels) != 0 {
 		t.Error("a point-to-point interface without routes")
@@ -578,8 +629,8 @@ func TestAPointToPointInterfaceWithoutRoutesChangesNothing(t *testing.T) {
 }
 
 func TestAGatewayIsMatchedWithItsInterface(t *testing.T) {
-	_, lines := rules(t, rulesCase{links: map[int32]Link{13: {"eth1", 0x2 | 0x1}},
-		found: [][]byte{route(dst("10.9.0.0", 16), via("203.0.113.253"), oif(13)), route(dst("10.10.0.0", 16), via("203.0.113.254"), oif(13))}})
+	_, lines := rules(t, rulesCase{links: map[int32]Link{13: {"eth1", 0x2 | 0x1, ""}},
+		found: [][]byte{route(via("203.0.113.253"), oif(13)), route(via("203.0.113.254"), oif(13))}})
 	for _, l := range []string{`elements = { "eth1" . 203.0.113.253, "eth1" . 203.0.113.254, "lan0" . 203.0.113.254 }`,
 		"oifname . rt ip nexthop @gateways accept", "oifname . ip daddr @gateways reject with icmp admin-prohibited"} {
 		if !slices.Contains(lines, l) {
@@ -587,7 +638,7 @@ func TestAGatewayIsMatchedWithItsInterface(t *testing.T) {
 		}
 	}
 	// A name the rules may not hold is left out, so its gateway is no way out.
-	s, _ := rules(t, rulesCase{links: map[int32]Link{12: {`e "x`, 0x2 | 0x1}}, found: [][]byte{route(dst("10.9.0.0", 16), via("203.0.113.253"), oif(12))}})
+	s, _ := rules(t, rulesCase{links: map[int32]Link{12: {`e "x`, 0x2 | 0x1, ""}}, found: [][]byte{route(via("203.0.113.253"), oif(12))}})
 	if !slices.Equal(s.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("203.0.113.254")}}) {
 		t.Error(s.Nexthops)
 	}
@@ -848,8 +899,8 @@ table inet htc_ep {
         auto-merge
         elements = { 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }
     }
-    # Where this machine's routes lead to, other than to their destinations themselves,
-    # and not through a point-to-point interface, with the interface they lead out of
+    # The gateways of the main table's default routes, not through a tunnel, with the
+    # interface they lead out of
     set gateways {
         type ifname . ipv4_addr
         elements = { "lan0" . 203.0.113.254 }
