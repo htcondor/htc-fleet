@@ -147,6 +147,8 @@ class Release(unittest.TestCase):
         self.assertIn("\nWantsThisMachine = (TARGET.is_resumable ?: False)\n", text)
         self.assertIn("\nSTART = ($(START)) && ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\n", text)
         self.assertIn("\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False)\n", text)
+        self.assertIn("\nMaxJobRetirementTime = ifThenElse((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False, 0, "
+                      "$(MaxJobRetirementTime))\n", text, "a drain does not keep a job with the GPU beside the owner")
         with open(os.path.join(TOP, "release", "ep.policy.conf"), encoding="utf-8") as f:
             self.assertIn("((TARGET.RequestGPUs ?: 0) > 0 || (MY.TotalGPUs ?: 0) == 0))", f.read())
 
