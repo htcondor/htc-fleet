@@ -444,7 +444,8 @@ held expression "universe = docker
 docker_image = alpine
 +DockerImage = strcat(\"al\", \"pine\")
 $sh_job" 'not the name of an image'
-# A registry at a public address on the machine's own network may be reached from another
+# A registry at a public address on the machine's own network may be reachable
+# from other machines, so the job goes back to the queue rather than on hold.
 sent_back near "universe = docker
 docker_image = $lan:80/x/y:1
 $sh_job" "this machine's firewall blocks the container image's registry"
@@ -593,13 +594,15 @@ again() { [[ $(job "$long" NumShadowStarts) -gt $starts ]] && on_the_machine; }
 daemon=$(host 'pgrep -o dockerd')
 ep_pid=$(pid spark-ep)
 began=$SECONDS
-# Docker is stopped meanwhile, as if it were too busy to answer. evict takes
-# the floor from the limits that ep keeps in its container.
-host "lim=/proc/$ep_pid/root/run/htc-ep-local/limits
-    cp \$lim \$lim.good; echo 'KILL_FREE_MB = 100000000' > \$lim.new
-    kill -STOP $daemon; mv \$lim.new \$lim; sleep 3
+# Docker is stopped meanwhile, as if it were too busy to answer. Memory is
+# made short only for evict's container: its /proc/meminfo says 100 MB are
+# left, below the floor of 1000 MB, while the machine's other containers are
+# untouched.
+host "m=/proc/$ep_pid/root/run/htc-ep-local/meminfo
+    sed 's/^MemAvailable:.*/MemAvailable:     102400 kB/' /proc/meminfo > \$m
+    kill -STOP $daemon; nsenter -t $ep_pid -m mount --bind /run/htc-ep-local/meminfo /proc/meminfo; sleep 3
     echo \"   processes left in jobs' containers: \$(cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs 2>/dev/null | wc -l)\"
-    mv \$lim.good \$lim; kill -CONT $daemon" | tee "$work/killed"
+    nsenter -t $ep_pid -m umount /proc/meminfo; rm -f \$m; kill -CONT $daemon" | tee "$work/killed"
 grep -q ': 0$' "$work/killed" || die "a job's container survived"
 wait_for "the job to be queued again and restarted" 120 again
 echo "   took $((SECONDS - began)) s"
