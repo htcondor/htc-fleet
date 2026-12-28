@@ -103,15 +103,22 @@ const ZygoteCA = "/etc/htc-zygote/windows-ca.pem"
 // on Windows.
 const zygoteCAConf = ZygotePrefix + "90-ca.conf"
 
+// zygoteGPUConf lets releases ask for the GPU in a distribution imported
+// when /etc/htc-zygote/config.d/10-wsl.conf said ZYGOTE_ALLOW_GPUS = False.
+// A component that asks for the GPU starts without it when Windows lends
+// none. The name sorts before the files from Windows, which may say False.
+const zygoteGPUConf = ZygotePrefix + "00-allow-gpus.conf"
+
 // FilesReport carries wsl.conf and htc-zygote's files from Windows into the
-// distribution, and the certificate authorities of AUTH_SSL_CLIENT_CAFILE,
-// if any, with a file of configuration that names them where they are in
-// the distribution. Each file's text is in base64.
+// distribution, with zygoteGPUConf, and the certificate authorities of
+// AUTH_SSL_CLIENT_CAFILE, if any, with a file of configuration that names
+// them where they are in the distribution. Each file's text is in base64.
 func FilesReport(wslConf string, zygote [][2]string, ca []byte) *Report {
 	r := NewReport(KindFiles).Set("WslConf", base64.StdEncoding.EncodeToString([]byte(wslConf)))
+	zygote = append(slices.Clone(zygote), [2]string{zygoteGPUConf, generated + "ZYGOTE_ALLOW_GPUS = True\n"})
 	if len(ca) > 0 {
 		r.Set("CA", base64.StdEncoding.EncodeToString(ca))
-		zygote = append(slices.Clone(zygote), [2]string{zygoteCAConf,
+		zygote = append(zygote, [2]string{zygoteCAConf,
 			"# Written by htc-wsl for AUTH_SSL_CLIENT_CAFILE on Windows. Change it there.\n" +
 				"AUTH_SSL_CLIENT_CAFILE = " + ZygoteCA + "\n"})
 	}

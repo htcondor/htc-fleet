@@ -184,8 +184,14 @@ func TestZygoteFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf, files2, ca, err := ParseFiles(back)
-	if err != nil || conf != DistroConf() || len(files2) != 2 || files2[1] != got[1] || ca != nil {
-		t.Errorf("%v %q", err, files2)
+	if err != nil || conf != DistroConf() || len(files2) != 3 || files2[1] != got[1] || ca != nil {
+		t.Fatalf("%v %q", err, files2)
+	}
+	// A distribution imported when 10-wsl.conf said False lets releases ask
+	// for the GPU, unless a file from Windows says otherwise.
+	if files2[2][0] != "20-windows-00-allow-gpus.conf" || !strings.HasSuffix(files2[2][1], "\nZYGOTE_ALLOW_GPUS = True\n") ||
+		files2[2][0] >= got[0][0] || files2[2][0] <= "10-wsl.conf" {
+		t.Errorf("%q", files2[2])
 	}
 	bad := NewReport(KindFiles).Set("WslConf", "").Set("Zygote0Name", "../../passwd").Set("Zygote0Text", "")
 	if _, _, _, err := ParseFiles(bad); err == nil {
