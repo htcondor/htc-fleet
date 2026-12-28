@@ -30,7 +30,7 @@ cleanup() {
     if [[ -n ${KEEP:-} ]]; then echo "kept: $work; image $image"; return; fi
     if [[ -n $image && -s $rendered ]]; then agent down "$rendered" || true; fi
     if [[ -n $image ]]; then
-        host "set +e; ip rule del pref 32800 2>/dev/null; ip route flush table 77 2>/dev/null; ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
+        host "set +e; ip rule del pref 32700 2>/dev/null; ip rule del pref 32701 2>/dev/null; ip route flush table 77 2>/dev/null; ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
               rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/htc-zygote/docker /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
@@ -225,11 +225,13 @@ host "
     nsenter -t $(pid spark-cm) -n ip addr add $cm/32 dev lo
     wire spark-cm0 $(pid spark-cm) 10.255.77.1/30 10.255.77.2/30
     ip route replace $cm via 10.255.77.2
-    # The jobs' internet is the pool's: a policy rule for their bridge, which may not
-    # exist yet, after the main table and before the rules of the machine's own.
+    # The jobs' internet is the pool's, whatever the machine's own default route:
+    # for their bridge, which may not exist yet, the main table without its
+    # default route, then a table whose default is the pool's router.
     ip route replace default via 10.255.77.2 dev spark-cm0 table 77
-    ip rule del pref 32800 2>/dev/null || true
-    ip rule add pref 32800 iif chtc-jobs0 lookup 77
+    ip rule del pref 32700 2>/dev/null || true; ip rule del pref 32701 2>/dev/null || true
+    ip rule add pref 32700 iif chtc-jobs0 lookup main suppress_prefixlength 0
+    ip rule add pref 32701 iif chtc-jobs0 lookup 77
     wire spark-lan0 $(pid spark-lan) ${lan%.*}.1/24 $lan/24
     mkdir -p /host/run/htc-ep /host/run/htc-zygote/host /host/run/systemd/sessions
     printf 'UID=1000\nUSER=owner\nACTIVE=1\nSTATE=active\nTYPE=wayland\nCLASS=user\n' > /host/run/systemd/sessions/spark-test"
@@ -428,7 +430,8 @@ held() { # name, submit lines, reason
 }
 sent_back() { # name, submit lines, what the execution point says: the job goes back to the queue
     local id; id=$(submit "$1" "$2")
-    wait_for "job $id ($1) to be sent back" 90 eval '[[ $(job "$id" NumShadowStarts) == [1-9]* && $(job "$id" JobStatus) == 1 ]]'
+    back() { [[ $(job "$id" NumShadowStarts) == [1-9]* && $(job "$id" JobStatus) == 1 ]]; }
+    wait_for "job $id ($1) to be sent back" 90 back
     docker logs spark-ep 2>&1 | has "PREPARE_JOB .*: $3" || die "sent back for another reason"
     ok "the execution point said: $3"
     on_cm condor_rm "$id" >/dev/null
@@ -594,16 +597,20 @@ again() { [[ $(job "$long" NumShadowStarts) -gt $starts ]] && on_the_machine; }
 daemon=$(host 'pgrep -o dockerd')
 ep_pid=$(pid spark-ep)
 began=$SECONDS
-# Docker is stopped meanwhile, as if it were too busy to answer. Memory is
-# made short only for evict's container: its /proc/meminfo says 100 MB are
-# left, below the floor of 1000 MB, while the machine's other containers are
-# untouched.
+# Docker is stopped meanwhile, as if it were too busy to answer, and started
+# again however the script ends. Memory is made short only for evict's
+# container: its /proc/meminfo says 100 MB are left, below the floor of
+# 1000 MB, while the machine's other containers are untouched.
 host "m=/proc/$ep_pid/root/run/htc-ep-local/meminfo
     sed 's/^MemAvailable:.*/MemAvailable:     102400 kB/' /proc/meminfo > \$m
-    kill -STOP $daemon; nsenter -t $ep_pid -m mount --bind /run/htc-ep-local/meminfo /proc/meminfo; sleep 3
+    kill -STOP $daemon; trap 'kill -CONT $daemon' EXIT
+    nsenter -t $ep_pid -m -p mount --bind /run/htc-ep-local/meminfo /proc/meminfo || echo '   memory could not be made short'
+    sleep 3
     echo \"   processes left in jobs' containers: \$(cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs 2>/dev/null | wc -l)\"
-    nsenter -t $ep_pid -m umount /proc/meminfo; rm -f \$m; kill -CONT $daemon" | tee "$work/killed"
+    nsenter -t $ep_pid -m -p umount /proc/meminfo || true; rm -f \$m
+    if nsenter -t $ep_pid -m grep -q '^MemAvailable: *102400 kB' /proc/meminfo; then echo '   memory is still short'; fi" | tee "$work/killed"
 grep -q ': 0$' "$work/killed" || die "a job's container survived"
+grep -q 'still short' "$work/killed" && die "memory was left short"
 wait_for "the job to be queued again and restarted" 120 again
 echo "   took $((SECONDS - began)) s"
 [[ $(docker exec spark-ep pgrep -x condor_startd) == "$startd" ]] || die "the startd did not survive"
