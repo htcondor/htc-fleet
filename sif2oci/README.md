@@ -29,8 +29,10 @@ sif2oci --inspect IMAGE.sif
 
 - `-t TAG`, `--tag TAG`: a name for the image, such as `me/img:1`. It may be
   given more than once. Without one, `docker load` loads the image by its ID.
-- `-o FILE`: write the archive to `FILE` instead of standard output. A failed
-  conversion removes it.
+- `-o FILE`: write the archive to `FILE` instead of standard output. It is
+  written to a new file in `FILE`'s directory, which replaces `FILE` once the
+  archive is whole; a failed conversion leaves `FILE` as it was. `FILE` may
+  not be the image.
 - `--punch`: on Linux, free the blocks of the `.sif` file as they are
   converted, for a disk that cannot hold both. The file keeps its size but
   is left as zeros, so it is no longer an image. On a file system that

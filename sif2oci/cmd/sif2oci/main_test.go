@@ -229,3 +229,58 @@ func TestRefused(t *testing.T) {
 		t.Errorf("left %v", left)
 	}
 }
+
+// TestOutputIsTheImage: -o naming the image itself, or a link to it, is
+// refused, and the image is left as it was.
+func TestOutputIsTheImage(t *testing.T) {
+	img := image(t, "gzip.sqfs", siftest.Squash)
+	want, err := os.ReadFile(img) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(img), "link.tar")
+	if err := os.Symlink(img, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{img, link} {
+		code, out, errs := call("-o", output, img)
+		if code != 1 || out != "" || !strings.Contains(errs, "is the image to convert") {
+			t.Errorf("%s: %d, %d bytes, %q", output, code, len(out), errs)
+		}
+		if got, err := os.ReadFile(img); err != nil || !bytes.Equal(got, want) { //nolint:gosec // the test's own file
+			t.Errorf("%s: the image changed: %v", output, err)
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Dir(img)); len(left) != 2 {
+		t.Errorf("left %v", left)
+	}
+}
+
+// TestFailedOutputLeavesTheFile: a conversion that fails leaves a file that
+// was at FILE as it was, and nothing else; one that succeeds replaces it.
+func TestFailedOutputLeavesTheFile(t *testing.T) {
+	enc := image(t, "gzip.sqfs", siftest.EncryptedSquash)
+	good := image(t, "apptainer.sqfs", siftest.Squash)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "a.tar")
+	if err := os.WriteFile(output, []byte("an earlier archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := call("-o", output, enc); code != 1 || !strings.Contains(errs, "encrypted") {
+		t.Fatalf("%d %q", code, errs)
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "an earlier archive" { //nolint:gosec // the test's own file
+		t.Errorf("%q, %v", got, err)
+	}
+	if code, _, errs := call("-o", output, good); code != 0 || errs != "" {
+		t.Fatalf("%d %q", code, errs)
+	}
+	archive, err := os.ReadFile(output) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkArchive(t, archive, nil)
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("left %v", left)
+	}
+}

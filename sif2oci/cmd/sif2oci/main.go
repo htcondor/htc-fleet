@@ -159,6 +159,25 @@ func inspectImage(path string, stdout io.Writer) error {
 	return merr
 }
 
+// create makes a new file in the directory of output, to be renamed to
+// output once the archive is whole, so that a failed conversion leaves a
+// file that was there as it was. output may not be the image itself.
+func create(output string, image os.FileInfo) (*os.File, error) {
+	if st, err := os.Stat(output); err == nil && os.SameFile(st, image) {
+		return nil, fmt.Errorf("%s is the image to convert", output)
+	}
+	out, err := os.CreateTemp(filepath.Dir(output), "."+filepath.Base(output)+".*")
+	if err != nil {
+		return nil, err
+	}
+	if err := out.Chmod(0o644); err != nil {
+		_ = out.Close()
+		_ = os.Remove(out.Name())
+		return nil, err
+	}
+	return out, nil
+}
+
 // convert writes the archive of the image to output, or to stdout.
 func convert(path string, names tags, output string, punch bool, stdout, stderr io.Writer) (err error) {
 	f, before, err := open(path, punch)
@@ -176,16 +195,18 @@ func convert(path string, names tags, output string, punch bool, stdout, stderr 
 	dest := stdout
 	if output != "" {
 		var out *os.File
-		out, err = os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // the file its user names
-		if err != nil {
+		if out, err = create(output, before); err != nil {
 			return err
 		}
 		defer func() {
 			if cerr := out.Close(); err == nil {
 				err = cerr
 			}
+			if err == nil {
+				err = os.Rename(out.Name(), output)
+			}
 			if err != nil {
-				_ = os.Remove(output)
+				_ = os.Remove(out.Name())
 			}
 		}()
 		dest = out
