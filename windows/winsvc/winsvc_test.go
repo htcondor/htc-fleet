@@ -111,11 +111,11 @@ func TestPDH(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	total, err := q.values(0)
+	total, _, err := q.values(0)
 	if err != nil || len(total) != 1 || total[0].Instance != "_Total" {
 		t.Errorf("%+v %v", total, err)
 	}
-	if procs, err := q.values(1); err != nil || len(procs) < 10 {
+	if procs, _, err := q.values(1); err != nil || len(procs) < 10 {
 		t.Errorf("%d processes: %v", len(procs), err)
 	}
 	if _, err := openPDH(`\No Such Object(*)\Nothing`); err == nil {
@@ -130,8 +130,8 @@ func TestPDH(t *testing.T) {
 	_ = g.collect()
 	time.Sleep(200 * time.Millisecond)
 	_ = g.collect()
-	engines, err := g.values(0)
-	t.Logf("GPU engines: %d %v", len(engines), err)
+	engines, bad, err := g.values(0)
+	t.Logf("GPU engines: %d, %d without a value: %v", len(engines), bad, err)
 }
 
 // The runner has no NVIDIA GPU: none is lent, and no job gets one.

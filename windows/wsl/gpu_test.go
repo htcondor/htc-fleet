@@ -164,6 +164,52 @@ func TestUnknownLUIDs(t *testing.T) {
 	}
 }
 
+func TestCheckGPUSample(t *testing.T) {
+	desktop := []CounterValue{engine(10, intelLUID, 0, "3D", 1), engine(10, intelLUID, 1, "Copy", 0),
+		engine(10, intelLUID, 2, "VideoDecode", 0)}
+	for _, c := range []struct {
+		name string
+		s    GPUSample
+		want string
+	}{
+		{"the desktop on another GPU", GPUSample{Engines: desktop, Memory: []CounterValue{memory(10, intelLUID, 100)}}, ""},
+		{"one name in four", GPUSample{Engines: append(slices.Clone(desktop), CounterValue{Instance: "new_format_1"})}, ""},
+		{"one value in four", GPUSample{Engines: desktop, Unreadable: 1}, ""},
+		{"nothing", GPUSample{}, "no engine"},
+		{"only memory", GPUSample{Memory: []CounterValue{memory(10, nvLUID, 100)}}, "no engine"},
+		{"names that do not parse", GPUSample{Engines: []CounterValue{{Instance: "engine_0_luid_0x0_0xD1A2"}}}, "no engine"},
+		{"many names", GPUSample{Engines: desktop, Memory: []CounterValue{{Instance: "a"}, {Instance: "b"}}}, "2 of 5"},
+		{"many values", GPUSample{Engines: desktop, Unreadable: 2}, "2 of 5"},
+	} {
+		if got := CheckGPUSample(c.s); !strings.Contains(got, c.want) || (c.want == "") != (got == "") {
+			t.Errorf("%s: %q", c.name, got)
+		}
+	}
+
+	var check GPUSampleCheck
+	good, bad := GPUSample{Engines: desktop}, GPUSample{}
+	for i, c := range []struct {
+		s       GPUSample
+		problem bool
+		use     bool
+	}{
+		{good, false, true},
+		{bad, true, false}, // skipped: it may be a process that just started
+		{bad, true, false},
+		{good, false, true},
+		{bad, true, false},
+		{bad, true, false},
+		{bad, true, true}, // three in a row are a problem
+		{bad, true, true},
+		{good, false, true},
+	} {
+		problem, use := check.Check(c.s)
+		if (problem != "") != c.problem || use != c.use {
+			t.Errorf("%d: %q %v", i, problem, use)
+		}
+	}
+}
+
 func TestFullScreen(t *testing.T) {
 	// QUNS_NOT_PRESENT, BUSY, RUNNING_D3D_FULL_SCREEN, PRESENTATION_MODE,
 	// ACCEPTS_NOTIFICATIONS, QUIET_TIME, APP

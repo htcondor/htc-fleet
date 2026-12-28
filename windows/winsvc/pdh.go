@@ -27,7 +27,6 @@ const (
 	pdhFmtDouble         = 0x00000200
 	pdhFmtNoCap100       = 0x00008000
 	pdhMoreData          = 0x800007D2
-	pdhNoData            = 0x800007D5
 	pdhCStatusNoInstance = 0x800007D1
 	pdhCStatusValidData  = 0
 	pdhCStatusNewData    = 1
@@ -78,7 +77,7 @@ func (q *pdhQuery) close() {
 
 // collect takes a sample of every counter.
 func (q *pdhQuery) collect() error {
-	if r1, _, _ := procPdhCollectQueryData.Call(q.h); status(r1) != 0 && status(r1) != pdhNoData {
+	if r1, _, _ := procPdhCollectQueryData.Call(q.h); status(r1) != 0 {
 		return fmt.Errorf("PdhCollectQueryData: %w", status(r1))
 	}
 	return nil
@@ -93,19 +92,19 @@ type pdhItem struct {
 }
 
 // values are a counter's instances from the last two samples, as doubles
-// that may pass 100. Instances without a valid value are left out; a
-// counter without instances has none.
-func (q *pdhQuery) values(i int) ([]wsl.CounterValue, error) {
+// that may pass 100, and how many instances had no valid value, which are
+// left out. A counter without instances has none.
+func (q *pdhQuery) values(i int) ([]wsl.CounterValue, int, error) {
 	for {
 		var size, n uint32
 		r1, _, _ := procPdhGetFormattedCounterArrayW.Call(q.counters[i], pdhFmtDouble|pdhFmtNoCap100,
 			uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&n)), 0)
 		switch st := status(r1); st {
 		case pdhMoreData:
-		case 0, pdhNoData, pdhCStatusNoInstance:
-			return nil, nil
+		case 0, pdhCStatusNoInstance:
+			return nil, 0, nil
 		default:
-			return nil, fmt.Errorf("PdhGetFormattedCounterArray: %w", st)
+			return nil, 0, fmt.Errorf("PdhGetFormattedCounterArray: %w", st)
 		}
 		buf := make([]uint64, (size+7)/8+1)
 		r1, _, _ = procPdhGetFormattedCounterArrayW.Call(q.counters[i], pdhFmtDouble|pdhFmtNoCap100,
@@ -113,16 +112,18 @@ func (q *pdhQuery) values(i int) ([]wsl.CounterValue, error) {
 		if st := status(r1); st == pdhMoreData { // instances came between the calls
 			continue
 		} else if st != 0 {
-			return nil, fmt.Errorf("PdhGetFormattedCounterArray: %w", st)
+			return nil, 0, fmt.Errorf("PdhGetFormattedCounterArray: %w", st)
 		}
 		items := unsafe.Slice((*pdhItem)(unsafe.Pointer(&buf[0])), n)
-		out := make([]wsl.CounterValue, 0, n)
+		out, bad := make([]wsl.CounterValue, 0, n), 0
 		for _, it := range items {
 			if it.CStatus == pdhCStatusValidData || it.CStatus == pdhCStatusNewData {
 				out = append(out, wsl.CounterValue{Instance: windows.UTF16PtrToString(it.Name), Value: it.Value})
+			} else {
+				bad++
 			}
 		}
 		runtime.KeepAlive(buf)
-		return out, nil
+		return out, bad, nil
 	}
 }

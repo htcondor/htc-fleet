@@ -194,7 +194,7 @@ The owner counts as using the GPU heavily when any of these holds; heavy use end
 | The owner's memory on the GPU | 1 GB, or 15% of the GPU's if more |
 | A session shows a program full screen | yes |
 
-Video does not count, nor the jobs' own use. `GPUMeasurementOK` is `False`, and counts as heavy use, when the counters cannot be read, the lent adapter disappears, htc-fleet's machine's processes are not found, a session in use does not say whether it is full screen, or the last sample is older than 15 seconds. Heavy use ends 2 minutes after the doubt does.
+Video does not count, nor the jobs' own use. `GPUMeasurementOK` is `False`, and counts as heavy use, when the counters cannot be read, list no engine of any adapter, or for three samples in a row have more than a quarter of instances without a value or with a name of another form; when the lent adapter disappears; when htc-fleet's machine's processes are not found; when a session in use does not say whether it is full screen; or when the last sample is older than 15 seconds. Heavy use ends 2 minutes after the doubt does.
 
 | In `/run/htc-wsl/owner` | |
 |---|---|

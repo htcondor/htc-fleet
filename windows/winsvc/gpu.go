@@ -39,7 +39,8 @@ type gpuSampler struct {
 	said     string // what was last logged
 	heavy    bool
 	query    *pdhQuery
-	fresh    bool              // the query has one sample, which a rate needs two of
+	fresh    bool // the query has one sample, which a rate needs two of
+	check    wsl.GPUSampleCheck
 	ignored  map[wsl.LUID]bool // adapters in the counters that DXGI does not list
 }
 
@@ -55,7 +56,7 @@ func (g *gpuSampler) report(lend bool, now time.Time) wsl.GPU {
 	if !g.on {
 		g.on, g.stop, g.done = true, make(chan struct{}), make(chan struct{})
 		g.meter, g.listed, g.off = wsl.NewGPUMeter(now), time.Time{}, "the GPU has not been looked at yet"
-		g.ignored = nil
+		g.check, g.ignored = wsl.GPUSampleCheck{}, nil
 		go g.run(g.stop, g.done)
 	}
 	if g.off != "" {
@@ -152,13 +153,15 @@ func (g *gpuSampler) observe(now time.Time) (wsl.GPUObservation, bool) {
 		g.query, g.fresh = q, true
 	}
 	var s wsl.GPUSample
+	var bad [2]int
 	err := g.query.collect()
 	if err == nil {
-		s.Engines, err = g.query.values(0)
+		s.Engines, bad[0], err = g.query.values(0)
 	}
 	if err == nil {
-		s.Memory, err = g.query.values(1)
+		s.Memory, bad[1], err = g.query.values(1)
 	}
+	s.Unreadable = bad[0] + bad[1]
 	if g.fresh {
 		g.fresh = false
 		return o, false
@@ -166,6 +169,12 @@ func (g *gpuSampler) observe(now time.Time) (wsl.GPUObservation, bool) {
 	if err != nil {
 		g.closeQuery()
 		o.Problem = "the GPU's performance counters cannot be read: " + err.Error()
+		return o, true
+	}
+	if problem, use := g.check.Check(s); !use {
+		return o, false
+	} else if problem != "" {
+		o.Problem = problem
 		return o, true
 	}
 	// Only the lent adapter is measured. Another that DXGI does not list

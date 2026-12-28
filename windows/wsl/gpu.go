@@ -125,8 +125,9 @@ type CounterValue struct {
 
 // A GPUSample is one collection of Windows' GPU counters.
 type GPUSample struct {
-	Engines []CounterValue // \GPU Engine(*)\Utilization Percentage, in percent
-	Memory  []CounterValue // \GPU Process Memory(*)\Local Usage, in bytes
+	Engines    []CounterValue // \GPU Engine(*)\Utilization Percentage, in percent
+	Memory     []CounterValue // \GPU Process Memory(*)\Local Usage, in bytes
+	Unreadable int            // instances of either that PDH had no value for
 }
 
 // GPUUse is one sample's use of the lent GPU. Loads are of the busiest
@@ -224,4 +225,53 @@ func UnknownLUIDs(s GPUSample, adapters []GPUAdapter, ignored map[LUID]bool) []L
 		}
 	}
 	return out
+}
+
+// CheckGPUSample says why a sample cannot be measured: it has no engine of
+// any adapter, though Windows' desktop always holds some; or more than a
+// quarter of its instances have no value or a name that is not Windows'
+// usual. Engines of any adapter count, since an idle GPU beside the one
+// that shows the desktop has none.
+func CheckGPUSample(s GPUSample) string {
+	engines, bad := 0, s.Unreadable
+	for _, c := range s.Engines {
+		if _, ok := ParseEngineInstance(c.Instance); ok {
+			engines++
+		} else {
+			bad++
+		}
+	}
+	for _, c := range s.Memory {
+		if _, ok := ParseMemoryInstance(c.Instance); !ok {
+			bad++
+		}
+	}
+	total := len(s.Engines) + len(s.Memory) + s.Unreadable
+	switch {
+	case engines == 0:
+		return "Windows' GPU counters list no engine of any GPU"
+	case bad*4 > total:
+		return fmt.Sprintf("%d of %d of Windows' GPU counters cannot be read", bad, total)
+	}
+	return ""
+}
+
+// gpuDoubtfulSamples in a row that CheckGPUSample finds wrong are a problem.
+// Fewer are skipped: a process that has just started to use the GPU has no
+// value yet.
+const gpuDoubtfulSamples = 3
+
+// A GPUSampleCheck tells which samples to measure, and when to say instead
+// that the GPU's use cannot be told.
+type GPUSampleCheck struct{ doubtful int }
+
+// Check says what is wrong with a sample, if anything, and whether to pass
+// it on: a good sample to be measured, or a problem that has lasted.
+func (c *GPUSampleCheck) Check(s GPUSample) (problem string, use bool) {
+	if problem = CheckGPUSample(s); problem == "" {
+		c.doubtful = 0
+		return "", true
+	}
+	c.doubtful++
+	return problem, c.doubtful >= gpuDoubtfulSamples
 }
