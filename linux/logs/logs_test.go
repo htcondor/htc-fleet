@@ -235,8 +235,43 @@ func TestLinesAfterALineBreak(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	f.write(stamped + "four\n")
-	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: " + stamped + "four"}) {
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: (after a line break) " + stamped + "four"}) {
 		t.Fatalf("%q", got)
+	}
+	f.write(stamped + "Job said: ** condor_starter (CONDOR_STARTER) STARTING UP\n" + stamped + "five\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{
+		"starter slot1_1: (after a line break) " + stamped + "Job said: ** condor_starter (CONDOR_STARTER) STARTING UP",
+		"starter slot1_1: (after a line break) " + stamped + "five"}) {
+		t.Fatalf("%q", got)
+	}
+	f.write(stamped + "******************************************************\n" +
+		stamped + "** condor_starter (CONDOR_STARTER) STARTING UP\n" + stamped + "six\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{
+		"starter slot1_1: (after a line break) " + stamped + "******************************************************",
+		"starter slot1_1: " + stamped + "** condor_starter (CONDOR_STARTER) STARTING UP", "starter slot1_1: " + stamped + "six"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestQuoted(t *testing.T) {
+	for in, want := range map[string]string{
+		"'alpha' 'beta'":          "'...' '...'",
+		"'a','b','c'":             "'...','...','...'",
+		"x='a', y=('b'); 'c'!":    "x='...', y=('...'); '...'!",
+		"it's Bob's":              "it's Bob's",
+		"'a'b 'c'":                "'a'b '...'",
+		"'a''b'":                  "'a''b'",
+		"'unclosed":               "'unclosed",
+		"''":                      "'...'",
+		"say 'a\tb' then":         "say '...' then",
+		"don't 'x'":               "don't '...'",
+		"[ '\u00e9t\u00e9' ]":     "[ '...' ]",
+		"nothing quoted":          "nothing quoted",
+		"'a' 'b' 'c' 'd' 'e' 'f'": "'...' '...' '...' '...' '...' '...'",
+	} {
+		if got := quoted(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
 	}
 }
 
