@@ -487,6 +487,15 @@ func TestWhatKillsJobs(t *testing.T) {
 	}
 }
 
+func TestJobsThatMustDieMustLeave(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("EVICT_FREE_MB", "100", "HURRY_FREE_MB", "200")
+	d := a.decide(t, away(map[string]value{"HostMemAvailableMb": wholeValue(150)}))
+	if d.mayStart || !d.mustLeave || !d.mustDie || d.why != "only 150 MB of memory are free" {
+		t.Errorf("%+v", d)
+	}
+}
+
 func TestAnOldReportSaysNothing(t *testing.T) {
 	text := "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
 	for _, c := range []struct {

@@ -390,10 +390,11 @@ func reasons(seen map[string]value, disk int64, fault string, draining bool, lim
 		add(&leave, "disk", fmt.Sprintf("only %d MB of disk are free", disk))
 	}
 
+	// Jobs that must die must leave too, whichever limit is the lower.
 	switch {
 	case !memory.defined():
 		add(&wait, "unseen", "free memory is unknown")
-	case memory.less(limit["EVICT_FREE_MB"]):
+	case memory.less(max(limit["EVICT_FREE_MB"], limit["HURRY_FREE_MB"])):
 		add(&leave, "memory", fmt.Sprintf("only %s MB of memory are free", memory))
 	case memory.atMost(limit["START_FREE_MB"]):
 		add(&wait, "memory", fmt.Sprintf("only %s MB of memory are free", memory))
