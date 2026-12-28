@@ -254,15 +254,64 @@ func GPUArgs() []string {
 	return strings.Fields(text)
 }
 
+// mostLog is the size at which a log that "logs" forwards is moved to
+// NAME.old, as HTCondor's own logs are, and a new one begun.
+const mostLog = 1 << 20
+
 // Log adds a line to one of the logs that "logs" forwards. What cannot be
 // written is dropped.
-func Log(name, text string) {
-	f, err := os.OpenFile(filepath.Join(Logs, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a log, which "logs" forwards
+func Log(name, text string) { logTo(filepath.Join(Logs, name), text, mostLog) }
+
+func logTo(path, text string, most int64) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a log, which "logs" forwards
 	if err != nil {
 		return
 	}
+	if fi, err := f.Stat(); err == nil && fi.Size() >= most {
+		if rotated := rotate(path, fi); rotated != nil {
+			_ = f.Close()
+			f = rotated
+		}
+	}
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
 	_ = f.Close()
+}
+
+// rotate moves a log to path.old, unless another process has just done so,
+// and begins a new one with the same owner and mode, which it returns open
+// for appending; nil if it did not.
+func rotate(path string, was os.FileInfo) *os.File {
+	if now, err := os.Stat(path); err != nil || !os.SameFile(now, was) {
+		return nil
+	}
+	if os.Rename(path, path+".old") != nil {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a log, which "logs" forwards
+	if err != nil {
+		return nil // another process has begun it
+	}
+	ownLike(f, was)
+	_ = f.Chmod(was.Mode().Perm())
+	return f
+}
+
+// Tail is the end of a file, at most most bytes of it; "" if it cannot be
+// read.
+func Tail(path string, most int64) string {
+	f, err := os.Open(path) //nolint:gosec // the programs read the files they name
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	start := max(0, fi.Size()-most)
+	b := make([]byte, fi.Size()-start)
+	n, _ := f.ReadAt(b, start)
+	return string(b[:n])
 }
 
 var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
@@ -272,16 +321,17 @@ var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
 // that its reaper knows of, so that it does not reap the command first.
 var Output = func(cmd *exec.Cmd) ([]byte, error) { return cmd.Output() }
 
-// config is HTCondor's configuration here, with names in upper case, or an
-// empty map if it cannot be read.
-func config() map[string]string {
+// Config is HTCondor's configuration here, with names in upper case. The
+// error says that it cannot be read, which is not the same as a knob that is
+// not set: a knob that is not set is missing.
+func Config() (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := Output(exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded"))
 	if err != nil {
-		return map[string]string{}
+		return nil, fmt.Errorf("HTCondor's configuration cannot be read: condor_config_val: %w", err)
 	}
-	return parseConfig(string(out))
+	return parseConfig(string(out)), nil
 }
 
 func parseConfig(text string) map[string]string {
@@ -303,8 +353,19 @@ var settingKnobs = [][2]string{
 }
 
 // Settings is what the programs take from the release's settings, by the
-// names they use. What is not set is missing.
-func Settings() map[string]string { return settingsOf(config()) }
+// names they use. What is not set is missing, and so is everything if the
+// configuration cannot be read; LoadSettings tells the two apart.
+func Settings() map[string]string {
+	found, _ := LoadSettings()
+	return found
+}
+
+// LoadSettings is Settings, and the error if the configuration cannot be
+// read; the map is then empty.
+func LoadSettings() (map[string]string, error) {
+	found, err := Config()
+	return settingsOf(found), err
+}
 
 func settingsOf(found map[string]string) map[string]string {
 	out := map[string]string{}
@@ -320,18 +381,27 @@ func settingsOf(found map[string]string) map[string]string {
 }
 
 // SaveLimits keeps in Limits what evict, which looks every second, takes
-// from the settings.
-func SaveLimits() {
-	found := Settings()
+// from the settings. If the settings cannot be read, what was kept before
+// stays, and the error says why.
+func SaveLimits() error {
+	found, err := LoadSettings()
+	if err != nil {
+		return err
+	}
+	return saveLimits(Limits, found)
+}
+
+func saveLimits(path string, found map[string]string) error {
 	var b strings.Builder
 	for _, name := range []string{"KILL_FREE_MB"} {
 		if v, ok := found[name]; ok {
 			fmt.Fprintf(&b, "%s = %s\n", name, v)
 		}
 	}
-	if os.WriteFile(Limits+".new", []byte(b.String()), 0o644) == nil { //nolint:gosec // evict reads it
-		_ = os.Rename(Limits+".new", Limits)
+	if err := os.WriteFile(path+".new", []byte(b.String()), 0o644); err != nil { //nolint:gosec // evict reads it
+		return err
 	}
+	return os.Rename(path+".new", path)
 }
 
 var limitLine = regexp.MustCompile(`(?m)^([A-Z_]+) = (.*)$`)
@@ -447,10 +517,15 @@ var (
 )
 
 // VPNWaiting is what the VPN still waits for, or "" if it is ready or
-// nothing here uses it.
+// nothing here uses it. While the configuration cannot be read, it waits for
+// that.
 func VPNWaiting() string {
+	setting, err := LoadSettings()
+	if err != nil {
+		return "the configuration cannot be read"
+	}
 	report, _ := Read(filepath.Join(Local, "vpn"))
-	return vpnWaiting(Settings(), report, Uptime())
+	return vpnWaiting(setting, report, Uptime())
 }
 
 func vpnWaiting(setting map[string]string, report string, now float64) string {

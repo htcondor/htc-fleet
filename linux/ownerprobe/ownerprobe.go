@@ -21,9 +21,10 @@
 // machine's state for htc-zygote: a problem first, then draining, then the
 // lending hours, then the owner.
 //
-// A report that is missing or old makes its values unknown, which counts as
-// the owner being here. A network that is not known to be metered counts as
-// not metered.
+// JobsDecidedAt says when, so that the policy can count an answer that is
+// not renewed as none. A report that is missing or old makes its values
+// unknown, which counts as the owner being here. A network that is not known
+// to be metered counts as not metered.
 package ownerprobe
 
 import (
@@ -36,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/dockerwrap"
 
@@ -58,13 +60,27 @@ const busy = 2.0
 var days = [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
 // Main writes the probe's values for the startd, and logs the answer when it
-// changes.
-func Main([]string) int {
-	text, ok := htcep.Read(filepath.Join(htcep.Shared, "owner"))
-	disk, err := diskFreeMB()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "owner-probe: %v\n", err)
+// changes. The startd keeps the last answer it read until another comes, so
+// whatever stops the probe from deciding is an answer too: jobs must leave.
+func Main([]string) (code int) {
+	now := float64(time.Now().UnixNano()) / 1e9
+	answered := false
+	fail := func(why string) int {
+		fmt.Fprintf(os.Stderr, "owner-probe: %s\n", why)
+		if !answered {
+			fmt.Print(failed(why, now))
+		}
 		return 1
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			code = fail(fmt.Sprint(r))
+		}
+	}()
+	text, ok := htcep.Read(filepath.Join(htcep.Shared, "owner"))
+	disk, err := diskFree()
+	if err != nil {
+		return fail(err.Error())
 	}
 	_, err = os.Stat(filepath.Join(htcep.Local, "draining"))
 	vpn, _ := htcep.Read(filepath.Join(htcep.Local, "vpn"))
@@ -75,19 +91,36 @@ func Main([]string) int {
 		env:      environ(),
 		fault:    machineFault,
 		vpn:      vpn,
-		now:      float64(time.Now().UnixNano()) / 1e9,
+		now:      now,
 	}
 	out, d, err := answer(in)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "owner-probe: %v\n", err)
-		return 1
+		return fail(err.Error())
 	}
 	fmt.Print(out)
-	logged, _ := htcep.Read(filepath.Join(htcep.Logs, "PolicyLog"))
+	answered = true
+	logged := htcep.Tail(filepath.Join(htcep.Logs, "PolicyLog"), 4*mostText)
 	if line := logLine(logged, d); line != "" {
 		htcep.Log("PolicyLog", line)
 	}
 	return 0
+}
+
+// failed is what the startd reads when the probe cannot decide.
+func failed(why string, now float64) string {
+	why = classAdString("the owner probe cannot decide: " + why)
+	return fmt.Sprintf("JobsMayStart = False\nJobsMustLeave = True\nOwnerBack = False\nJobsMustDie = False\n"+
+		"JobsReason = \"%s\"\nJobsBlockedBy = \"fault\"\nJobsBlockedReason = \"%s\"\nJobsDecidedAt = %d\n-\n",
+		why, why, decidedAt(now))
+}
+
+// decidedAt is when the probe decided, in whole seconds since 1970, for
+// JobsDecidedAt: the policy counts an answer older than 30 s as none.
+func decidedAt(now float64) int64 {
+	if math.IsNaN(now) || math.IsInf(now, 0) {
+		return 0
+	}
+	return int64(math.Floor(now))
 }
 
 // inputs are what the probe decides from.
@@ -119,18 +152,19 @@ func answer(in inputs) (string, decision, error) {
 	if err != nil {
 		return "", d, err
 	}
-	return output(in.seen, in.disk, d, leave, wait), d, nil
+	return output(in.seen, in.disk, d, leave, wait, in.now), d, nil
 }
 
 // logLine is what the policy log is to say of a decision, or "" if its last
-// line says it already.
+// line says it already. The log may be given from anywhere before its last
+// line.
 func logLine(log string, d decision) string {
 	state := d.state()
 	lines := htcep.SplitLines(log)
 	if len(lines) > 0 && strings.Contains(lines[len(lines)-1], " "+state+": ") {
 		return ""
 	}
-	return state + ": " + d.why
+	return state + ": " + classAdString(d.why)
 }
 
 // environ is the environment, by name.
@@ -144,9 +178,9 @@ func environ() map[string]string {
 	return out
 }
 
-// output is what the startd reads: the watcher's values, the answer and why,
-// and a line of "-".
-func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.Reason) string {
+// output is what the startd reads: the watcher's values, the answer and why
+// and when, and a line of "-".
+func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.Reason, now float64) string {
 	var b strings.Builder
 	for _, name := range fromWatch {
 		fmt.Fprintf(&b, "%s = %s\n", name, seen[name])
@@ -156,10 +190,39 @@ func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.R
 		texts = append(texts, r.Text)
 	}
 	fmt.Fprintf(&b, "HostDiskFreeMb = %d\nJobsMayStart = %s\nJobsMustLeave = %s\nOwnerBack = %s\n"+
-		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\n-\n",
-		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), d.why,
-		strings.Join(blockedBy(leave, wait), ", "), strings.Join(texts, "; "))
+		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\nJobsDecidedAt = %d\n-\n",
+		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), classAdString(d.why),
+		classAdString(strings.Join(blockedBy(leave, wait), ", ")), classAdString(strings.Join(texts, "; ")), decidedAt(now))
 	return b.String()
+}
+
+// mostText is the most bytes of text in one of the probe's strings.
+const mostText = 1000
+
+// classAdString is text that can go between the quotes of a ClassAd string,
+// in the old syntax that the startd reads its cron jobs' output in as well as
+// the new: double quotes become single ones, backslashes slashes, and
+// control characters spaces. It is cut to mostText bytes.
+func classAdString(text string) string {
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case r == '\\':
+			return '/'
+		case r < ' ' || r == 0x7f:
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(text, "?"))
+	if len(text) <= mostText {
+		return text
+	}
+	cut := mostText - len("...")
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
 }
 
 // title is True or False.
@@ -169,6 +232,9 @@ func title(b bool) string {
 	}
 	return "False"
 }
+
+// diskFree is diskFreeMB, or another in a test.
+var diskFree = diskFreeMB
 
 // diskFreeMB is the free space where sandboxes are, or where Docker keeps
 // containers, whichever is less.
@@ -325,10 +391,11 @@ func reasons(seen map[string]value, disk int64, fault string, draining bool, lim
 		add(&leave, "disk", fmt.Sprintf("only %d MB of disk are free", disk))
 	}
 
+	// Jobs that must die must leave too, whichever limit is the lower.
 	switch {
 	case !memory.defined():
 		add(&wait, "unseen", "free memory is unknown")
-	case memory.less(limit["EVICT_FREE_MB"]):
+	case memory.less(max(limit["EVICT_FREE_MB"], limit["HURRY_FREE_MB"])):
 		add(&leave, "memory", fmt.Sprintf("only %s MB of memory are free", memory))
 	case memory.atMost(limit["START_FREE_MB"]):
 		add(&wait, "memory", fmt.Sprintf("only %s MB of memory are free", memory))

@@ -15,7 +15,11 @@
 package ownerprobe
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -483,6 +487,15 @@ func TestWhatKillsJobs(t *testing.T) {
 	}
 }
 
+func TestJobsThatMustDieMustLeave(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("EVICT_FREE_MB", "100", "HURRY_FREE_MB", "200")
+	d := a.decide(t, away(map[string]value{"HostMemAvailableMb": wholeValue(150)}))
+	if d.mayStart || !d.mustLeave || !d.mustDie || d.why != "only 150 MB of memory are free" {
+		t.Errorf("%+v", d)
+	}
+}
+
 func TestAnOldReportSaysNothing(t *testing.T) {
 	text := "OwnerPaused = False\nOwnerIdleSeconds = 70\nOwnerGpuProcs = undefined\nOwnerLoad = 0.1\nTime = 100\n"
 	for _, c := range []struct {
@@ -505,12 +518,12 @@ func TestOutput(t *testing.T) {
 	a := defaults()
 	s := away(map[string]value{"OwnerIdleSeconds": wholeValue(120), "HostUtcOffset": wholeValue(cst)})
 	leave, wait := a.reasons(t, s)
-	got := output(s, a.disk, a.decide(t, s), leave, wait)
+	got := output(s, a.disk, a.decide(t, s), leave, wait, 1766340000.5)
 	want := "OwnerPaused = False\nOwnerIdleSeconds = 120\nOwnerGpuProcs = 0\nOwnerLoad = 0.5\nHostMemAvailableMb = 5000\n" +
 		"OwnerOnBattery = undefined\nNetworkMetered = undefined\nHostUtcOffset = -21600\nHostDiskFreeMb = 5000\n" +
 		"JobsMayStart = False\nJobsMustLeave = False\nOwnerBack = False\nJobsMustDie = False\n" +
 		"JobsReason = \"the owner was active 2 min ago\"\nJobsBlockedBy = \"owner\"\n" +
-		"JobsBlockedReason = \"the owner was active 2 min ago\"\n-\n"
+		"JobsBlockedReason = \"the owner was active 2 min ago\"\nJobsDecidedAt = 1766340000\n-\n"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
@@ -531,6 +544,8 @@ func TestTheLogSaysWhatChanged(t *testing.T) {
 		{"12/16/26 17:53:31 jobs may start: x\n", leave, "jobs must leave: the owner was active 3 s ago"},
 		{"12/16/26 17:53:31 no job may start: x", wait, ""},
 		{"jobs may start: x\n", may, "jobs may start: idle for 16 min"}, // not after a time
+		{"x\n12/16/26 17:53:31 jobs may start: x\n", may, ""},           // the tail of a log
+		{"", decision{mustLeave: true, why: strings.Repeat("y", 2*mostText)}, "jobs must leave: " + strings.Repeat("y", mostText-3) + "..."},
 	} {
 		if got := logLine(c.log, c.d); got != c.want {
 			t.Errorf("%q, %+v: %q, want %q", c.log, c.d, got, c.want)
@@ -557,5 +572,89 @@ func TestAnswer(t *testing.T) {
 	in.env["JOB_NETWORK"] = "bogus"
 	if _, d, _ := answer(in); !d.mustLeave || d.why != "this machine is not configured" {
 		t.Errorf("no network: %+v", d)
+	}
+}
+
+func TestReasonsAreClassAdStrings(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("LENDING_HOURS", "Mon-Fry")
+	s := away(map[string]value{"HostUtcOffset": wholeValue(cst)})
+	leave, wait := a.reasons(t, s)
+	got := output(s, a.disk, a.decide(t, s), leave, wait, 1766340000.5)
+	want := `JobsReason = "HTC_EP_LENDING_HOURS cannot be read: 'Fry' is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun"` + "\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("got\n%s\nwant a line\n%s", got, want)
+	}
+	for _, c := range []struct{ text, want string }{
+		{`a "b" c\d`, `a 'b' c/d`},
+		{"a\nb\tc\x7f", "a b c "},
+		{"\xff", "?"},
+		{strings.Repeat("x", mostText), strings.Repeat("x", mostText)},
+		{strings.Repeat("x", mostText+1), strings.Repeat("x", mostText-3) + "..."},
+		{strings.Repeat("x", mostText-4) + "ééé", strings.Repeat("x", mostText-4) + "..."},
+	} {
+		if got := classAdString(c.text); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+	}
+}
+
+// probe runs Main, and is its exit status and what it printed.
+func probe(t *testing.T) (int, string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stdout
+	os.Stdout = w
+	code := Main(nil)
+	os.Stdout = was
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(out)
+}
+
+func TestAProbeThatCannotDecideSaysJobsMustLeave(t *testing.T) {
+	was := diskFree
+	defer func() { diskFree = was }()
+	for _, c := range []struct {
+		name string
+		disk func() (int64, error)
+		env  map[string]string
+		want string
+	}{
+		{"no disk", func() (int64, error) { return 0, errors.New("statvfs /: input/output error") }, nil,
+			"statvfs /: input/output error"},
+		{"a panic", func() (int64, error) { panic("index out of range") }, nil, "index out of range"},
+		{"a cache that cannot be read", func() (int64, error) { return 5000, nil }, testLimits("CACHE_DISK_MB", "1e3"),
+			`CACHE_DISK_MB '1e3' is not a whole number`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			diskFree = c.disk
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			began := time.Now().Unix()
+			code, out := probe(t)
+			if code != 1 {
+				t.Errorf("exit %d", code)
+			}
+			for _, line := range []string{"JobsMayStart = False\n", "JobsMustLeave = True\n", "JobsBlockedBy = \"fault\"\n",
+				"JobsReason = \"the owner probe cannot decide: " + c.want + "\"\n"} {
+				if !strings.Contains(out, line) {
+					t.Errorf("no line %q in\n%s", line, out)
+				}
+			}
+			var at int64
+			_, last, _ := strings.Cut(out, "JobsDecidedAt = ")
+			if _, err := fmt.Sscanf(last, "%d\n-\n", &at); err != nil ||
+				at < began || at > time.Now().Unix() || !strings.HasSuffix(out, "\n-\n") {
+				t.Errorf("JobsDecidedAt %d, %v in\n%s", at, err, out)
+			}
+		})
 	}
 }
