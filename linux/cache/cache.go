@@ -35,6 +35,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,7 @@ type Cache struct {
 	out    io.Writer
 
 	check, measure time.Duration
+	probe          time.Duration // that Pelican may take to answer whether it runs
 	sleep          func(time.Duration) error
 	freeMB         func(string) (int64, error)
 	usedMB         func(string) int64
@@ -105,7 +107,7 @@ func newCache(size, reserved int64) *Cache {
 		status: statusPath(),
 		door:   htcep.CacheSocket,
 		out:    os.Stdout,
-		check:  check, measure: measure,
+		check:  check, measure: measure, probe: probe,
 		freeMB: freeMB, usedMB: usedMB,
 		guarded: func() bool {
 			_, ok := htcep.BlockedNetworksAt(guardReport)
@@ -308,7 +310,7 @@ func (c *Cache) watch(ch *child, room int64) (why string, del, ready bool, err e
 			return fmt.Sprintf("only %d MB of disk are free; deleting what the cache holds", free), true, ready, nil
 		}
 		// Pelican refuses OPTIONS, and that is an answer.
-		if _, _, err := ask(context.Background(), c.entrance.client, http.MethodOptions, "/", nil); err == nil {
+		if c.answers() {
 			c.answered = now
 			if !ready {
 				c.say(fmt.Sprintf("ready, with %d MB", room))
@@ -321,6 +323,14 @@ func (c *Cache) watch(ch *child, room int64) (why string, del, ready bool, err e
 			return "", false, ready, err
 		}
 	}
+}
+
+// answers is whether Pelican answers a request within probe.
+func (c *Cache) answers() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), c.probe)
+	defer cancel()
+	_, _, err := ask(ctx, c.entrance.client, http.MethodOptions, "/", nil)
+	return err == nil
 }
 
 // run runs Pelican again and again. It returns what keeps it from going on.
@@ -494,7 +504,16 @@ func Main([]string) int {
 	}
 	c := newCache(size, reserved)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	c.supervise(signals)
+	return 0
+}
+
+// supervise runs Pelican until stop has a value, then stops it and reports
+// that it does not run.
+func (c *Cache) supervise(stop <-chan os.Signal) {
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		for {
 			err := c.run()
 			if errors.Is(err, errStopped) {
@@ -502,15 +521,19 @@ func Main([]string) int {
 			}
 			// Such as a full disk.
 			c.stop()
+			_ = c.report(0, c.usedMB(c.data), false)
 			c.say(fmt.Sprintf("%v; starting again in %d s", err, lastPause))
 			if c.sleep(lastPause*time.Second) != nil {
 				return
 			}
 		}
 	}()
-	<-signals
+	<-stop
 	c.shutdown()
-	return 0
+	<-finished
+	if err := c.report(0, c.usedMB(c.data), false); err != nil {
+		c.say(err.Error())
+	}
 }
 
 // ReserveMain writes, as HTCondor configuration, the MB that the Pelican
@@ -523,5 +546,28 @@ func ReserveMain([]string) int {
 }
 
 func reserve(w io.Writer) {
-	_, _ = fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", htcep.CacheUnfilled())
+	status, _ := htcep.Read(statusPath())
+	dev, err := device(htcep.Execute)
+	_, _ = fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", unfilled(status, dev, err == nil))
+}
+
+var statusLine = regexp.MustCompile(`(?m)^(SizeMb|UsedMb|Device) = (\d+)$`)
+
+// unfilled is the MB that a cache with this status may still take from the
+// disk with this device, if that is known: nothing if there is no cache, or
+// it is on another disk. A status that is old counts as well, for Pelican
+// may run while its status is not written; the cache reports a size of 0
+// when it stops Pelican.
+func unfilled(status string, dev uint64, devKnown bool) int64 {
+	found := map[string]string{}
+	for _, m := range statusLine.FindAllStringSubmatch(status, -1) {
+		found[m[1]] = m[2]
+	}
+	device, err1 := strconv.ParseUint(found["Device"], 10, 64)
+	size, err2 := strconv.ParseInt(found["SizeMb"], 10, 64)
+	used, err3 := strconv.ParseInt(found["UsedMb"], 10, 64)
+	if errors.Join(err1, err2, err3) != nil || devKnown && device != dev {
+		return 0
+	}
+	return max(0, size-used)
 }

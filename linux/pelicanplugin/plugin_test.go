@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -27,7 +28,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestMain runs the test binary as a fake of HTCondor's plugin when it is
@@ -92,6 +95,7 @@ type setup struct {
 	t        *testing.T
 	tmp      string
 	listener net.Listener
+	refuse   atomic.Bool
 }
 
 func newSetup(t *testing.T) *setup {
@@ -115,7 +119,26 @@ func newSetup(t *testing.T) *setup {
 	}
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	t.Cleanup(func() { _ = l.Close() })
-	return &setup{t: t, tmp: tmp, listener: l}
+	s := &setup{t: t, tmp: tmp, listener: l}
+	go s.door()
+	return s
+}
+
+// door answers each request, unless refuse is set: then it closes each
+// connection at once.
+func (s *setup) door() {
+	for {
+		c, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		if !s.refuse.Load() {
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = bufio.NewReader(c).ReadString('\n')
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+		}
+		_ = c.Close()
+	}
 }
 
 // run runs the program in a process of its own: its exit code, the results,
@@ -225,6 +248,11 @@ func TestWhenThePluginRunsAsItWould(t *testing.T) {
 	if got := cachedOf(calls); !slices.Equal(got, []string{"https://mine"}) {
 		t.Errorf("a job's own cache: %v", got)
 	}
+	s.refuse.Store(true)
+	_, _, calls = s.run([]string{"osdf:///a"}, nil)
+	if len(calls) != 1 || calls[0].cached != nil {
+		t.Errorf("the door has no place: %v", cachedOf(calls))
+	}
 	_ = s.listener.Close()
 	_, _, calls = s.run([]string{"osdf:///a"}, nil)
 	if len(calls) != 1 || calls[0].cached != nil {
@@ -295,6 +323,45 @@ func TestAURLThatIsNotTheFiles(t *testing.T) {
 		}
 		if wanted([]string{"-infile", in, "-outfile", "x"}, nil, func() bool { return true }) {
 			t.Errorf("wanted for %s", ad)
+		}
+	}
+}
+
+func TestTheURLsTheCacheMayHave(t *testing.T) {
+	for _, c := range []struct {
+		url, federation string
+		want            bool
+	}{
+		{"osdf:///a/b", "osg-htc.org", true},
+		{"OSDF://ospool/a", "osg-htc.org", true},
+		{"stash:///a?recursive", "osg-htc.org", true},
+		{"pelican://osg-htc.org/a", "osg-htc.org", true},
+		{"pelican://OSG-HTC.org:443/a", "osg-htc.org", true},
+		{"pelican://fed.example/a", "fed.example", true},
+		{"osdf:///a", "fed.example", false},
+		{"stash:///a", "fed.example", false},
+		{"pelican://osg-htc.org/a", "fed.example", false},
+		{"pelican://osg-htc.org:8443/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org.x.org/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org@x.org/a", "osg-htc.org", false},
+		{"pelican://u@osg-htc.org/a", "osg-htc.org", false},
+		{"osdf://u@ospool/a", "osg-htc.org", false},
+		{"osdf://ospool:1/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org/", "osg-htc.org", false},
+		{"osdf:///", "osg-htc.org", false},
+		{"pelican:///a", "osg-htc.org", false},
+		{"token+osdf:///a", "osg-htc.org", false},
+		{"https://osg-htc.org/a", "osg-htc.org", false},
+		{"osdf:a", "osg-htc.org", false},
+		{"osdf:///a b", "osg-htc.org", false},
+		{"osdf:///a\u00a0b", "osg-htc.org", false},
+		{"osdf:///a\u200bb", "osg-htc.org", false},
+		{`osdf:///a\"b`, "osg-htc.org", false},
+		{"osdf:///a\xffb", "osg-htc.org", false},
+		{"", "osg-htc.org", false},
+	} {
+		if got := cached(c.url, c.federation); got != c.want {
+			t.Errorf("cached(%q, %q) = %t", c.url, c.federation, got)
 		}
 	}
 }

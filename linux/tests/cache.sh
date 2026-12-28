@@ -138,6 +138,8 @@ wait_for "the cache to be back" 90 sh -c "docker exec $name-client curl -sf -H '
 step "Nothing at the socket"
 docker stop $name-cache >/dev/null
 [[ $(docker inspect -f '{{.State.ExitCode}}' $name-cache) == 0 ]] || die "it did not stop when asked to"
+status | grep -qx 'SizeMb = 0' || die "its status does not say that Pelican is stopped: $(status)"
+ok "its status says that Pelican is stopped"
 download /public/big; from fed.test:8444; same /public/big out
 
 step "The disk fills up"

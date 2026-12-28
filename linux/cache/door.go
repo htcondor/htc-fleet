@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path"
@@ -38,9 +39,18 @@ import (
 
 const (
 	connections = 64
+	perClient   = 16               // connections of one user at once
 	idle        = 60 * time.Second // that a client or Pelican may take over the next bytes
+	header      = 10 * time.Second // that a client may take over its request
 	block       = 1 << 20
-	linger      = 3600 // seconds that a download whose client went away is counted at most
+	fills       = 256 // objects that Pelican may be filling at once
+	// Pelican stops filling an object 10 s after its last reader has gone
+	// (LocalCache.PrefetchTimeout; 20 s if that is not set), and looks every
+	// 2 s at most.
+	grace  = 30 * time.Second
+	linger = time.Hour       // that a download Pelican may still be preparing is counted at most
+	every  = 5 * time.Second // between looks at whether Pelican has an object
+	probe  = 5 * time.Second // that Pelican may take over a look
 )
 
 // refused is a request that the door answers itself.
@@ -51,46 +61,158 @@ type refused struct {
 
 func (r *refused) Error() string { return r.why }
 
-// Room is how much may be on its way into the cache at once.
+// Room is how much may be on its way into the cache at once: the lengths of
+// the objects that Pelican may be filling, each counted once.
 type Room struct {
 	mu          sync.Mutex
 	size, taken int64 // bytes
+	filling     map[string]*fill
+	run         int // the Pelican that runs, counted from 0
+	polling     bool
+	// between looks at what Pelican has, and how long an object without a
+	// reader is counted after Pelican answered, or may have been asked.
+	every, grace, linger time.Duration
+	// cached is whether Pelican has all of an object.
+	cached func(p string) (bool, error)
 }
 
+// fill is an object that Pelican may be filling.
+type fill struct {
+	path    string
+	length  int64
+	run     int
+	readers int       // requests for it through the door now
+	until   time.Time // when Pelican has stopped filling it, at the latest, once it has no reader
+}
+
+// ending is how a request for an object that Pelican did not have ended.
+type ending int
+
+const (
+	notSent    ending = iota // Pelican did not get the request
+	whole                    // Pelican sent all of the object: it has it
+	readerGone               // Pelican answered, and stops filling once its reader has gone
+	unknown                  // Pelican may still be preparing to fill it
+)
+
+// setSize sets the size of the cache that Pelican, newly started, has. A
+// Pelican that starts fills nothing.
 func (r *Room) setSize(size int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.size = size
+	r.run++
+	for _, f := range r.filling {
+		if f.readers == 0 {
+			r.remove(f)
+		}
+	}
 }
 
-func (r *Room) take(length int64) error {
+// take counts an object that a request asks Pelican for. Requests for an
+// object that Pelican may be filling already count it once.
+func (r *Room) take(p string, length int64) (*fill, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if f, ok := r.filling[p]; ok {
+		if f.run == r.run {
+			f.readers++
+			return f, nil
+		}
+		r.remove(f)
+	}
 	if length > r.size/4 {
-		return &refused{http.StatusInsufficientStorage, "larger than a quarter of the cache"}
+		return nil, &refused{http.StatusInsufficientStorage, "larger than a quarter of the cache"}
 	}
-	if r.taken+length > r.size/2 {
-		return &refused{http.StatusServiceUnavailable, "too much is being downloaded already"}
+	if r.taken+length > r.size/2 || len(r.filling) >= fills {
+		return nil, &refused{http.StatusServiceUnavailable, "too much is being downloaded already"}
 	}
+	if r.filling == nil {
+		r.filling = map[string]*fill{}
+	}
+	f := &fill{path: p, length: length, run: r.run, readers: 1}
+	r.filling[p] = f
 	r.taken += length
-	return nil
+	return f, nil
 }
 
-func (r *Room) giveBack(length int64) {
+// remove stops counting an object. The caller holds mu.
+func (r *Room) remove(f *fill) {
+	if r.filling[f.path] == f {
+		delete(r.filling, f.path)
+		r.taken -= f.length
+	}
+}
+
+// end ends a request's part in a fill.
+func (r *Room) end(f *fill, how ending) {
+	if f == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.taken -= length
+	f.readers--
+	if how == whole || f.run != r.run {
+		r.remove(f)
+		return
+	}
+	until := time.Now()
+	switch how {
+	case readerGone:
+		until = until.Add(r.grace)
+	case unknown:
+		until = until.Add(r.linger)
+	}
+	if until.After(f.until) {
+		f.until = until
+	}
+	if f.readers > 0 {
+		return
+	}
+	if !time.Now().Before(f.until) {
+		r.remove(f)
+		return
+	}
+	if !r.polling && r.cached != nil {
+		r.polling = true
+		go r.poll()
+	}
 }
 
-// giveBackOnceCached counts a download that Pelican goes on with after its
-// client went away until Pelican has the object, or stops answering, or
-// the rounds of 5 seconds have passed.
-func (r *Room) giveBackOnceCached(length int64, cached func() (bool, error), wait func(time.Duration), rounds int) {
-	defer r.giveBack(length)
-	for range rounds {
-		wait(5 * time.Second)
-		if ok, err := cached(); ok || err != nil {
+// poll stops counting each object without a reader once Pelican has it or
+// has stopped filling it. It ends when there is none.
+func (r *Room) poll() {
+	for {
+		time.Sleep(r.every)
+		r.mu.Lock()
+		now := time.Now()
+		var waiting []*fill
+		for _, f := range r.filling {
+			switch {
+			case f.readers > 0:
+			case !now.Before(f.until):
+				r.remove(f)
+			default:
+				waiting = append(waiting, f)
+			}
+		}
+		if len(waiting) == 0 {
+			r.polling = false
+			r.mu.Unlock()
 			return
+		}
+		cached := r.cached
+		r.mu.Unlock()
+		for _, f := range waiting {
+			ok, err := cached(f.path)
+			if err != nil {
+				break // Pelican does not answer now; the time limits still hold
+			}
+			if ok {
+				r.mu.Lock()
+				r.remove(f)
+				r.mu.Unlock()
+			}
 		}
 	}
 }
@@ -206,11 +328,22 @@ func ask(ctx context.Context, client *http.Client, method, p string, h http.Head
 	return resp.StatusCode, resp.ContentLength, nil
 }
 
-// limitListener closes at once each connection beyond so many.
+// limitListener closes at once each connection beyond so many, and beyond so
+// many of one user.
 type limitListener struct {
 	net.Listener
-	places chan struct{}
+	all, each int
+	// peer is the user at the other end of a connection, and whether it is
+	// known. Connections whose user is not known count as one user's.
+	peer func(net.Conn) (uint32, bool)
+
+	mu     sync.Mutex
+	open   int
+	byUser map[uint32]int
 }
+
+// unknownUser stands for the users that are not known.
+const unknownUser = ^uint32(0)
 
 func (l *limitListener) Accept() (net.Conn, error) {
 	for {
@@ -222,25 +355,42 @@ func (l *limitListener) Accept() (net.Conn, error) {
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		select {
-		case l.places <- struct{}{}:
-			return &placeConn{Conn: c, places: l.places}, nil
-		default:
-			_ = c.Close()
+		user, ok := l.peer(c)
+		if !ok {
+			user = unknownUser
 		}
+		l.mu.Lock()
+		if l.open < l.all && l.byUser[user] < l.each {
+			l.open++
+			l.byUser[user]++
+			l.mu.Unlock()
+			return &placeConn{Conn: c, l: l, user: user}, nil
+		}
+		l.mu.Unlock()
+		_ = c.Close()
+	}
+}
+
+func (l *limitListener) leave(user uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open--
+	if l.byUser[user]--; l.byUser[user] == 0 {
+		delete(l.byUser, user)
 	}
 }
 
 // placeConn gives back its place when it is closed.
 type placeConn struct {
 	net.Conn
-	places chan struct{}
-	once   sync.Once
+	l    *limitListener
+	user uint32
+	once sync.Once
 }
 
 func (c *placeConn) Close() error {
 	err := c.Conn.Close()
-	c.once.Do(func() { <-c.places })
+	c.once.Do(func() { c.l.leave(c.user) })
 	return err
 }
 
@@ -248,7 +398,7 @@ func (c *placeConn) Close() error {
 type Door struct {
 	room   Room
 	client *http.Client // of Pelican's own socket
-	ln     net.Listener
+	ln     *limitListener
 	srv    *http.Server
 }
 
@@ -269,11 +419,18 @@ func Listen(socket, pelican string) (*Door, error) {
 	}
 	d := &Door{
 		client: pelicanClient(pelican),
-		ln:     &limitListener{Listener: ln, places: make(chan struct{}, connections)},
+		ln:     &limitListener{Listener: ln, all: connections, each: perClient, peer: peerUser, byUser: map[uint32]int{}},
+	}
+	d.room.every, d.room.grace, d.room.linger = every, grace, linger
+	d.room.cached = func(p string) (bool, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), probe)
+		defer cancel()
+		status, _, err := ask(ctx, d.client, http.MethodHead, p, onlyIfCached)
+		return status == http.StatusOK, err
 	}
 	d.srv = &http.Server{
 		Handler:           d,
-		ReadHeaderTimeout: idle,
+		ReadHeaderTimeout: header,
 		MaxHeaderBytes:    1 << 16,
 	}
 	d.srv.SetKeepAlivesEnabled(false)
@@ -288,19 +445,9 @@ func (d *Door) Close() error { return d.srv.Close() }
 
 // ServeHTTP answers a client's GET, HEAD or PROPFIND of a public object.
 func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var taken int64
-	var p string
-	whole := false
-	defer func() {
-		if taken != 0 && !whole {
-			go d.room.giveBackOnceCached(taken, func() (bool, error) {
-				status, _, err := ask(context.Background(), d.client, http.MethodHead, p, onlyIfCached)
-				return status == http.StatusOK, err
-			}, time.Sleep, linger/5)
-		} else {
-			d.room.giveBack(taken)
-		}
-	}()
+	var f *fill // the object, if Pelican does not have it
+	how := notSent
+	defer func() { d.room.end(f, how) }()
 	err := func() error {
 		if !r.ProtoAtLeast(1, 1) {
 			// A cut-off answer must not read as whole: HTTP/1.0 ends an answer by
@@ -318,8 +465,8 @@ func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength != 0 {
 			return &refused{http.StatusBadRequest, "a request has no body"}
 		}
-		var err error
-		if p, err = objectPath(r.URL); err != nil {
+		p, err := objectPath(r.URL)
+		if err != nil {
 			return err
 		}
 		h := http.Header{}
@@ -335,21 +482,46 @@ func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Set("Depth", "0")
 		}
 		if r.Method == http.MethodGet && h.Get("Cache-Control") == "" {
-			if taken, err = d.admit(r.Context(), p, h); err != nil {
+			if f, err = d.admit(r.Context(), p, h); err != nil {
 				return err
 			}
 		}
-		req, err := pelicanRequest(r.Context(), r.Method, p, h)
+		// Whether Pelican may have had the request.
+		var mu sync.Mutex
+		connected, unwritten := false, false
+		ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { mu.Lock(); connected = true; mu.Unlock() },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				mu.Lock()
+				unwritten = info.Err != nil
+				mu.Unlock()
+			},
+		})
+		req, err := pelicanRequest(ctx, r.Method, p, h)
 		if err != nil {
 			return err
 		}
 		resp, err := d.client.Do(req) //nolint:gosec // Pelican's own socket
 		if err != nil {
+			mu.Lock()
+			if connected && !unwritten {
+				how = unknown
+			}
+			mu.Unlock()
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		if whole = relay(w, resp); !whole {
+		how = readerGone
+		if resp.StatusCode == http.StatusGatewayTimeout {
+			// Pelican answers so when the client's X-Pelican-Timeout ends before
+			// its download begins, which goes on.
+			how = unknown
+		}
+		if !relay(w, resp) {
 			panic(http.ErrAbortHandler) // so that the client cannot take a part for the whole
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			how = whole
 		}
 		return nil
 	}()
@@ -361,18 +533,18 @@ func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// admit is the length of an object that may be downloaded, if the cache
-// does not have it, once there is room for it; 0 if the cache has it.
-func (d *Door) admit(ctx context.Context, p string, h http.Header) (int64, error) {
+// admit counts an object that may be downloaded, if the cache does not have
+// it, once there is room for it; nil if the cache has it.
+func (d *Door) admit(ctx context.Context, p string, h http.Header) (*fill, error) {
 	status, _, err := ask(ctx, d.client, http.MethodHead, p, onlyIfCached)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if status == http.StatusOK {
-		return 0, nil
+		return nil, nil
 	}
 	if h.Get("Range") != "" {
-		return 0, &refused{http.StatusServiceUnavailable, "a part of what is not here"}
+		return nil, &refused{http.StatusServiceUnavailable, "a part of what is not here"}
 	}
 	timeout := http.Header{}
 	if v := h.Get("X-Pelican-Timeout"); v != "" {
@@ -380,21 +552,18 @@ func (d *Door) admit(ctx context.Context, p string, h http.Header) (int64, error
 	}
 	status, length, err := ask(ctx, d.client, http.MethodHead, p, timeout)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if status != http.StatusOK {
 		if status < 400 {
 			status = http.StatusBadGateway
 		}
-		return 0, &refused{status, "the federation did not offer the object"}
+		return nil, &refused{status, "the federation did not offer the object"}
 	}
 	if length < 0 {
-		return 0, &refused{http.StatusBadGateway, "the object's size is not known"}
+		return nil, &refused{http.StatusBadGateway, "the object's size is not known"}
 	}
-	if err := d.room.take(length); err != nil {
-		return 0, err
-	}
-	return length, nil
+	return d.room.take(p, length)
 }
 
 // hopByHop are the headers of one connection, which are not handed on.

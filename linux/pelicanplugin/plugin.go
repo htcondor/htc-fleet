@@ -22,10 +22,13 @@
 package pelicanplugin
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -33,6 +36,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
@@ -54,16 +59,39 @@ var choices = []string{"PELICAN_CLIENT_PREFERREDCACHES", "PELICAN_NEAREST_CACHE"
 const value = `\s*=\s*"((?:[^"\\]|\\.)*)"`
 
 var (
-	// cached are the URLs whose objects the cache may have. The cache is
-	// told an object's path, but not its federation.
-	cached = regexp.MustCompile(`(?i)^(?:(?:osdf|stash):///?|pelican://` + regexp.QuoteMeta(htcep.Federation()) + `(?::443)?/)[^\s\p{Z}\p{C}"\\]+$`)
 	// Each pattern matches an attribute and what is before it, which is
 	// not a part of its name.
-	url    = regexp.MustCompile(`(?i)(?:^|[^\w])Url` + value)
-	done   = regexp.MustCompile(`(?i)(?:^|[^\w])TransferUrl` + value)
-	failed = regexp.MustCompile(`(?i)(?:^|[^\w])TransferSuccess\s*=\s*false`)
-	parts  = regexp.MustCompile(`(?s)"(?:[^"\\]|\\.)*"|[\[\]]`)
+	fileURL = regexp.MustCompile(`(?i)(?:^|[^\w])Url` + value)
+	done    = regexp.MustCompile(`(?i)(?:^|[^\w])TransferUrl` + value)
+	failed  = regexp.MustCompile(`(?i)(?:^|[^\w])TransferSuccess\s*=\s*false`)
+	parts   = regexp.MustCompile(`(?s)"(?:[^"\\]|\\.)*"|[\[\]]`)
 )
+
+// osdf is the federation of osdf:// and stash:// URLs.
+const osdf = "osg-htc.org"
+
+// cached is whether the cache may have the object of a URL, as it is written
+// in a ClassAd. The cache is told an object's path, but not its federation,
+// so the URL must be of the federation that the cache serves.
+func cached(raw, federation string) bool {
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, func(r rune) bool {
+		return r == '"' || r == '\\' || unicode.In(r, unicode.Z, unicode.C) || unicode.IsSpace(r)
+	}) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.User != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "osdf", "stash":
+		return strings.EqualFold(federation, osdf) && u.Port() == "" && strings.Trim(u.Host+u.Path, "/") != ""
+	case "pelican":
+		host, fed := strings.ToLower(u.Host), strings.ToLower(federation)
+		return (host == fed || host == fed+":443") && strings.Trim(u.Path, "/") != ""
+	}
+	return false
+}
 
 // option is the value after an option, if the option is there once, and
 // otherwise empty.
@@ -121,15 +149,26 @@ func read(path string) string {
 	return string(text)
 }
 
-// answers is whether the cache takes connections.
+// answers is whether the cache takes requests: whether the door answers one
+// that it answers itself, rather than closing the connection, as it does
+// when it has no place for it.
 func answers() bool {
-	dialer := net.Dialer{Timeout: time.Second}
-	c, err := dialer.DialContext(context.Background(), "unix", cacheSocket)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	c, err := dialer.DialContext(ctx, "unix", cacheSocket)
 	if err != nil {
 		return false
 	}
-	_ = c.Close()
-	return true
+	defer func() { _ = c.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(deadline)
+	}
+	if _, err := io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		return false
+	}
+	line, err := bufio.NewReader(c).ReadString('\n')
+	return err == nil && strings.HasPrefix(line, "HTTP/1.1 ")
 }
 
 // wanted is whether these downloads may come from the cache.
@@ -157,8 +196,8 @@ func wanted(args, environ []string, answers func() bool) bool {
 		return false
 	}
 	for _, ad := range found {
-		u, ok := only(url, ad)
-		if !ok || u == "" || !cached.MatchString(u) {
+		u, ok := only(fileURL, ad)
+		if !ok || !cached(u, htcep.Federation()) {
 			return false
 		}
 	}
@@ -222,7 +261,7 @@ func byURL(pattern *regexp.Regexp, text string) ordered {
 func again(args, environ []string) (int, error) {
 	asked := option(args, "-infile")
 	results := option(args, "-outfile")
-	files := byURL(url, read(asked))
+	files := byURL(fileURL, read(asked))
 	ended := byURL(done, read(results))
 	var finished ordered
 	for _, k := range ended.keys {
