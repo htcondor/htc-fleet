@@ -826,12 +826,16 @@ func TestStartScript(t *testing.T) {
 }
 
 // TestInspect: the superblock says how many inodes an image has, and that
-// decides the memory it is converted in.
+// decides the memory it is converted in; and where its data ends, the least
+// its layer can be.
 func TestInspect(t *testing.T) {
 	image := sif(fixture(t, "zstd.sqfs"), fsSquash, "02\x00")
 	info, err := Inspect(bytes.NewReader(image), int64(len(image)))
 	if err != nil || info.Inodes != 18 || info.Compression != "zstd" {
 		t.Errorf("%+v %v", info, err)
+	}
+	if end := mustOpen(t, image).DataEnd(); info.DataEnd != end || end <= 0 {
+		t.Errorf("data end %d, not %d", info.DataEnd, end)
 	}
 	enc := sif(fixture(t, "zstd.sqfs"), fsEncryptedSquash, "02\x00")
 	if _, err := Inspect(bytes.NewReader(enc), int64(len(enc))); !errors.Is(err, ErrEncrypted) {

@@ -161,6 +161,7 @@ type Info struct {
 	Compression string
 	BlockSize   uint32
 	Size        int64 // bytes used
+	DataEnd     int64 // where the data blocks end, as Reader.DataEnd
 }
 
 // Stat reads a file system's superblock alone, and refuses one that Open
@@ -173,7 +174,8 @@ func Stat(r io.ReaderAt, size int64) (Info, error) {
 	if _, err := newDecompressor(sb.Compression); err != nil {
 		return Info{}, err
 	}
-	return Info{Inodes: sb.Inodes, Compression: compNames[sb.Compression], BlockSize: sb.BlockSize, Size: signed(sb.BytesUsed)}, nil
+	return Info{Inodes: sb.Inodes, Compression: compNames[sb.Compression], BlockSize: sb.BlockSize, Size: signed(sb.BytesUsed),
+		DataEnd: signed(sb.InodeTable)}, nil
 }
 
 // check refuses a superblock whose numbers do not fit together.
