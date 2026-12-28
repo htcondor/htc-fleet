@@ -270,32 +270,42 @@ func logTo(path, text string, most int64) {
 		return
 	}
 	if fi, err := f.Stat(); err == nil && fi.Size() >= most {
-		if rotated := rotate(path, fi); rotated != nil {
-			_ = f.Close()
-			f = rotated
-		}
+		f = rotate(path, f, fi)
 	}
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
 	_ = f.Close()
 }
 
-// rotate moves a log to path.old, unless another process has just done so,
-// and begins a new one with the same owner and mode, which it returns open
-// for appending; nil if it did not.
-func rotate(path string, was os.FileInfo) *os.File {
-	if now, err := os.Stat(path); err != nil || !os.SameFile(now, was) {
-		return nil
+// rotate moves a log, open as f, to path.old, and begins a new one with the
+// same owner and mode. It is the file to write to then: the new one, or f if
+// the log could not be moved. Each process locks the log before it moves it,
+// and one that finds that another has moved it by then writes to the new
+// one. Closing f lets go of the lock.
+func rotate(path string, f *os.File, was os.FileInfo) *os.File {
+	lockFile(f)
+	now, err := os.Stat(path)
+	if err != nil {
+		return f
+	}
+	if !os.SameFile(now, was) {
+		g, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // a log, which "logs" forwards
+		if err != nil {
+			return f
+		}
+		_ = f.Close()
+		return g
 	}
 	if os.Rename(path, path+".old") != nil {
-		return nil
+		return f
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a log, which "logs" forwards
+	g, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a log, which "logs" forwards
 	if err != nil {
-		return nil // another process has begun it
+		return f
 	}
-	ownLike(f, was)
-	_ = f.Chmod(was.Mode().Perm())
-	return f
+	ownLike(g, was)
+	_ = g.Chmod(was.Mode().Perm())
+	_ = f.Close()
+	return g
 }
 
 // Tail is the end of a file, at most most bytes of it; "" if it cannot be
