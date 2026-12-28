@@ -356,6 +356,11 @@ export interface Machine extends MachineSummary {
   install_problem: string;
   host_settings: HostSettings | null;
   held?: string;
+  // min_zygote is the oldest htc-zygote that the release of its profile runs
+  // with; zygote_command updates its htc-zygote when that is too old and the
+  // machine does not update itself.
+  min_zygote?: string;
+  zygote_command?: string;
   profiles?: string[];
   staff: boolean;
   // auto_update is set for a machine that can install new versions itself:

@@ -168,6 +168,7 @@
     "send_problem": "",
     "isolation_problem": "",
     "install_problem": "",
+    "min_zygote": "v0.1.0-rc.14",
     "host_settings": null,
     "events": [
       {

@@ -281,6 +281,8 @@ func (s *Server) condition(h *store.Host, a *assignment) webState {
 			"cannot be sent now: " + a.why() + "."}
 	case !a.fits():
 		return webState{"attention", "bad", "Its settings do not fit its profile: " + a.why() + ". It keeps its previous configuration."}
+	case a.outdated():
+		return s.outdatedState(h, a)
 	case !a.ok():
 		return webState{"attention", "bad", "It keeps its previous configuration: " + a.refusal(a.releaseName()) + "."}
 	case h.SeenAt.IsZero():

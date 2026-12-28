@@ -1066,6 +1066,19 @@ v0.1.0-rc.13 report none. Such a machine is
 offered its update of htc-zygote first, and gets the release once the new
 htc-zygote has reported.
 
+A release is also held from a machine whose htc-zygote reports a version older
+than the oldest that runs the release: the later of the release's `min_zygote`
+and what the release uses needs (see
+[Releasing](releasing.md#the-oldest-htc-zygote-a-release-works-with)). A
+version not of a release's form, such as a development build's, is not held.
+The state of a machine held for any of these reasons is `outdated`, "Needs an
+htc-zygote update", and its text says what to do: that the machine updates
+itself, or the command that updates a package of htc-zygote, with apt or dnf
+as the name of its system tells. It comes before `offline`, `refused`,
+`rolled-back` and `failed`. The log has a warning when a machine comes to be
+in it, and the machine's page shows the oldest htc-zygote that its release
+runs with.
+
 A machine's page shows, under Local configuration, where each of htc-zygote's
 own settings comes from, as a file and line, and what its policy lets a release
 do, as the machine reported them. Versions of

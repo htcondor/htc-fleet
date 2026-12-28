@@ -163,6 +163,10 @@ type Server struct {
 
 	stopping chan struct{} // closed when shutdown starts, to end the long polls
 
+	// outdated are the machines whose htc-zygote is too old for their
+	// release, as the log has them.
+	outdated outdatedNotes
+
 	// By network. A host that is kept out by the second or third has
 	// knownLimit instead.
 	enrollLimit, registerLimit, networkLimit, failLimit *limiter
