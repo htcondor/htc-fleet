@@ -1,9 +1,21 @@
 #!/bin/sh
 # Runs at every boot, from cloud-init, which copied it and the host key to
-# /run/fleet-vm. make-seed.sh puts in the service's address.
+# /run/fleet-vm. make-seed.sh puts in the service's address and the VM's
+# lifetime in hours, if it has one.
 set -eu
 SERVICE=@SERVICE@
+HOURS=@HOURS@
 echo "fleet-vm boot $(date -u +%FT%TZ)"
+
+# The VM powers itself off at the end of its lifetime, even if what follows
+# fails. The job then ends, and a job with on_exit_remove = false runs again.
+if [ -n "$HOURS" ]; then
+	if systemd-run --on-boot="${HOURS}h" --unit=fleet-vm-lifetime systemctl poweroff; then
+		echo "fleet-vm powers off ${HOURS} h after boot"
+	else
+		echo "fleet-vm: could not set the VM's lifetime" >&2
+	fi
+fi
 
 # The host key is the machine's identity in the fleet.
 install -d -m 0700 /var/lib/htc-zygote

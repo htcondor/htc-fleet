@@ -47,6 +47,15 @@ never behind.
 
    The seed holds the key, so keep it as private as the key.
 
+   If the pool limits how long a job may run, give the VM a shorter
+   lifetime with `-l HOURS`: it powers itself off that many hours after it
+   boots. With `on_exit_remove = false`, as in `example.sub`, the job goes
+   back to the queue and the VM boots again, clean. For a 72-hour limit:
+
+   ```sh
+   contrib/vm-universe/make-seed.sh -s https://fleet.example.org -k host.key -n fleet-vm-1 -l 70 -o seed.img
+   ```
+
 4. Let the key join. A VM has no console for a device code, so add the
    thumbprint to a list of known machines in htc-fleetd (staff, Machine
    lists), with the profile the machine should run:
@@ -89,3 +98,5 @@ Once it has joined, the machine's logs are on its page in htc-fleetd.
   htc-zygote from the service and enrolls.
 - `vm_no_output_vm = true` throws the disk away at the end of the job, so the
   next job starts clean.
+- With `-l`, the boot script starts a systemd timer that powers the VM off.
+  The fleet's jobs on it are evicted and run again elsewhere.
