@@ -44,6 +44,8 @@ class Release(unittest.TestCase):
         for flags in ([], ["--vpn"], ["--wsl"], ["--wsl", "--vpn"]):
             out, release = self.write("r" + "".join(flags), *flags)
             self.assertEqual((release["version"], release["epoch"]), ("1.2", 3))
+            # The ep's AppArmor profile has userns, and the ep has docker_jobs.
+            self.assertEqual(release["min_zygote"], "v0.1.0")
             self.assertEqual({c["image"] for c in release["components"]}, {IMAGES[0]})
             for name in os.listdir(out):
                 with open(os.path.join(out, name), encoding="utf-8") as f:
@@ -306,9 +308,12 @@ class Release(unittest.TestCase):
                 if holder.get(key, "").startswith("@"):
                     with open(os.path.join(old, holder[key][1:]), encoding="utf-8") as f:
                         holder[key] = f.read()
+        # The oldest htc-zygote that runs it is signed beside it.
+        requirements = {"format": 1, "release": "sha256:" + "0" * 64, "min_zygote": release.pop("min_zygote")}
         signed = os.path.join(self.tmp, "signed")
         with open(signed, "w", encoding="ascii") as f:
-            json.dump({"key_id": "k", "payload": base64.b64encode(json.dumps(release).encode()).decode()}, f)
+            json.dump({"key_id": "k", "payload": base64.b64encode(json.dumps(release).encode()).decode(),
+                       "requirements": {"key_id": "k", "payload": base64.b64encode(json.dumps(requirements).encode()).decode()}}, f)
         for was in (old, signed):
             text = tool("release-diff", was, new).stdout
             self.assertIn(f"| Image | {IMAGES[0]} | {IMAGES[1]} |", text)

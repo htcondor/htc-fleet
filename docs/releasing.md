@@ -147,6 +147,30 @@ the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
 requests that touch the Windows side. It also installs and removes the setup
 program built from the branch, on each run.
 
+## The oldest htc-zygote a release works with
+
+A release's `release.json` names the oldest `htc-zygote` that runs it, such as
+`"min_zygote": "v0.1.0"`. `htc-release sign` signs it beside the release, with
+the same key, in the signed file's `requirements`; machines are not sent it,
+so `htc-zygote` of every version reads the release as before. `htc-release
+check` and `sign` refuse a `min_zygote` older than what the release uses needs:
+
+| The release uses | Needs |
+|---|---|
+| isolation | v0.1.0-rc.7 |
+| isolation with a `pool` exception | v0.1.0-rc.10 |
+| format 2 | v0.1.0-rc.12 |
+| a platform, or a process | v0.1.0-rc.13 |
+| a kind of host, or a `report` command | v0.1.0-rc.14 |
+| `dns`, or `userns,` in an AppArmor profile | v0.1.0-rc.19 |
+| `docker_jobs` | v0.1.0 |
+
+`htc-fleetd` takes the later of the two, so a release signed without
+`min_zygote` still needs what it uses. The Spark and WSL releases name
+v0.1.0, and the Mac release v0.1.0-rc.14. `htc-fleetd` from before
+`min_zygote` refuses a commit with a release that has `requirements`: update
+it before adding such a release to its repository.
+
 ## A fleet's own key
 
 A fleet may sign its releases with a key of its own. A key of `keys/`

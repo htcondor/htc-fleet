@@ -346,6 +346,19 @@ func (t *Trust) IsRoot(id string) bool {
 	return slices.ContainsFunc(t.roots, func(k *mldsa.PublicKey) bool { return KeyID(k) == id })
 }
 
+// key is the key of t's own, or the endorsed key, with the KeyID, or nil.
+func (t *Trust) key(id string) *mldsa.PublicKey {
+	for _, k := range t.roots {
+		if KeyID(k) == id {
+			return k
+		}
+	}
+	if d := t.endorsed[id]; d != nil {
+		return d.pub
+	}
+	return nil
+}
+
 // Open verifies a release against t: signed by one of its own keys, or by a
 // key that is endorsed at t's time for its fleet and for the release's name.
 func (t *Trust) Open(e *Envelope) (*Release, error) {

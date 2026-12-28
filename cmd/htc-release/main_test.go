@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,5 +142,105 @@ func TestPackageSums(t *testing.T) {
 	}
 	if _, err := packageSums(mac, "v1.2.3"); err == nil || !strings.Contains(err.Error(), "no package of htc-zygote") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A release's min_zygote is checked against what the release uses, and
+// signed beside the release.
+func TestMinZygote(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	must(t, "keygen", key)
+	d := filepath.Join(dir, "r")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(d, "p.apparmor"), "profile p {\n  file,\n  userns,\n}\n")
+	declare := func(minZygote string) {
+		write(t, filepath.Join(d, "release.json"), `{"format": 1, "name": "r", "version": "1", "epoch": 0, "min_zygote": "`+minZygote+`",
+			"components": [{"name": "app", "image": "example.org/app@sha256:`+strings.Repeat("a", 64)+`", "network": "none", "apparmor": "@p.apparmor"}]}`)
+	}
+	declare("v0.1.0-rc.18")
+	for _, command := range [][]string{{"check", d}, {"sign", "-key", key, d}} {
+		if _, err := do(t, command...); err == nil || !strings.Contains(err.Error(), "older than v0.1.0-rc.19, which the userns rule") {
+			t.Errorf("%s: %v", command[0], err)
+		}
+	}
+	declare("v0.1.0-rc.19")
+	must(t, "check", d)
+	signed := write(t, filepath.Join(dir, "signed.json"), must(t, "sign", "-key", key, d))
+	var f release.SignedFile
+	data, err := os.ReadFile(signed) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &f); err != nil || f.Requirements == nil {
+		t.Fatalf("%v: %s", err, data)
+	}
+	shown := must(t, "verify", "-pub", key+".pub", signed)
+	if !strings.Contains(shown, `"min_zygote": "v0.1.0-rc.19"`) {
+		t.Errorf("verify:\n%s", shown)
+	}
+	// The requirements of another release are refused.
+	g := f
+	other, err := release.SignFile(&release.Release{Format: release.Format, Name: "r", Version: "2", Components: []release.Component{{
+		Name: "app", Image: "example.org/app@sha256:" + strings.Repeat("b", 64), Network: "none"}}}, "v0.1.0-rc.7", readTestKey(t, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Requirements = other.Requirements
+	moved, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := do(t, "verify", "-pub", key+".pub", write(t, filepath.Join(dir, "moved.json"), string(moved))); err == nil ||
+		!strings.Contains(err.Error(), "another release") {
+		t.Errorf("the requirements of another release: %v", err)
+	}
+	// Without one, there is nothing beside the release.
+	write(t, filepath.Join(d, "release.json"), `{"format": 1, "name": "r", "version": "1", "epoch": 0,
+		"components": [{"name": "app", "image": "example.org/app@sha256:`+strings.Repeat("a", 64)+`", "network": "none"}]}`)
+	if out := must(t, "sign", "-key", key, d); strings.Contains(out, "requirements") {
+		t.Errorf("requirements without a minimum:\n%s", out)
+	}
+}
+
+func readTestKey(t *testing.T, path string) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := readKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// Each release made from spark/release declares the oldest htc-zygote that
+// runs it, no older than what it uses needs.
+func TestSparkReleasesDeclareTheirMinimum(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("the releases are made by a script, which needs Python")
+	}
+	for _, flags := range [][]string{{}, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}, {"--mac"}} {
+		out := filepath.Join(t.TempDir(), "r")
+		args := append([]string{"../../spark/tools/release", "--version", "1.0", "--epoch", "0"}, flags...)
+		if !slices.Contains(flags, "--mac") {
+			args = append(args, "--image", "ghcr.io/example/htc-ep@sha256:"+strings.Repeat("0", 64))
+		}
+		cmd := exec.CommandContext(t.Context(), python, append(args, out)...) //nolint:gosec // the test's own arguments
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("tools/release %v: %v\n%s", flags, err, msg)
+		}
+		r, minZygote, err := load(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		need, why := r.ZygoteNeeded()
+		if minZygote == "" && need != "" {
+			t.Errorf("%s declares no min_zygote; it needs %s for %s", r.Name, need, why)
+		}
+		if err := errors.Join(r.Validate(), release.CheckMinZygote(r, minZygote)); err != nil {
+			t.Errorf("%s: %v", r.Name, err)
+		}
 	}
 }
