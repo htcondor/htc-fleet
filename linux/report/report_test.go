@@ -633,7 +633,7 @@ func TestTheVPNInTime(t *testing.T) {
 	vpnWaiting = func() string { <-unblock; return "" }
 	began := time.Now()
 	got := values(report(time.Now().Add(200 * time.Millisecond)))
-	if got["JobsBlockedBy"] != "vpn" || got["JobsReason"] != "waiting for the VPN: its settings could not be read in time" ||
+	if got["JobsBlockedBy"] != "fault" || got["JobsReason"] != "the VPN's settings could not be read in time" ||
 		time.Since(began) > 2*time.Second {
 		t.Errorf("%v after %v", got, time.Since(began))
 	}

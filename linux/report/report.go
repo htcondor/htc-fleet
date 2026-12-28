@@ -32,7 +32,8 @@
 //
 // JobsBlockedBy and JobsReason say why no job may start: what owner-probe
 // says, of the categories that decide the machine's state; that owner-probe
-// has yet to run; or that the startd has yet to start or does not answer.
+// has yet to run; that the startd has yet to start or does not answer; or
+// that what the VPN waits for could not be read.
 package report
 
 import (
@@ -329,10 +330,11 @@ func report(deadline time.Time) []field {
 	}
 	if detected, _ := readFile(filepath.Join(htcep.Local, "detected.conf")); !strings.Contains(string(detected), "ReadyDaemons") {
 		bytes(nil)
-		if waiting, ok := vpnWaitingBy(deadline); !ok || waiting != "" {
-			if !ok {
-				waiting = "its settings could not be read in time"
-			}
+		waiting, ok := vpnWaitingBy(deadline)
+		if !ok {
+			return append(out, field{"JobsBlockedBy", "fault"}, field{"JobsReason", "the VPN's settings could not be read in time"})
+		}
+		if waiting != "" {
 			return append(out, field{"JobsBlockedBy", "vpn"}, field{"JobsReason", "waiting for the VPN: " + waiting})
 		}
 		return append(out, field{"JobsBlockedBy", "selftest"}, field{"JobsReason", "the machine has not passed its self-test"})
