@@ -59,3 +59,34 @@ func TestTail(t *testing.T) {
 		t.Errorf("missing: %q", got)
 	}
 }
+
+func TestALogIsMovedOnceWhenTwoWritersFindItFull(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "PolicyLog")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 99)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Both writers have the full log open; the first moves it.
+	first, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // the test's log
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // the test's log
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := first.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := rotate(path, first, fi)
+	_, _ = g.WriteString("one\n")
+	_ = g.Close()
+	g = rotate(path, second, fi)
+	_, _ = g.WriteString("two\n")
+	_ = g.Close()
+	old, _ := Read(path + ".old")
+	text, _ := Read(path)
+	if old != strings.Repeat("x", 99)+"\n" || text != "one\ntwo\n" {
+		t.Errorf("old %q, new %q", old, text)
+	}
+}

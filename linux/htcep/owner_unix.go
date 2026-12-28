@@ -27,3 +27,14 @@ func ownLike(f *os.File, like os.FileInfo) {
 		_ = f.Chown(int(st.Uid), int(st.Gid))
 	}
 }
+
+// lockFile waits for a lock of its own on an open file, which closing it
+// lets go of. Without the lock, it goes on.
+func lockFile(f *os.File) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX) //nolint:gosec // a descriptor fits an int
+		if err != syscall.EINTR {
+			return
+		}
+	}
+}

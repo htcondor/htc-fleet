@@ -19,3 +19,5 @@ package htcep
 import "os"
 
 func ownLike(*os.File, os.FileInfo) {}
+
+func lockFile(*os.File) {}
