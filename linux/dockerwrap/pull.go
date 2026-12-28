@@ -43,6 +43,9 @@ func (w wrapper) pull(ctx context.Context, image string) int {
 		return report(failure(fmt.Sprintf("%q is not the name of an image", image)))
 	}
 	own := image == w.setting["IMAGE"]
+	// An image named by its digest has a name here that only a download by
+	// that digest gives: skopeo checks the digest, and translate tags no
+	// image with a job's image's own name.
 	if own || ref.Digest != "" {
 		found, err := present(ctx, name)
 		if ctx.Err() != nil {

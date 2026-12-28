@@ -254,11 +254,29 @@ func TestAnImageCannotBeAnOption(t *testing.T) {
 func TestNamesOfImagesOnThisMachine(t *testing.T) {
 	digest := strings.Repeat("b", 64)
 	w := testWrapper(settings, nil)
-	for _, c := range [][2]string{{"ubuntu", "chtc-job/ubuntu:latest"}, {"Example.org:5000/a/b:1", "chtc-job/example.org_5000/a/b:1"},
-		{"a/b:1@sha256:" + digest, "chtc-job/a/b:sha256-" + digest}, {own, own},
-		{"htcondor.org/u_at_x/a/b@sha256:" + digest, "htcondor.org/u_at_x/a/b:sha256-" + digest}} {
+	for _, c := range [][2]string{{"ubuntu", "chtc-job/ubuntu:latest"},
+		{"Example.org:5000/a/b:1", "chtc-job/registry_4578616d706c652e6f72673a35303030.hex/a/b:1"},
+		{"a/b:1@sha256:" + digest, "chtc-job/by_digest.sha256/a/b:sha256-" + digest}, {own, own},
+		{"a/b:sha256-" + digest, "chtc-job/a/b:sha256-" + digest},
+		{"htcondor.org/u_at_x/a/b@sha256:" + digest, "htcondor.org/u_at_x/by_digest.sha256/a/b:sha256-" + digest}} {
 		if got, err := w.local(c[0]); err != nil || got != c[1] {
 			t.Errorf("%s: %q, %v", c[0], got, err)
+		}
+	}
+}
+
+func TestTheStarterOnlyGivesAnImageTheUsersNameForIt(t *testing.T) {
+	w := testWrapper(settings, nil)
+	digest := strings.Repeat("b", 64)
+	out, err := w.translate([]string{"tag", "a/b@sha256:" + digest, "htcondor.org/u_at_x/a/b@sha256:" + digest})
+	if want := []string{"tag", "chtc-job/by_digest.sha256/a/b:sha256-" + digest,
+		"htcondor.org/u_at_x/by_digest.sha256/a/b:sha256-" + digest}; err != nil || !slices.Equal(out, want) {
+		t.Errorf("%q, %v", out, err)
+	}
+	for _, pair := range [][2]string{{"a/b:sha256-" + digest, "a/b@sha256:" + digest}, {"a:1", "b:1"}, {"a:1", "htcondor.org/u_at_x/b:1"},
+		{"a:1", "htcondor.org/a:1"}, {"a:1", "htcondor.org//a:1"}, {"htcondor.org/u_at_x/a:1", "a:1"}} {
+		if out, err := w.translate([]string{"tag", pair[0], pair[1]}); err == nil {
+			t.Errorf("%q: %q", pair, out)
 		}
 	}
 }

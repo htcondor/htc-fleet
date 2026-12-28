@@ -19,6 +19,7 @@ package htcep
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -124,51 +125,117 @@ type ImageRef struct {
 	Host, Path, Tag, Digest string
 }
 
-// ParseImage splits an image reference, or reports that it is not one.
+// ParseImage splits an image reference, or reports that it is not one. As
+// Docker reads a name, its first part is the registry if there is more than
+// one part and the first has a dot or a colon, has upper case, or is
+// localhost; such a part that is not a host's name is not a name of an image.
 func ParseImage(image string) (ImageRef, bool) {
 	m := imageRef.FindStringSubmatch(image)
 	if m == nil {
 		return ImageRef{}, false
 	}
 	g := func(name string) string { return m[imageRef.SubexpIndex(name)] }
-	return ImageRef{Host: g("host"), Path: g("path"), Tag: g("tag"), Digest: g("digest")}, true
+	ref := ImageRef{Host: g("host"), Path: g("path"), Tag: g("tag"), Digest: g("digest")}
+	if ref.Host != "" && !hostLike(ref.Host) {
+		ref.Host, ref.Path = "", ref.Host+"/"+ref.Path
+	}
+	if first, _, more := strings.Cut(ref.Path, "/"); more && hostLike(first) {
+		return ImageRef{}, false
+	}
+	return ref, true
+}
+
+// hostLike is whether Docker reads the first part of a name as a registry.
+func hostLike(part string) bool {
+	return strings.ContainsAny(part, ".:") || part == "localhost" || part != strings.ToLower(part)
 }
 
 // Registry is the host and port that an image comes from.
 func Registry(image string) (string, int) {
 	ref, _ := ParseImage(image)
-	host := ref.Host
-	if strings.ContainsAny(host, ".:") || host == "localhost" || host != strings.ToLower(host) {
-		name, port, _ := strings.Cut(host, ":")
-		n := 443
-		if port != "" {
-			n, _ = strconv.Atoi(port)
-		}
-		return name, n
+	if ref.Host == "" {
+		return "registry-1.docker.io", 443
 	}
-	return "registry-1.docker.io", 443
+	name, port, _ := strings.Cut(ref.Host, ":")
+	n := 443
+	if port != "" {
+		n, _ = strconv.Atoi(port)
+	}
+	return name, n
 }
+
+// Parts of the names of jobs' images on this machine that no image's own
+// name has: a first part with both a dot and an underscore is neither a
+// registry nor a part of a name on Docker Hub.
+const (
+	// byDigest comes before the name of an image named by its digest.
+	byDigest = "by_digest.sha256"
+	// hexHost holds, in hexadecimal, a registry that a name cannot keep as it
+	// is: one with a port, or with upper case.
+	hexHost = "registry_%x.hex"
+)
+
+var hexHostPattern = regexp.MustCompile(`^registry_((?:[0-9a-f]{2})+)\.hex$`)
 
 // LocalName is the tag that a job's image has on this machine. Jobs' images
 // are kept apart from the owner's, so that a job's "ubuntu:24.04" neither
-// replaces nor removes the one the owner has.
+// replaces nor removes the one the owner has. Different images have different
+// names here, and ImageOf reads the image back from its name. An image named
+// by its digest has a name that no tag gives.
 func LocalName(image string) (string, error) {
 	ref, ok := ParseImage(image)
 	if !ok {
 		return "", fmt.Errorf("%.200q is not the name of an image", image)
 	}
 	path := ref.Path
-	if ref.Host != "" {
-		path = ref.Host + "/" + ref.Path
+	if host := ref.Host; host != "" {
+		if strings.Contains(host, ":") || host != strings.ToLower(host) {
+			host = fmt.Sprintf(hexHost, host)
+		}
+		path = host + "/" + path
 	}
-	tag := ref.Tag
 	switch {
 	case ref.Digest != "":
-		tag = "sha256-" + ref.Digest
-	case tag == "":
-		tag = "latest"
+		return byDigest + "/" + path + ":sha256-" + ref.Digest, nil
+	case ref.Tag == "":
+		return path + ":latest", nil
 	}
-	return strings.ToLower(strings.ReplaceAll(path, ":", "_")) + ":" + tag, nil
+	return path + ":" + ref.Tag, nil
+}
+
+// ImageOf is the image whose LocalName is local, with its tag, and false if
+// LocalName gives no image that name. An image named by a tag and a digest
+// comes back without the tag.
+func ImageOf(local string) (string, bool) {
+	i := strings.LastIndex(local, ":")
+	if i < 0 {
+		return "", false
+	}
+	name, tag := local[:i], local[i+1:]
+	digest, byDigestName := "", false
+	if rest, ok := strings.CutPrefix(name, byDigest+"/"); ok {
+		if digest, ok = strings.CutPrefix(tag, "sha256-"); !ok {
+			return "", false
+		}
+		name, byDigestName = rest, true
+	}
+	if first, rest, ok := strings.Cut(name, "/"); ok {
+		if m := hexHostPattern.FindStringSubmatch(first); m != nil {
+			host, err := hex.DecodeString(m[1])
+			if err != nil {
+				return "", false
+			}
+			name = string(host) + "/" + rest
+		}
+	}
+	image := name + ":" + tag
+	if byDigestName {
+		image = name + "@sha256:" + digest
+	}
+	if back, err := LocalName(image); err != nil || back != local {
+		return "", false
+	}
+	return image, true
 }
 
 // Read is the text of a file, and false if it cannot be read.

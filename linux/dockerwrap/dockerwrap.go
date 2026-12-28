@@ -170,6 +170,13 @@ func (w wrapper) translate(args []string) ([]string, error) {
 	}
 	switch {
 	case command == "tag" && len(rest) == 2:
+		// The starter gives an image the user's name for it, and nothing
+		// else: what has a job's image's own name is what was downloaded
+		// under it.
+		if user, image, ok := strings.Cut(strings.TrimPrefix(rest[1], annotated), "/"); !strings.HasPrefix(rest[1], annotated) ||
+			!ok || user == "" || image != rest[0] {
+			return nil, refusef("docker tag %s %s is not allowed", rest[0], rest[1])
+		}
 		from, err := w.local(rest[0])
 		if err != nil {
 			return nil, err
@@ -419,7 +426,6 @@ func (w wrapper) local(image string) (string, error) {
 		return image, nil
 	}
 	if rest, ok := strings.CutPrefix(image, annotated); ok {
-		// A digest cannot be part of a tag.
 		user, rest, _ := strings.Cut(rest, "/")
 		name, err := localName(rest)
 		return annotated + user + "/" + name, err
