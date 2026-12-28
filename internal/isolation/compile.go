@@ -62,6 +62,10 @@ const (
 	setBlocked6  = "blocked6"
 	setGateways  = "gateways"
 	setGateways6 = "gateways6"
+	// The next hops to the name servers: the gateways, and the name servers
+	// themselves on the gateways' interfaces
+	setResolvers  = "resolvers"
+	setResolvers6 = "resolvers6"
 )
 
 // The ICMPv6 types of neighbour discovery that the input hook takes.
@@ -229,6 +233,8 @@ func Compile(spec *Spec) (*Rules, error) {
 		{Name: setBlocked6, Type: IPv6, Interval: true, Elements: merge(slices.Concat(Baseline6, block6, multipath6))},
 		{Name: setGateways, Type: IfIPv4, Gateways: r.Gateways4},
 		{Name: setGateways6, Type: IfIPv6, Gateways: r.Gateways6},
+		{Name: setResolvers, Type: IfIPv4, Gateways: resolverHops(r.Gateways4, uniqueAddrs(resolverAddrs(spec.Resolvers)))},
+		{Name: setResolvers6, Type: IfIPv6, Gateways: resolverHops(r.Gateways6, uniqueAddrs6(resolverAddrs(spec.Resolvers)))},
 	}
 	refused := append(slices.Clone(r.Blocked), r.Blocked6...)
 	// The report names what routes lead to through the point-to-point
@@ -362,10 +368,10 @@ func interfacesOf(gateways []Gateway) []string {
 // compileReach makes a zone's chain of exceptions and the sets it uses: for
 // each exception, a set of its IPv4 addresses or networks, named
 // reach_ZONE_N, and one of its IPv6 ones, reach6_ZONE_N, each with its rules
-// if it is not empty. The name servers are reached only through the
-// interfaces of ways, those of the family's gateways, and, at the host's own
-// addresses, by local's rules, for the input hook, which need the bridge's
-// name, and only if the family has a gateway.
+// if it is not empty. The name servers are reached only through a next hop
+// of the set resolvers or resolvers6, and, at the host's own addresses, by
+// local's rules, for the input hook, which need the bridge's name; either
+// only if the family has a gateway, one of whose interfaces ways lists.
 func compileReach(z *Zone, spec *Spec, refused []netip.Prefix, ways wayOut) (chain Chain, sets []Set, local []Rule, dropped []string, err error) {
 	chain.Name = "reach_" + z.Name
 	for j, x := range z.Reach {
@@ -380,12 +386,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix, ways wayOut) (cha
 			if len(ports) > 0 {
 				return chain, nil, nil, nil, fmt.Errorf("reach %d: resolvers takes no ports", j+1)
 			}
-			var addrs []netip.Addr
-			for _, a := range spec.Resolvers {
-				if a.Is4() && !a.IsLoopback() || resolver6(a) {
-					addrs = append(addrs, a)
-				}
-			}
+			addrs := resolverAddrs(spec.Resolvers)
 			set4.Elements = points(uniqueAddrs(addrs))
 			set6.Elements = points(uniqueAddrs6(addrs))
 			// Docker sends the containers' lookups to the host's resolvers,
@@ -428,16 +429,19 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix, ways wayOut) (cha
 				match, out = Rule{DAddr6: set.Name}, ways.v6
 			}
 			if x.Resolvers {
+				if len(out) == 0 {
+					continue
+				}
 				for _, p := range ports {
 					match.Port, match.Verdict = p, Verdict{Kind: Accept}
-					if len(out) > 0 {
-						local = append(local, match)
+					local = append(local, match)
+					hop := match
+					if set.Type == IPv6 {
+						hop.IfNexthop6 = setResolvers6
+					} else {
+						hop.IfNexthop = setResolvers
 					}
-					for _, o := range out {
-						match.OIf = o
-						chain.Rules = append(chain.Rules, match)
-					}
-					match.OIf = ""
+					chain.Rules = append(chain.Rules, hop)
 				}
 				continue
 			}
@@ -488,6 +492,34 @@ func checkReach(x *Reach) error {
 		}
 	}
 	return nil
+}
+
+// resolverAddrs are the name servers that a container's lookups may go to:
+// IPv4 ones other than loopback, and IPv6 ones as resolver6 says.
+func resolverAddrs(resolvers []netip.Addr) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range resolvers {
+		if a.Is4() && !a.IsLoopback() || resolver6(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// resolverHops are the next hops that lead to the name servers: the
+// gateways, and each name server itself on each of the gateways' interfaces,
+// on whose networks it may be. A name server that the routes lead to another
+// way, such as through a VPN or a router other than a gateway, is not
+// reached.
+func resolverHops(gateways []Gateway, servers []netip.Addr) []Gateway {
+	out := slices.Clone(gateways)
+	for _, i := range interfacesOf(gateways) {
+		for _, a := range servers {
+			out = append(out, Gateway{Interface: i, Addr: a})
+		}
+	}
+	slices.SortFunc(out, compareGateway)
+	return slices.Compact(out)
 }
 
 // resolver6 is whether an address is an IPv6 resolver that a container's

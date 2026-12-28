@@ -21,6 +21,14 @@ table inet htc_zygote {
 		type ifname . ipv6_addr
 	}
 
+	set resolvers {
+		type ifname . ipv4_addr
+	}
+
+	set resolvers6 {
+		type ifname . ipv6_addr
+	}
+
 	chain from_zone {
 		ct state established,related accept
 		fib daddr type local reject with icmpx admin-prohibited
