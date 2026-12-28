@@ -542,10 +542,13 @@ with the old ones and reports, as a problem with its installation, that the
 installer must be run again. The update counts as installed either way.
 
 An update that works in `/usr/local/lib/htc-zygote`, where earlier versions of
-the installer put the program, moves there: the rewrite copies the program to
-`/opt/htc-zygote/bin`, labels it, rewrites the units, guard and command, and
-deletes `/usr/local/lib/htc-zygote`. The agent then exits, and systemd starts it
-from `/opt/htc-zygote/bin`; containers keep running. The installer, run over
+the installer put the program, moves to `/opt/htc-zygote/bin`: the rewrite
+copies the program there, labels it, runs the copy once, and writes the
+receipt, command, guard and units. Once systemd has read the units, it deletes
+`/usr/local/lib/htc-zygote`. If a step fails, `/usr/local/lib/htc-zygote`
+stays, the agent goes on from there, and the next start tries again. Once the
+units systemd has read name `/opt/htc-zygote/bin`, the agent exits, and systemd
+starts it from there; containers keep running. The installer, run over
 such an installation, does the same, and leaves in `/usr/local/lib/htc-zygote`
 a link to the new program for the agent that runs from there; the reload that
 follows starts the new program through it, which then has systemd start it

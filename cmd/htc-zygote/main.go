@@ -287,20 +287,16 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 			return fmt.Errorf("this version does not work here: %w", err)
 		}
 	}
-	notice := setup.Stale()
-	if notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
-		notice = refresh(ctx, a.Log(), notice, func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) }, setup.Stale)
-		a.SetNotice(notice)
-	}
-	// From where an earlier version put it, the program moved; systemd runs it
-	// from its new place, in its own domain under SELinux.
-	moved := os.Getenv("NOTIFY_SOCKET") != "" && setup.Moved(self, os.Args[0])
+	moved := installation{
+		underSystemd:   os.Getenv("NOTIFY_SOCKET") != "",
+		stale:          setup.Stale,
+		selfUpdate:     func(ctx context.Context) bool { return setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn },
+		refreshOutside: func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) },
+		moved:          func(ctx context.Context) (bool, error) { return setup.Moved(ctx, self, os.Args[0]) },
+		selinuxProblem: func() string { return setup.SELinuxProblem(self, cfg.Service) },
+	}.settle(ctx, a.Log(), a.SetNotice)
 	if moved {
-		a.Log().Info("starting again from where the program now is; containers keep running")
 		a.StartAgain()
-	} else if problem := setup.SELinuxProblem(self, cfg.Service); problem != "" {
-		a.Log().Error(problem)
-		a.SetNotice(strings.TrimPrefix(notice+"; "+problem, "; "))
 	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
@@ -359,6 +355,45 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// installation is what runAgent knows of the installation, once this version
+// works.
+type installation struct {
+	underSystemd   bool
+	stale          func() string
+	selfUpdate     func(context.Context) bool
+	refreshOutside func(context.Context) error
+	moved          func(context.Context) (bool, error)
+	selinuxProblem func() string
+}
+
+// settle rewrites the files of the installation if they are from another
+// version, and passes on what is still wrong with it. It reports whether the
+// agent must start again: the program moved from where an earlier version put
+// it, and systemd now runs it from its new place, in its own domain under
+// SELinux.
+func (in installation) settle(ctx context.Context, log *slog.Logger, setNotice func(string)) bool {
+	notice := in.stale()
+	if notice != "" && in.selfUpdate(ctx) {
+		notice = refresh(ctx, log, notice, in.refreshOutside, in.stale)
+		setNotice(notice)
+	}
+	if in.underSystemd {
+		moved, err := in.moved(ctx)
+		if err != nil {
+			log.Warn("could not ask systemd where it starts the program", "error", err)
+		}
+		if moved {
+			log.Info("starting again from where the program now is; containers keep running")
+			return true
+		}
+	}
+	if problem := in.selinuxProblem(); problem != "" {
+		log.Error(problem)
+		setNotice(strings.TrimPrefix(notice+"; "+problem, "; "))
+	}
+	return false
 }
 
 // refresh rewrites the files of an installation by the installer that are
