@@ -46,7 +46,7 @@ const execAction = "/.singularity.d/actions/exec"
 // not name; the files are made writable in the layer, so that each
 // container adds its own.
 const (
-	startDir    = ".singularity.d/htc-ep"
+	startDir    = ".singularity.d/sif2oci"
 	startScript = "/" + startDir + "/start"
 )
 
@@ -54,7 +54,7 @@ const (
 // the Owner in the HTCondor job ad that $_CONDOR_JOB_AD names, if there is
 // one, or "job".
 const startText = `#!/bin/sh
-# htc-ep: the job's user and group in /etc/passwd and /etc/group, as
+# sif2oci: the job's user and group in /etc/passwd and /etc/group, as
 # Apptainer gives them; then the command, which is Apptainer's action.
 u= g=
 while read -r k a _; do
@@ -549,7 +549,7 @@ func Write(w io.Writer, r io.ReaderAt, size int64, img Image, opts Options) (Res
 		Architecture: res.Arch, OS: "linux", Created: created,
 		Config:  containerConfig{Entrypoint: p.entrypoint(), Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}, Labels: img.Labels},
 		RootFS:  rootFS{Type: "layers", DiffIDs: []string{res.DiffID}},
-		History: []history{{Created: created, CreatedBy: "htc-ep: converted from a .sif image"}},
+		History: []history{{Created: created, CreatedBy: "sif2oci: converted from a .sif image"}},
 	})
 	if err != nil {
 		return Result{}, err

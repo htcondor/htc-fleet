@@ -73,7 +73,7 @@ file, and then runs the container's command, so `docker run IMAGE CMD` runs
 
 Docker runs a container as a user ID that the image may not name, where
 Apptainer would add an entry for it. So the entrypoint starts with a short
-POSIX shell script, `/.singularity.d/htc-ep/start`, that adds the
+POSIX shell script, `/.singularity.d/sif2oci/start`, that adds the
 container's user and group to `/etc/passwd` and `/etc/group` if they are
 not there, and then runs the action. The entry is named after the `Owner` in
 the HTCondor job ad that `$_CONDOR_JOB_AD` names, if there is one, or `job`;

@@ -104,7 +104,7 @@ func checkArchive(t *testing.T, archive []byte, tags []string) {
 		!slices.Equal(config.RootFS.DiffIDs, []string{"sha256:" + hex.EncodeToString(sum[:])}) {
 		t.Errorf("config %+v", config)
 	}
-	if !slices.Equal(config.Config.Entrypoint, []string{"/.singularity.d/htc-ep/start", "/.singularity.d/actions/exec"}) {
+	if !slices.Equal(config.Config.Entrypoint, []string{"/.singularity.d/sif2oci/start", "/.singularity.d/actions/exec"}) {
 		t.Errorf("entrypoint %v", config.Config.Entrypoint)
 	}
 	lr := tar.NewReader(bytes.NewReader(layer))

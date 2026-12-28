@@ -64,7 +64,7 @@ partition, compressed with gzip, zstd, xz or lz4, and writes a `docker load`
 archive of one layer, with the job's directory as `HOME`, as Apptainer gives
 it. Device nodes are left out, and setuid and setgid bits cleared. An image
 with `/.singularity.d/actions/exec` and a shell starts through
-`/.singularity.d/htc-ep/start`, which adds the job's user and group to
+`/.singularity.d/sif2oci/start`, which adds the job's user and group to
 `/etc/passwd` and `/etc/group`, named by the job's `Owner`, and then runs the
 action; the layer makes those two files writable by any user. The job gets
 `APPTAINER_CONTAINER`, `APPTAINER_NAME` and their `SINGULARITY_` equivalents.
