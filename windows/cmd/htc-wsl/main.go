@@ -21,7 +21,7 @@ const usage = `usage: htc-wsl COMMAND
   restart [-vm] [-force]
                     stop the distribution and start it again, which restarts htc-zygote
                     and stops its containers; -vm also restarts WSL's virtual machine;
-                    -force even while jobs run (administrators)
+                    -force even while jobs run or may (administrators)
 
   prepare [-service URL] [-log FILE] [-ui LEVEL]
                     check Windows and install WSL (the setup program runs it)

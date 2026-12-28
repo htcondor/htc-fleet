@@ -192,7 +192,7 @@ distribution, and the containers that run in it stop. Only administrators
 may, in a terminal started with Run as administrator.
 
   -vm     also restart WSL's virtual machine, which only htc-fleet uses
-  -force  restart even though jobs run, which stops them
+  -force  restart even though jobs run, or may, which stops them
 `
 
 // RestartRequest is what "htc-wsl restart" sends the service, from its
@@ -218,18 +218,9 @@ func RestartRequest(args []string, out io.Writer) (*wsl.Report, error) {
 
 // restartCommand has Run restart the distribution, and with vm WSL's
 // virtual machine, and waits for it. Without force it refuses while jobs
-// run.
+// run, or while that is not known. Hanging up drops a request that Run has
+// not begun; a restart that has begun goes on.
 func (s *Service) restartCommand(ctx context.Context, c Client, settings *wsl.Settings, vm, force bool, line func(string)) int {
-	s.mu.Lock()
-	jobs := 0
-	if s.conn != nil && s.state.known {
-		jobs = s.state.jobs
-	}
-	s.mu.Unlock()
-	if jobs > 0 && !force {
-		line(fmt.Sprintf("Jobs are running (%d), and a restart stops them. To restart anyway: htc-wsl restart -force", jobs))
-		return 1
-	}
 	what := "the distribution"
 	if vm {
 		if settings == nil {
@@ -237,13 +228,18 @@ func (s *Service) restartCommand(ctx context.Context, c Client, settings *wsl.Se
 			return 1
 		}
 		what = "the distribution and WSL's virtual machine"
-		if settings.VMIdleTimeout >= 0 {
-			line(fmt.Sprintf("WSL stops its virtual machine once it has been idle for %v (%s), and this waits for that",
-				time.Duration(settings.VMIdleTimeout)*time.Millisecond, wsl.KnobVMIdleTimeout))
-		}
 	}
-	req := restartRequest{vm: vm, by: who(c), done: make(chan error, 1)}
-	busy := time.NewTimer(5 * time.Second)
+	if refusal := s.jobsRefusal(); refusal != "" && !force {
+		line(refusal)
+		return 1
+	}
+	if vm && settings.VMIdleTimeout >= 0 {
+		line(fmt.Sprintf("WSL stops its virtual machine once it has been idle for %v (%s), and this waits for that",
+			time.Duration(settings.VMIdleTimeout)*time.Millisecond, wsl.KnobVMIdleTimeout))
+	}
+	req := restartRequest{ctx: ctx, vm: vm, force: force, by: who(c), started: make(chan struct{}),
+		done: make(chan restartResult, 1)}
+	busy := time.NewTimer(s.Timing.Busy)
 	defer busy.Stop()
 	for sent := false; !sent; {
 		select {
@@ -261,17 +257,34 @@ func (s *Service) restartCommand(ctx context.Context, c Client, settings *wsl.Se
 			return 1
 		}
 	}
-	line("restarting " + what)
-	select {
-	case err := <-req.done:
-		if err != nil {
-			line(err.Error())
+	var res restartResult
+	for started, got := req.started, false; !got; {
+		select {
+		case <-started:
+			line("restarting " + what)
+			started = nil
+		case res = <-req.done:
+			got = true
+			select {
+			case <-started:
+				line("restarting " + what)
+			default:
+			}
+		case <-ctx.Done():
 			return 1
 		}
-	case <-ctx.Done():
+	}
+	if res.err != nil {
+		line(res.err.Error())
 		return 1
 	}
-	line("Stopped " + what + "; the service starts it again, and htc-zygote with it. htc-wsl status says when it runs.")
+	done := "Stopped " + what
+	if res.failed != nil {
+		line(done + ".")
+		line(fmt.Sprintf("Before that, the service could not run the distribution: %v. It tries again now; htc-wsl status says how that goes.", res.failed))
+		return 1
+	}
+	line(done + "; the service starts it again, and htc-zygote with it. htc-wsl status says when it runs.")
 	return 0
 }
 

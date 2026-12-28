@@ -56,6 +56,11 @@ type fake struct {
 	removed    []int         // for each Unregister, how many links had started by then
 	linkUp     bool          // a link runs
 	prepareErr error         // what Prepare returns
+	hold       chan struct{} // Prepare waits on it
+	preparing  bool          // Prepare waits on hold
+	restartErr error         // what Restart returns
+	holdStop   chan struct{} // Restart waits on it
+	stopping   bool          // Restart waits on holdStop
 }
 
 type fakeConn struct {
@@ -107,7 +112,15 @@ func (f *fake) Settings() (*wsl.Settings, error) {
 
 func (f *fake) Prepare(_ context.Context, _ *wsl.Settings, step func(string)) (bool, error) {
 	f.mu.Lock()
+	hold := f.hold
+	f.preparing = hold != nil
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.preparing = false
 	if f.prepareErr != nil {
 		step("importing the distribution")
 		return false, f.prepareErr
@@ -184,8 +197,19 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 // stopped distribution until the service closes it.
 func (f *fake) Restart(_ context.Context, vm bool) error {
 	f.mu.Lock()
+	hold := f.holdStop
+	f.stopping = hold != nil
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stopping = false
 	f.restarts = append(f.restarts, vm)
+	if f.restartErr != nil {
+		return f.restartErr
+	}
 	f.stopped = true
 	if vm {
 		f.vmStale = false
@@ -279,7 +303,8 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 	logs := &logBuffer{}
 	s := New(f, log.New(logs, "", 0))
 	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: 20 * time.Millisecond, Backoff: time.Millisecond,
-		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour}
+		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour,
+		Busy: 20 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -1003,6 +1028,20 @@ func TestRestartRequest(t *testing.T) {
 	}
 }
 
+// links waits for the link to have started n times.
+func (f *fake) linksAtLeast(n int) func() bool {
+	return func() bool {
+		got := 0
+		f.get(func() { got = f.links })
+		return got >= n
+	}
+}
+
+// statusHas says whether the service's status has the line.
+func statusHas(s *Service, want string) func() bool {
+	return func() bool { return slices.Contains(s.status(), want) }
+}
+
 // An administrator restarts the distribution, and WSL's virtual machine,
 // and the service starts the link again; a user may not.
 func TestServiceForcedRestart(t *testing.T) {
@@ -1010,6 +1049,7 @@ func TestServiceForcedRestart(t *testing.T) {
 	s, logs := start(t, f)
 	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
 	eventually(t, "the settings", func() bool { return s.settingsLoaded() })
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
 
 	user := newClient(t, s, Client{Session: 2, User: `PC\ann`})
 	if lines, code := user.send(restart(t)); code != "2" || len(lines) != 1 || !strings.Contains(lines[0], "Run as administrator") {
@@ -1020,14 +1060,7 @@ func TestServiceForcedRestart(t *testing.T) {
 	if code != "0" || !strings.Contains(lines[len(lines)-1], "the service starts it again") {
 		t.Errorf("restart: %s %q", code, lines)
 	}
-	links := func(n int) func() bool {
-		return func() bool {
-			got := 0
-			f.get(func() { got = f.links })
-			return got >= n
-		}
-	}
-	eventually(t, "the second link", links(2))
+	eventually(t, "the second link", f.linksAtLeast(2))
 	f.get(func() {
 		if !slices.Equal(f.restarts, []bool{false}) {
 			t.Errorf("restarts = %v", f.restarts)
@@ -1037,11 +1070,12 @@ func TestServiceForcedRestart(t *testing.T) {
 	eventually(t, "the log in the distribution",
 		fileHas(filepath.Join(f.lp.Run, "log"), `restarting the distribution: asked by PC\it`))
 
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
 	lines, code = admin.send(restart(t, "-vm"))
 	if code != "0" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "idle for 1m0s") }) {
 		t.Errorf("restart -vm: %s %q", code, lines)
 	}
-	eventually(t, "the third link", links(3))
+	eventually(t, "the third link", f.linksAtLeast(3))
 	f.get(func() {
 		if !slices.Equal(f.restarts, []bool{false, true}) {
 			t.Errorf("restarts = %v", f.restarts)
@@ -1051,7 +1085,7 @@ func TestServiceForcedRestart(t *testing.T) {
 		t.Errorf("log:\n%s", logs)
 	}
 	// It is no problem of the link's.
-	eventually(t, "the distribution", func() bool { return slices.Contains(s.status(), "Distribution: running") })
+	eventually(t, "the distribution", statusHas(s, "Distribution: running"))
 	if strings.Contains(logs.String(), "link: ") || strings.Contains(strings.Join(s.status(), "\n"), "Problem: ") {
 		t.Errorf("status %q, log:\n%s", s.status(), logs)
 	}
@@ -1065,7 +1099,7 @@ func TestServiceForcedRestartJobs(t *testing.T) {
 	}
 	s, _ := start(t, f)
 	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
-	eventually(t, "the job", func() bool { return slices.Contains(s.status(), "Jobs running: 1") })
+	eventually(t, "the job", statusHas(s, "Jobs running: 1"))
 	if lines, code := admin.send(restart(t)); code != "1" || len(lines) != 1 || !strings.Contains(lines[0], "htc-wsl restart -force") {
 		t.Errorf("restart with a job: %s %q", code, lines)
 	}
@@ -1084,8 +1118,196 @@ func TestServiceForcedRestartJobs(t *testing.T) {
 	})
 }
 
-// A restart while the link does not start; with -vm, only once the settings
-// are read.
+// While whether jobs run is not known, a restart needs -force: the link
+// ended though the distribution may run, or a link has not said yet.
+func TestServiceForcedRestartUnknown(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, _ := start(t, f)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	f.get(func() {
+		f.linkErr = errors.New("wsl.exe: no")
+		_ = f.current.Close()
+	})
+	eventually(t, "the link down", statusHas(s, "Distribution: not running"))
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	lines, code := admin.send(restart(t))
+	if code != "1" || len(lines) != 1 || !strings.HasPrefix(lines[0], "Whether jobs are running is not known: the distribution has not said since 20") ||
+		!strings.Contains(lines[0], "htc-wsl restart -force") {
+		t.Errorf("restart with the link down: %s %q", code, lines)
+	}
+	f.get(func() {
+		if len(f.restarts) != 0 {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+
+	// A link that has not said what runs.
+	s = New(f, log.New(io.Discard, "", 0))
+	s.conn = &linkConn{}
+	if got := s.jobsRefusal(); !strings.Contains(got, "has not said since the service started") {
+		t.Errorf("a new link: %q", got)
+	}
+	s.state = linkState{known: true}
+	if got := s.jobsRefusal(); got != "" {
+		t.Errorf("no jobs: %q", got)
+	}
+}
+
+// holdPrepare has Prepare wait, and waits for the service to be in it.
+func holdPrepare(t *testing.T, f *fake) chan struct{} {
+	t.Helper()
+	hold := make(chan struct{})
+	f.get(func() { f.hold = hold })
+	eventually(t, "Prepare", func() bool {
+		in := false
+		f.get(func() { in = f.preparing })
+		return in
+	})
+	return hold
+}
+
+// readUntil reads a command's lines until one has want, or it ends.
+func (c *client) readUntil(want string) (lines []string, code string) {
+	c.t.Helper()
+	for {
+		r, err := c.dec.Decode()
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		l, ok := r.Get("Line")
+		if ok {
+			lines = append(lines, l)
+		}
+		if e, ok := r.Get("Exit"); ok {
+			return lines, e
+		}
+		if want != "" && strings.Contains(l, want) {
+			return lines, ""
+		}
+	}
+}
+
+// A request that waited while the service was busy is checked again: a job
+// that started meanwhile stops the restart.
+func TestServiceForcedRestartStale(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, _ := start(t, f)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	hold := holdPrepare(t, f)
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if err := restart(t).Encode(admin.c); err != nil {
+		t.Fatal(err)
+	}
+	if lines, code := admin.readUntil("the service is busy"); code != "" ||
+		lines[len(lines)-1] != "the service is busy (reading the settings again), and restarts the distribution once it is done" {
+		t.Fatalf("restart: %s %q", code, lines)
+	}
+	if err := os.Mkdir(filepath.Join(f.lp.Jobs, "docker-1.scope"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the job", statusHas(s, "Jobs running: 1"))
+	close(hold)
+	lines, code := admin.readUntil("")
+	if code != "1" || !strings.HasPrefix(lines[len(lines)-1], "Jobs are running (1)") ||
+		slices.Contains(lines, "restarting the distribution") {
+		t.Errorf("restart: %s %q", code, lines)
+	}
+	f.get(func() {
+		if len(f.restarts) != 0 {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+}
+
+// Hanging up drops a request that waits for the service; a restart that has
+// begun goes on.
+func TestServiceForcedRestartHangUp(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, logs := start(t, f)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	hold := holdPrepare(t, f)
+	a, b := net.Pipe()
+	served := make(chan struct{})
+	go func() {
+		_ = s.Serve(context.Background(), b, Client{Session: 3, User: `PC\it`, Admin: true})
+		_ = b.Close()
+		close(served)
+	}()
+	admin := &client{t: t, c: a, dec: wsl.NewDecoder(a)}
+	if err := restart(t).Encode(a); err != nil {
+		t.Fatal(err)
+	}
+	admin.readUntil("the service is busy")
+	_ = a.Close()
+	<-served
+	close(hold)
+	s.WaitReported(context.Background(), 10*time.Second)
+	s.WaitReported(context.Background(), 10*time.Second)
+	f.get(func() {
+		if len(f.restarts) != 0 || f.links != 1 {
+			t.Errorf("restarts = %v, %d links", f.restarts, f.links)
+		}
+	})
+
+	// Begun.
+	stop := make(chan struct{})
+	f.get(func() { f.holdStop = stop })
+	admin = newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if err := restart(t).Encode(admin.c); err != nil {
+		t.Fatal(err)
+	}
+	if lines, code := admin.readUntil("restarting the distribution"); code != "" {
+		t.Fatalf("restart: %s %q", code, lines)
+	}
+	eventually(t, "Restart", func() bool {
+		in := false
+		f.get(func() { in = f.stopping })
+		return in
+	})
+	// Status does not count the link that is ending.
+	if st := s.status(); !slices.Contains(st, "Distribution: not running") ||
+		!slices.Contains(st, `Step: restarting the distribution, as PC\it asked`) {
+		t.Errorf("status while restarting: %q", st)
+	}
+	_ = admin.c.Close()
+	close(stop)
+	eventually(t, "the second link", f.linksAtLeast(2))
+	eventually(t, "the log in the distribution",
+		fileHas(filepath.Join(f.lp.Run, "log"), `restarting the distribution: asked by PC\it`))
+	if strings.Contains(logs.String(), "link: ") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// When Restart fails, the link goes on, and the client hears why.
+func TestServiceForcedRestartFails(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.restartErr = errors.New("wsl.exe: access denied")
+	s, _ := start(t, f)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	lines, code := admin.send(restart(t))
+	if code != "1" || lines[len(lines)-1] != "restarting the distribution: wsl.exe: access denied" {
+		t.Errorf("restart: %s %q", code, lines)
+	}
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the log in the distribution", fileHas(logFile, `restarting the distribution: wsl.exe: access denied`))
+	if !fileHas(logFile, `restarting the distribution: asked by PC\it`)() || fileHas(logFile, "while the distribution was down")() {
+		data, _ := os.ReadFile(logFile) //nolint:gosec // a test's file
+		t.Errorf("the distribution's log:\n%s", data)
+	}
+	f.get(func() {
+		if f.links != 1 {
+			t.Errorf("%d links", f.links)
+		}
+	})
+	if !slices.Contains(s.status(), "Distribution: running") {
+		t.Errorf("status: %q", s.status())
+	}
+}
+
+// A restart while the link does not start says so; with -vm, only once the
+// settings are read.
 func TestServiceForcedRestartWhenDown(t *testing.T) {
 	f := newFake(t, baseConf)
 	f.prepareErr = errors.New("htc-fleet's registry: busy")
@@ -1094,8 +1316,14 @@ func TestServiceForcedRestartWhenDown(t *testing.T) {
 	if lines, code := admin.send(restart(t, "-vm")); code != "1" || !strings.Contains(lines[0], "without -vm") {
 		t.Errorf("restart -vm without settings: %s %q", code, lines)
 	}
-	if lines, code := admin.send(restart(t)); code != "0" {
+	if lines, code := admin.send(restart(t)); code != "1" || !strings.Contains(lines[0], "not known") {
 		t.Errorf("restart: %s %q", code, lines)
+	}
+	lines, code := admin.send(restart(t, "-force"))
+	if code != "1" || !slices.Contains(lines, "Stopped the distribution.") ||
+		lines[len(lines)-1] != "Before that, the service could not run the distribution: htc-fleet's registry: busy. "+
+			"It tries again now; htc-wsl status says how that goes." {
+		t.Errorf("restart -force: %s %q", code, lines)
 	}
 	f.get(func() {
 		if !slices.Equal(f.restarts, []bool{false}) {
@@ -1118,7 +1346,7 @@ func TestServiceForcedRestartRemoved(t *testing.T) {
 		t.Fatalf("uninstall: %s", code)
 	}
 	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
-	if lines, code := admin.send(restart(t)); code != "1" || !slices.Contains(lines, "the distribution was removed, for the uninstall") {
+	if lines, code := admin.send(restart(t, "-force")); code != "1" || !slices.Contains(lines, "the distribution was removed, for the uninstall") {
 		t.Errorf("restart after the uninstall: %s %q", code, lines)
 	}
 	f.get(func() {

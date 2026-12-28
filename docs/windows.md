@@ -88,12 +88,14 @@ In a terminal:
 | `logs` | The end of the log |
 | `connect` | Wait for the PC to be ready, then connect it to the fleet |
 | `enroll` | Connect the PC, if the installer did not |
-| `restart` | Restart the distribution and htc-zygote, without restarting Windows; running containers stop, and while jobs run it asks for `-force` |
+| `restart` | Restart the distribution and htc-zygote, without restarting Windows; running containers stop. While jobs run, or while it is not known whether they do, it asks for `-force` |
 
 Anybody signed in may run `status`, `pause` and `resume`, unless an
 administrator sets `ZYGOTE_WSL_USERS_MAY_PAUSE = False`; then only
 administrators may pause and resume. Administrators may run all of them, and
 only they may restart.
+
+Once a restart has begun, it completes even if you stop the command.
 
 ## Uninstall
 
