@@ -309,7 +309,8 @@ func writeJSON(path string, v any) {
 // known by the deadline: reading the settings runs HTCondor's tools.
 func vpnWaitingBy(deadline time.Time) (string, bool) {
 	answer := make(chan string, 1)
-	go func() { answer <- vpnWaiting() }()
+	ask := vpnWaiting // read here: the goroutine may outlive the deadline
+	go func() { answer <- ask() }()
 	ctx, cancel := timeout(deadline)
 	defer cancel()
 	select {
