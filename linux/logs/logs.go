@@ -85,7 +85,6 @@ var (
 	user     = regexp.MustCompile(`(?i)\b(owner|user|username)(\s+is\s+|\s*[=:]\s*|\s+as\s+)("[^"]*"|'[^']*'|[^\s,;)]+)`)
 	userSays = regexp.MustCompile(`(?i)\b(owner|user|username)(\s+)("[^"]*"|'[^']*')`)
 	slashed  = regexp.MustCompile(`[^\s'"<>=,;()\[\]{}]*/[^\s'"<>,;()\[\]{}]*`)
-	quoted   = regexp.MustCompile(`(^|[\s(\[=:,])'[^']*'($|[\s)\],.;:!?])`)
 	// Words with a slash in them that are not paths: numbers and dates, short
 	// ones such as N/A and MB/s, a URL's scheme, and a slot's state and
 	// activity.
@@ -116,6 +115,27 @@ func path(word string) string {
 	return "(path)"
 }
 
+// quoted is text with what is in single quotes left out: a quote at the start
+// or after a space, bracket, '=', ':' or ',', to the next quote if that is at
+// the end or before a space, bracket or punctuation.
+func quoted(text string) string {
+	var b strings.Builder
+	shown := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\'' || (i > 0 && !strings.ContainsRune(" \t\n\f\r([=:,", rune(text[i-1]))) {
+			continue
+		}
+		j := strings.IndexByte(text[i+1:], '\'') + i + 1
+		if j == i || (j+1 < len(text) && !strings.ContainsRune(" \t\n\f\r)],.;:!?", rune(text[j+1]))) {
+			continue
+		}
+		b.WriteString(text[shown:i])
+		b.WriteString("'...'")
+		shown, i = j+1, j
+	}
+	return b.String() + text[shown:]
+}
+
 // Clean is a line as it may be shown, or "" if none of it may.
 func Clean(name, line string) string {
 	line = strings.ToValidUTF8(line, "\uFFFD")
@@ -138,7 +158,7 @@ func Clean(name, line string) string {
 	rest = userSays.ReplaceAllString(rest, "$1$2(user)")
 	rest = identity.ReplaceAllLiteralString(rest, "(user)")
 	rest = slashed.ReplaceAllStringFunc(rest, path)
-	rest = quoted.ReplaceAllString(rest, "$1'...'$2")
+	rest = quoted(rest)
 	line = unprintable.ReplaceAllString(head+rest, "?")
 	if len(line) > longest {
 		line = line[:longest]

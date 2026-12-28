@@ -253,6 +253,28 @@ func TestLinesAfterALineBreak(t *testing.T) {
 	}
 }
 
+func TestQuoted(t *testing.T) {
+	for in, want := range map[string]string{
+		"'alpha' 'beta'":          "'...' '...'",
+		"'a','b','c'":             "'...','...','...'",
+		"x='a', y=('b'); 'c'!":    "x='...', y=('...'); '...'!",
+		"it's Bob's":              "it's Bob's",
+		"'a'b 'c'":                "'a'b '...'",
+		"'a''b'":                  "'a''b'",
+		"'unclosed":               "'unclosed",
+		"''":                      "'...'",
+		"say 'a\tb' then":         "say '...' then",
+		"don't 'x'":               "don't '...'",
+		"[ '\u00e9t\u00e9' ]":     "[ '...' ]",
+		"nothing quoted":          "nothing quoted",
+		"'a' 'b' 'c' 'd' 'e' 'f'": "'...' '...' '...' '...' '...' '...'",
+	} {
+		if got := quoted(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
 func TestWhatIsLeftReads(t *testing.T) {
 	for in, want := range map[string]string{
 		"slot1_1: Remote owner is alice@chtc.wisc.edu":                      "slot1_1: Remote owner is (user)",
