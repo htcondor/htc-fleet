@@ -23,8 +23,8 @@
 //
 // JobsDecidedAt says when, so that the policy can count an answer that is
 // not renewed as none. A report that is missing or old makes its values
-// unknown, which counts as the owner being here. A network that is not known to be metered counts as
-// not metered.
+// unknown, which counts as the owner being here. A network that is not known
+// to be metered counts as not metered.
 package ownerprobe
 
 import (

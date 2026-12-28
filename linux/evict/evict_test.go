@@ -110,7 +110,7 @@ func TestWithoutCgroupKillTheContainersGetNoMemory(t *testing.T) {
 		t.Errorf("%v, %v", killed, err)
 	}
 	for _, file := range []string{"docker-a.scope/memory.max", "docker-a.scope/memory.swap.max", "docker-b.scope/memory.max"} {
-		if b, err := os.ReadFile(filepath.Join(jobs, file)); err != nil || string(b) != "0" {
+		if b, err := os.ReadFile(filepath.Join(jobs, file)); err != nil || string(b) != "0" { //nolint:gosec // the test's cgroup
 			t.Errorf("%s = %q, %v", file, b, err)
 		}
 	}

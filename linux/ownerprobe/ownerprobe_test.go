@@ -650,7 +650,8 @@ func TestAProbeThatCannotDecideSaysJobsMustLeave(t *testing.T) {
 				}
 			}
 			var at int64
-			if _, err := fmt.Sscanf(out[strings.Index(out, "JobsDecidedAt = "):], "JobsDecidedAt = %d\n-\n", &at); err != nil ||
+			_, last, _ := strings.Cut(out, "JobsDecidedAt = ")
+			if _, err := fmt.Sscanf(last, "%d\n-\n", &at); err != nil ||
 				at < began || at > time.Now().Unix() || !strings.HasSuffix(out, "\n-\n") {
 				t.Errorf("JobsDecidedAt %d, %v in\n%s", at, err, out)
 			}

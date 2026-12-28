@@ -23,7 +23,7 @@ import (
 
 func TestALogThatHasGrownMovesAside(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "PolicyLog")
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", 99)+"\n"), 0o640); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 99)+"\n"), 0o640); err != nil { //nolint:gosec // a log's mode, which the new one keeps
 		t.Fatal(err)
 	}
 	logTo(path, "first", 200)
