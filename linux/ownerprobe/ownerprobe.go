@@ -25,6 +25,11 @@
 // not renewed as none. A report that is missing or old makes its values
 // unknown, which counts as the owner being here. A network that is not known
 // to be metered counts as not metered.
+//
+// In WSL, where HTC_EP_SHARE_GPU shares the GPU that Windows lends,
+// GpuJobsMayStart and GpuJobsMustLeave say the same for jobs with the GPU
+// alone, from Windows' report of the owner's use of it, and GpuJobsReason
+// why. What cannot be seen counts as the owner using it.
 package ownerprobe
 
 import (
@@ -48,7 +53,7 @@ import (
 // fromWatch are the values that the watcher reports, in the order of the
 // probe's output.
 var fromWatch = []string{"OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb",
-	"OwnerOnBattery", "NetworkMetered", "HostUtcOffset"}
+	"OwnerOnBattery", "NetworkMetered", "HostUtcOffset", "OwnerGPUIdleSeconds", "GPUMeasurementOK", "OwnerFullScreen"}
 
 // limitNames are what STARTD_CRON_OWNER_ENV gives, with LENDING_HOURS, which
 // may be missing or empty, and CACHE_DISK_MB.
@@ -84,7 +89,10 @@ func Main([]string) (code int) {
 	}
 	_, err = os.Stat(filepath.Join(htcep.Local, "draining"))
 	vpn, _ := htcep.Read(filepath.Join(htcep.Local, "vpn"))
+	broken, _ := htcep.Read(htcep.GPUBroken)
 	in := inputs{
+		gpu:      htcep.WSLGPU() && htcep.GPUShared(),
+		broken:   strings.TrimSpace(broken),
 		seen:     seenByWatch(text, ok && htcep.Fresh(text, 30)),
 		disk:     disk,
 		draining: err == nil,
@@ -135,6 +143,8 @@ type inputs struct {
 	fault    func(network string) string // why no job may start at the moment
 	vpn      string                      // the VPN's report
 	now      float64
+	gpu      bool   // in WSL: whether the GPU that Windows lends is shared
+	broken   string // why the self-test dropped that GPU, or ""
 }
 
 // answer is what the startd reads: the watcher's values, the answer and why,
@@ -155,7 +165,45 @@ func answer(in inputs) (string, decision, error) {
 	if err != nil {
 		return "", d, err
 	}
-	return output(in.seen, in.disk, d, leave, wait, in.now), d, nil
+	out := output(in.seen, in.disk, d, leave, wait, in.now)
+	if in.gpu {
+		gpuStart, gpuLeave, gpuWhy := gpuJobs(in.seen, in.env, in.broken)
+		out += fmt.Sprintf("GpuJobsMayStart = %s\nGpuJobsMustLeave = %s\nGpuJobsReason = \"%s\"\n",
+			title(gpuStart), title(gpuLeave), classAdString(gpuWhy))
+	}
+	return out + "-\n", d, nil
+}
+
+// gpuJobs is, for the GPU that Windows lends, whether a job with it may
+// start, whether one must leave, and why. A job starts once the owner has
+// left the GPU alone for IDLE_SECONDS with nothing full screen, and leaves
+// within a minute of the owner using it. The owner's use of it that cannot
+// be seen counts as use. broken: why the self-test dropped the GPU.
+func gpuJobs(seen map[string]value, limits map[string]string, broken string) (start, leave bool, why string) {
+	if broken != "" {
+		return false, true, broken
+	}
+	wait, err := strconv.ParseInt(limits["IDLE_SECONDS"], 10, 64)
+	if err != nil {
+		return false, true, "this machine is not configured"
+	}
+	idle, full, measured := seen["OwnerGPUIdleSeconds"], seen["OwnerFullScreen"], seen["GPUMeasurementOK"]
+	if measured != boolValue(true) || !idle.defined() || !full.defined() {
+		why := "the owner's use of the GPU cannot be seen"
+		if reason := seen["GPUMeasurementReason"]; measured == boolValue(false) && reason.defined() {
+			why += ": " + reason.text
+		}
+		return false, true, why
+	}
+	switch {
+	case idle.less(60):
+		return false, true, fmt.Sprintf("the owner used the GPU %s s ago", idle)
+	case full.truth():
+		return false, false, "a program is full screen on Windows"
+	case idle.less(wait):
+		return false, false, fmt.Sprintf("the owner used the GPU %d min ago", idle.minutes())
+	}
+	return true, false, fmt.Sprintf("the owner has not used the GPU for %d min", idle.minutes())
 }
 
 // logLine is what the policy log is to say of a decision, or "" if its last
@@ -181,8 +229,8 @@ func environ() map[string]string {
 	return out
 }
 
-// output is what the startd reads: the watcher's values, the answer and why
-// and when, and a line of "-".
+// output is what the startd reads: the watcher's values, and the answer and
+// why and when.
 func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.Reason, now float64) string {
 	var b strings.Builder
 	for _, name := range fromWatch {
@@ -193,7 +241,7 @@ func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.R
 		texts = append(texts, r.Text)
 	}
 	fmt.Fprintf(&b, "HostDiskFreeMb = %d\nJobsMayStart = %s\nJobsMustLeave = %s\nOwnerBack = %s\n"+
-		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\nJobsDecidedAt = %d\n-\n",
+		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\nJobsDecidedAt = %d\n",
 		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), classAdString(d.why),
 		classAdString(strings.Join(blockedBy(leave, wait), ", ")), classAdString(strings.Join(texts, "; ")), decidedAt(now))
 	return b.String()
@@ -259,7 +307,8 @@ var (
 )
 
 // seenByWatch is what the watcher reports, with undefined for what is not
-// known. A report that is not fresh says nothing.
+// known. A report that is not fresh says nothing. GPUMeasurementReason, text,
+// is apart: it goes into GpuJobsReason.
 func seenByWatch(text string, fresh bool) map[string]value {
 	lines := map[string]string{}
 	if fresh {
@@ -283,6 +332,9 @@ func seenByWatch(text string, fresh bool) map[string]value {
 			f, _ := strconv.ParseFloat(text, 64)
 			out[name] = decimalValue(f)
 		}
+	}
+	if reason := strings.TrimSpace(lines["GPUMeasurementReason"]); reason != "" && reason != "undefined" {
+		out["GPUMeasurementReason"] = value{text: reason}
 	}
 	return out
 }

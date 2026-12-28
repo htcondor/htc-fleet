@@ -46,6 +46,8 @@ const (
 	Logs    = "/var/log/condor"         // HTCondor's logs, and those that logs forwards
 	Guard   = Shared + "/guard"         // the guard's report
 	Limits  = Local + "/limits"         // what evict takes from the settings
+	// GPUBroken is, in WSL, why the self-test dropped the GPU.
+	GPUBroken = Local + "/gpu-broken"
 	// CacheSocket is where clients reach the Pelican cache, if there is one.
 	// No other component may change what is above it, as Docker mounts it in
 	// jobs' containers.
@@ -247,13 +249,32 @@ func Read(path string) (string, bool) {
 }
 
 // GPUArgs are the options that give a job's container the GPU, if this
-// container has one.
-func GPUArgs() []string {
-	if _, err := os.Stat("/dev/nvidiactl"); err != nil {
+// container has one. Every job gets the NVIDIA driver's GPU. In WSL a job
+// gets the GPU that Windows lends only if HTC_EP_SHARE_GPU shares it and
+// HTCondor assigned it to the job, as other jobs share the machine.
+func GPUArgs(assigned bool) []string {
+	lent := assigned && WSLGPU() && GPUShared()
+	if !exists("/dev/nvidiactl") && !lent {
 		return nil
 	}
 	text, _ := Read(filepath.Join(Lib, "gpu-args"))
 	return strings.Fields(text)
+}
+
+// WSLGPU is whether this container has the GPU that Windows lends to WSL.
+// Docker adds /dev/dxg, and NVIDIA's libraries from /usr/lib/wsl, only for
+// that GPU; htc-zygote asks for it only where Windows' NVIDIA driver is.
+func WSLGPU() bool { return exists("/dev/dxg") }
+
+// GPUShared is whether HTC_EP_SHARE_GPU was true when this container
+// started; a change replaces the container.
+func GPUShared() bool { return sharesGPU(SavedLimits()) }
+
+func sharesGPU(limits map[string]string) bool { return strings.EqualFold(limits["SHARE_GPU"], "true") }
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // mostLog is the size at which a log that "logs" forwards is moved to
@@ -362,6 +383,7 @@ var settingKnobs = [][2]string{
 	{"ALLOW_NETS", "HTC_EP_ALLOWED_NETWORKS"},
 	{"OUTBOUND_CCB", "USE_OUTBOUND_CCB"},
 	{"KILL_FREE_MB", "HTC_EP_KILL_FREE_MEMORY"},
+	{"SHARE_GPU", "HTC_EP_SHARE_GPU"},
 }
 
 // Settings is what the programs take from the release's settings, by the
@@ -392,9 +414,9 @@ func settingsOf(found map[string]string) map[string]string {
 	return out
 }
 
-// SaveLimits keeps in Limits what evict, which looks every second, takes
-// from the settings. If the settings cannot be read, what was kept before
-// stays, and the error says why.
+// SaveLimits keeps in Limits what evict, which looks every second, and the
+// docker wrapper take from the settings. If the settings cannot be read, what
+// was kept before stays, and the error says why.
 func SaveLimits() error {
 	found, err := LoadSettings()
 	if err != nil {
@@ -405,7 +427,7 @@ func SaveLimits() error {
 
 func saveLimits(path string, found map[string]string) error {
 	var b strings.Builder
-	for _, name := range []string{"KILL_FREE_MB"} {
+	for _, name := range []string{"KILL_FREE_MB", "SHARE_GPU"} {
 		if v, ok := found[name]; ok {
 			fmt.Fprintf(&b, "%s = %s\n", name, v)
 		}
@@ -419,8 +441,10 @@ func saveLimits(path string, found map[string]string) error {
 var limitLine = regexp.MustCompile(`(?m)^([A-Z_]+) = (.*)$`)
 
 // SavedLimits is what SaveLimits kept, by name; empty if nothing was kept.
-func SavedLimits() map[string]string {
-	text, _ := Read(Limits)
+func SavedLimits() map[string]string { return savedLimits(Limits) }
+
+func savedLimits(path string) map[string]string {
+	text, _ := Read(path)
 	out := map[string]string{}
 	for _, m := range limitLine.FindAllStringSubmatch(text, -1) {
 		out[m[1]] = m[2]

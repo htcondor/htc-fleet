@@ -80,6 +80,7 @@ type wrapper struct {
 	setting     map[string]string
 	read        func(path string) (string, bool)
 	exists      func(path string) bool
+	gpuShared   func() bool // whether HTC_EP_SHARE_GPU shares the GPU that Windows lends
 	cacheSocket string
 	// fault is why no job may start at the moment, or "", for a setting of
 	// HTC_EP_JOB_NETWORK.
@@ -93,6 +94,7 @@ func Main(args []string) int {
 		setting:     htcep.Settings(),
 		read:        htcep.Read,
 		exists:      exists,
+		gpuShared:   htcep.GPUShared,
 		cacheSocket: htcep.CacheSocket,
 		fault:       machineFault,
 		sleep:       sleep,
@@ -367,7 +369,9 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 		return nil, err
 	}
 
-	out := append([]string{docker, "create"}, w.confinement(image == w.setting["IMAGE"])...)
+	// The starter passes the NVIDIA driver's devices to a job that has the GPU.
+	assigned := slices.Contains(found["--device"], "/dev/nvidiactl")
+	out := append([]string{docker, "create"}, w.confinement(image == w.setting["IMAGE"], assigned)...)
 	out = append(out, "--name="+name, "--network="+network, "--memory="+memory, "--memory-swap="+memory,
 		"--volume="+sandbox+":"+sandbox, "--workdir="+workdir, "--user="+uid+":"+gid)
 	if network == "chtc-vpn" {
@@ -434,8 +438,9 @@ func (w wrapper) apparmor() []string {
 
 var profile = regexp.MustCompile(`^(\S+) \((?:enforce|complain|kill|unconfined|prompt)\)$`)
 
-// confinement are the options that hold every job's container.
-func (w wrapper) confinement(forApptainer bool) []string {
+// confinement are the options that hold every job's container; assigned:
+// HTCondor gave the job the GPU.
+func (w wrapper) confinement(forApptainer, assigned bool) []string {
 	parent, _ := w.read(htcep.Local + "/cgroup-parent")
 	out := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
 		"--label=org.htcondorproject=True", "--label=" + label, "--pull=never", "--restart=no", "--ipc=private",
@@ -444,13 +449,14 @@ func (w wrapper) confinement(forApptainer bool) []string {
 		out = append(out, "--security-opt", "seccomp="+htcep.Lib+"/seccomp.json", "--device=/dev/fuse")
 		out = append(out, w.apparmor()...)
 	}
-	return append(out, w.gpuArgs()...)
+	return append(out, w.gpuArgs(assigned)...)
 }
 
 // gpuArgs are the options that give a job's container the GPU, if this
-// container has one.
-func (w wrapper) gpuArgs() []string {
-	if !w.exists("/dev/nvidiactl") {
+// container has one: as htcep.GPUArgs.
+func (w wrapper) gpuArgs(assigned bool) []string {
+	lent := assigned && w.exists("/dev/dxg") && w.gpuShared()
+	if !w.exists("/dev/nvidiactl") && !lent {
 		return nil
 	}
 	text, _ := w.read(htcep.Lib + "/gpu-args")

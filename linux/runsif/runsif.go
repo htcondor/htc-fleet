@@ -69,8 +69,12 @@ func jobAd(path string) (map[string]string, error) {
 // options.
 func apptainer(scratch, target string) []string {
 	command := []string{"apptainer", "-s", "exec", "--contain", "--ipc", "-W", scratch}
-	if _, err := os.Stat("/dev/nvidiactl"); err == nil {
+	if exists("/dev/nvidiactl") {
 		command = append(command, "--nv")
+	} else if exists("/dev/dxg") {
+		// The GPU that Windows lends to WSL, and its libraries from Windows,
+		// after the image's own. Not yet tried on WSL.
+		command = append(command, "--nv", "-B", "/dev/dxg", "-B", "/usr/lib/wsl", "--env", "APPEND_LD_LIBRARY_PATH=/usr/lib/wsl/lib")
 	}
 	if fi, err := os.Stat(cache); err == nil && fi.IsDir() && os.Getenv("HTC_EP_PELICAN_CACHE") != "" { // the docker wrapper's
 		command = append(command, "-B", cache)
@@ -79,6 +83,12 @@ func apptainer(scratch, target string) []string {
 		return append(command, "-B", scratch+":"+target, "--pwd", target, "-H", scratch+":"+target)
 	}
 	return append(command, "-B", scratch, "--pwd", scratch, "-H", scratch)
+}
+
+// exists is whether a path exists.
+var exists = func(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // works is whether a command in an image ends as it should.
@@ -142,7 +152,9 @@ func selfTest(scratch string) error {
 			}
 		}
 	}
-	gpu, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "nvidia-smi -L").Output()
+	gpu, err := exec.CommandContext(context.Background(), "/bin/sh", "-c",
+		// In WSL nvidia-smi may be only where Windows put it.
+		"nvidia-smi -L || /usr/lib/wsl/lib/nvidia-smi -L").Output()
 	if _, failed := errors.AsType[*exec.ExitError](err); err != nil && !failed {
 		return err
 	}

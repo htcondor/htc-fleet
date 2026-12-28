@@ -84,3 +84,20 @@ func TestAConfigurationThatCannotBeReadIsNotReady(t *testing.T) {
 		t.Errorf("waiting without a VPN: %q", why)
 	}
 }
+
+func TestWhetherTheGPUIsSharedIsKept(t *testing.T) {
+	// The docker wrapper and owner-probe read HTC_EP_SHARE_GPU as the
+	// container started.
+	for _, c := range []struct {
+		found map[string]string
+		want  bool
+	}{{map[string]string{}, false}, {map[string]string{"SHARE_GPU": "false"}, false}, {map[string]string{"SHARE_GPU": "true"}, true}} {
+		path := filepath.Join(t.TempDir(), "limits")
+		if err := saveLimits(path, c.found); err != nil {
+			t.Fatal(err)
+		}
+		if got := sharesGPU(savedLimits(path)); got != c.want {
+			t.Errorf("%v: %v", c.found, got)
+		}
+	}
+}

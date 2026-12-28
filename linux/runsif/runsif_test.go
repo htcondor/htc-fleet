@@ -16,6 +16,8 @@ package runsif
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +36,20 @@ func TestASIFJobGetsTheCacheOnlyWhereTheWrapperGaveIt(t *testing.T) {
 		if found != want {
 			t.Errorf("%q: %q", value, command)
 		}
+	}
+}
+
+func TestASIFJobOnWSLKeepsTheImagesLibraryPath(t *testing.T) {
+	was := exists
+	exists = func(p string) bool { return p == "/dev/dxg" }
+	defer func() { exists = was }()
+	command := apptainer("/s", "")
+	i := slices.Index(command, "--env")
+	if i < 0 || command[i+1] != "APPEND_LD_LIBRARY_PATH=/usr/lib/wsl/lib" || !slices.Contains(command, "--nv") {
+		t.Errorf("%q", command)
+	}
+	if slices.ContainsFunc(command, func(a string) bool { return strings.HasPrefix(a, "LD_LIBRARY_PATH") }) {
+		t.Errorf("it would replace the image's: %q", command)
 	}
 }
 

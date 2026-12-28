@@ -313,19 +313,28 @@ func windowsOwnerOf(t *testing.T, text *string, wsl bool) []field {
 
 func s(v string) *string { return &v }
 
+// noGPU are the GPU's values that a report without them gives.
+func noGPU() []field {
+	out := []field{}
+	for _, f := range gpuFields {
+		out = append(out, field{f.name, nil})
+	}
+	return out
+}
+
 func TestWindowsOwner(t *testing.T) {
 	if got := windowsOwnerOf(t, nil, false); got != nil {
 		t.Errorf("not WSL: %v", got)
 	}
-	unknown := []field{{"OwnerIdleSeconds", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil}, {"NetworkMetered", nil}}
+	unknown := append([]field{{"OwnerIdleSeconds", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil}, {"NetworkMetered", nil}}, noGPU()...)
 	for _, c := range []struct {
 		text *string
 		want []field
 	}{
 		{s("OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nNetworkMetered = True\nSessions = 1\nTime = 95.5\n"),
-			[]field{{"OwnerIdleSeconds", int64(600)}, {"OwnerLoad", 0.25}, {"OwnerOnBattery", false}, {"NetworkMetered", true}}},
+			append([]field{{"OwnerIdleSeconds", int64(600)}, {"OwnerLoad", 0.25}, {"OwnerOnBattery", false}, {"NetworkMetered", true}}, noGPU()...)},
 		{s("OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"),
-			[]field{{"OwnerIdleSeconds", int64(0)}, {"OwnerLoad", nil}, {"OwnerOnBattery", true}, {"NetworkMetered", nil}}},
+			append([]field{{"OwnerIdleSeconds", int64(0)}, {"OwnerLoad", nil}, {"OwnerOnBattery", true}, {"NetworkMetered", nil}}, noGPU()...)},
 		// Missing, old or from the future is unknown.
 		{nil, unknown}, {s("OwnerIdleSeconds = 600\nTime = 80\n"), unknown}, {s("OwnerIdleSeconds = 600\nTime = 101\n"), unknown},
 		{s("OwnerIdleSeconds = 600\n"), unknown}, {s("OwnerIdleSeconds = 600\nTime = soon\n"), unknown},
@@ -444,6 +453,47 @@ func TestUnknowns(t *testing.T) {
 	got := unknowns([]field{{"OwnerPaused", true}, {"OwnerLoad", nil}, {"HostUtcOffset", nil}, {"Time", "5"}})
 	if !reflect.DeepEqual(got, []string{"HostUtcOffset", "OwnerLoad"}) {
 		t.Errorf("%v", got)
+	}
+	// A PC that lends no GPU does not log the GPU's values as unknown.
+	fields := append([]field{{"OwnerIdleSeconds", int64(5)}, {"OwnerLoad", nil}}, noGPU()...)
+	fields[3].value = false // GPUMeasurementOK
+	if got := unknowns(fields); !reflect.DeepEqual(got, []string{"OwnerLoad"}) {
+		t.Errorf("no GPU: %v", got)
+	}
+	fields[2].value, fields[3].value = int64(5), true // OwnerGPUIdleSeconds
+	got = unknowns(fields)
+	if !slices.Contains(got, "OwnerFullScreen") || slices.Contains(got, "OwnerGPUIdleSeconds") {
+		t.Errorf("measured: %v", got)
+	}
+}
+
+// What htc-wsl reports of the owner's use of the GPU flows through.
+func TestTheOwnersUseOfTheGPU(t *testing.T) {
+	const base = "OwnerIdleSeconds = 600\nTime = 99\n"
+	gpu := func(text string) map[string]any {
+		out := map[string]any{}
+		for _, f := range windowsOwnerOf(t, s(base+text), true)[4:] {
+			out[f.name] = f.value
+		}
+		return out
+	}
+	got := gpu("GPUMeasurementOK = True\nOwnerGPUIdleSeconds = 1834\nOwnerFullScreen = False\nGPUTotalMemoryMB = 12288\n" +
+		"OwnerGPULoad = 0.07\nOwnerGPULoadPeak = 0.31\nOwnerGPUVideoLoad = 0.00\nOwnerGPUMemoryMB = 612\nFleetGPUMemoryMB = 3000\n")
+	want := map[string]any{"OwnerGPUIdleSeconds": int64(1834), "GPUMeasurementOK": true, "GPUMeasurementReason": nil,
+		"OwnerFullScreen": false, "OwnerGPULoad": 0.07, "OwnerGPULoadPeak": 0.31, "OwnerGPUVideoLoad": 0.0,
+		"OwnerGPUMemoryMB": int64(612), "FleetGPUMemoryMB": int64(3000), "GPUTotalMemoryMB": int64(12288)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("measured: %v", got)
+	}
+	got = gpu("GPUMeasurementOK = False\nGPUMeasurementReason = the PC has no NVIDIA GPU\n")
+	if got["GPUMeasurementOK"] != false || got["GPUMeasurementReason"] != "the PC has no NVIDIA GPU" || got["OwnerGPUIdleSeconds"] != nil {
+		t.Errorf("not measured: %v", got)
+	}
+	for _, text := range []string{"OwnerGPUIdleSeconds = -1\nGPUMeasurementOK = true\nOwnerFullScreen = yes\n", ""} {
+		got = gpu(text)
+		if got["OwnerGPUIdleSeconds"] != nil || got["GPUMeasurementOK"] != nil || got["OwnerFullScreen"] != nil {
+			t.Errorf("%q: %v", text, got)
+		}
 	}
 }
 

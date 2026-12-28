@@ -503,8 +503,8 @@ func TestAnOldReportSaysNothing(t *testing.T) {
 		fresh bool
 		want  []value
 	}{
-		{true, []value{boolValue(false), wholeValue(70), none, decimalValue(0.1), none, none, none, none}},
-		{false, []value{none, none, none, none, none, none, none, none}},
+		{true, []value{boolValue(false), wholeValue(70), none, decimalValue(0.1), none, none, none, none, none, none, none}},
+		{false, []value{none, none, none, none, none, none, none, none, none, none, none}},
 	} {
 		got := seenByWatch(text, c.fresh)
 		for i, name := range fromWatch {
@@ -521,10 +521,11 @@ func TestOutput(t *testing.T) {
 	leave, wait := a.reasons(t, s)
 	got := output(s, a.disk, a.decide(t, s), leave, wait, 1766340000.5)
 	want := "OwnerPaused = False\nOwnerIdleSeconds = 120\nOwnerGpuProcs = 0\nOwnerLoad = 0.5\nHostMemAvailableMb = 5000\n" +
-		"OwnerOnBattery = undefined\nNetworkMetered = undefined\nHostUtcOffset = -21600\nHostDiskFreeMb = 5000\n" +
+		"OwnerOnBattery = undefined\nNetworkMetered = undefined\nHostUtcOffset = -21600\nOwnerGPUIdleSeconds = undefined\n" +
+		"GPUMeasurementOK = undefined\nOwnerFullScreen = undefined\nHostDiskFreeMb = 5000\n" +
 		"JobsMayStart = False\nJobsMustLeave = False\nOwnerBack = False\nJobsMustDie = False\n" +
 		"JobsReason = \"the owner was active 2 min ago\"\nJobsBlockedBy = \"owner\"\n" +
-		"JobsBlockedReason = \"the owner was active 2 min ago\"\nJobsDecidedAt = 1766340000\n-\n"
+		"JobsBlockedReason = \"the owner was active 2 min ago\"\nJobsDecidedAt = 1766340000\n"
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
@@ -563,7 +564,8 @@ func TestAnswer(t *testing.T) {
 		now:   at(0, 12, 0, cst),
 	}
 	out, d, err := answer(in)
-	if err != nil || !d.mayStart || !strings.Contains(out, "JobsMayStart = True\n") {
+	if err != nil || !d.mayStart || !strings.Contains(out, "JobsMayStart = True\n") || !strings.HasSuffix(out, "\n-\n") ||
+		strings.Contains(out, "GpuJobs") {
 		t.Errorf("%q, %+v, %v", out, d, err)
 	}
 	in.vpn = "Connected = True\n"
@@ -685,5 +687,110 @@ func TestAFaultThatCannotBeToldKeepsTheLastAnswerForAWhile(t *testing.T) {
 	}
 	if got := steadyFault(filepath.Join(t.TempDir(), "missing", "fault"), slow, false, 0); got != slow {
 		t.Errorf("without a place to keep it: %q", got)
+	}
+}
+
+// gpuSeen is Windows' report of an owner who leaves the GPU alone.
+func gpuSeen(changes map[string]value) map[string]value {
+	out := map[string]value{"OwnerGPUIdleSeconds": wholeValue(5000), "GPUMeasurementOK": boolValue(true),
+		"OwnerFullScreen": boolValue(false)}
+	for k, v := range changes {
+		out[k] = v
+	}
+	return out
+}
+
+type gpuAnswer struct {
+	start, leave bool
+	why          string
+}
+
+func gpuJobsOf(seen map[string]value, limits map[string]string, broken string) gpuAnswer {
+	start, leave, why := gpuJobs(seen, limits, broken)
+	return gpuAnswer{start, leave, why}
+}
+
+// In WSL, jobs with the GPU that Windows lends wait for Windows to say the
+// owner leaves it free. What cannot be seen counts as use.
+func TestWhatCannotBeSeenOfTheGPUCountsAsUse(t *testing.T) {
+	limits := map[string]string{"IDLE_SECONDS": "900"}
+	unseen := gpuAnswer{false, true, "the owner's use of the GPU cannot be seen"}
+	for _, change := range []map[string]value{
+		{"OwnerGPUIdleSeconds": none, "GPUMeasurementOK": none, "OwnerFullScreen": none},
+		{"GPUMeasurementOK": none}, {"GPUMeasurementOK": boolValue(false)}, {"OwnerGPUIdleSeconds": none},
+		{"OwnerFullScreen": none},
+	} {
+		if got := gpuJobsOf(gpuSeen(change), limits, ""); got != unseen {
+			t.Errorf("%v: %+v", change, got)
+		}
+	}
+	seen := gpuSeen(map[string]value{"GPUMeasurementOK": boolValue(false), "GPUMeasurementReason": {text: "the PC has 2 NVIDIA GPUs"}})
+	if got := gpuJobsOf(seen, limits, ""); got != (gpuAnswer{false, true, "the owner's use of the GPU cannot be seen: the PC has 2 NVIDIA GPUs"}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestTheOwnersUseOfTheGPU(t *testing.T) {
+	limits := map[string]string{"IDLE_SECONDS": "900"}
+	for _, c := range []struct {
+		idle int64
+		want gpuAnswer
+	}{
+		{10, gpuAnswer{false, true, "the owner used the GPU 10 s ago"}},
+		{59, gpuAnswer{false, true, "the owner used the GPU 59 s ago"}},
+		{60, gpuAnswer{false, false, "the owner used the GPU 1 min ago"}},
+		{899, gpuAnswer{false, false, "the owner used the GPU 14 min ago"}},
+		{900, gpuAnswer{true, false, "the owner has not used the GPU for 15 min"}},
+	} {
+		if got := gpuJobsOf(gpuSeen(map[string]value{"OwnerGPUIdleSeconds": wholeValue(c.idle)}), limits, ""); got != c.want {
+			t.Errorf("%d: %+v", c.idle, got)
+		}
+	}
+	if got := gpuJobsOf(gpuSeen(nil), map[string]string{}, ""); got.start || !got.leave {
+		t.Errorf("not configured: %+v", got)
+	}
+	// A program full screen keeps jobs with the GPU from starting; htc-wsl's
+	// idle time, which it resets, makes them leave.
+	if got := gpuJobsOf(gpuSeen(map[string]value{"OwnerFullScreen": boolValue(true)}), limits, ""); got != (gpuAnswer{false, false, "a program is full screen on Windows"}) {
+		t.Errorf("full screen: %+v", got)
+	}
+	if got := gpuJobsOf(gpuSeen(nil), limits, "a job's container does not see the GPU"); got != (gpuAnswer{false, true, "a job's container does not see the GPU"}) {
+		t.Errorf("dropped: %+v", got)
+	}
+}
+
+func TestOnlyWhereTheGPUIsSharedDoJobsWithItWait(t *testing.T) {
+	in := inputs{
+		seen: away(map[string]value{"OwnerIdleSeconds": wholeValue(4000)}), disk: 5000,
+		env:   testLimits("JOB_NETWORK", "none"),
+		fault: func(string) string { return "" },
+		now:   at(0, 12, 0, cst),
+	}
+	out, _, err := answer(in)
+	if err != nil || strings.Contains(out, "GpuJobs") || !strings.HasSuffix(out, "\n-\n") {
+		t.Errorf("not shared: %q, %v", out, err)
+	}
+	in.gpu = true
+	out, _, _ = answer(in)
+	if !strings.HasSuffix(out, "GpuJobsMayStart = False\nGpuJobsMustLeave = True\nGpuJobsReason = \"the owner's use of the GPU cannot be seen\"\n-\n") ||
+		!strings.Contains(out, "JobsMayStart = True\n") {
+		t.Errorf("jobs without the GPU run: %q", out)
+	}
+	report := "OwnerGPUIdleSeconds = 1000\nGPUMeasurementOK = False\nGPUMeasurementReason = a \"quoted\" \\ reason\nTime = 1\n"
+	in.seen = seenByWatch(report, true)
+	out, _, _ = answer(in)
+	if !strings.Contains(out, "\nGpuJobsReason = \"the owner's use of the GPU cannot be seen: a 'quoted' / reason\"\n") ||
+		strings.Contains(out, "GPUMeasurementReason") {
+		t.Errorf("Windows says why: %q", out)
+	}
+	in.seen = seenByWatch("OwnerGPUIdleSeconds = 1000\nGPUMeasurementOK = True\nOwnerFullScreen = False\n", true)
+	out, _, _ = answer(in)
+	if !strings.Contains(out, "GpuJobsMayStart = True\nGpuJobsMustLeave = False\n") || !strings.Contains(out, "\nOwnerFullScreen = False\n") {
+		t.Errorf("free: %q", out)
+	}
+	in.broken = "a job's container does not see the GPU"
+	out, _, _ = answer(in)
+	if !strings.Contains(out, "GpuJobsMayStart = False\nGpuJobsMustLeave = True\nGpuJobsReason = \"a job's container does not see the GPU\"\n") {
+		t.Errorf("dropped: %q", out)
 	}
 }

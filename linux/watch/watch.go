@@ -22,7 +22,9 @@
 // In WSL the owner is on Windows, whose report, /run/htc-wsl/owner, says how
 // long they have been idle, how busy they keep the processors, whether the PC
 // runs on its battery, and whether its network is metered. Elsewhere
-// htc-zygote says whether the network is metered.
+// htc-zygote says whether the network is metered. nvidia-smi in WSL cannot
+// see Windows' processes, so the owner's use of a GPU that Windows lends is
+// for Windows to report too: gpuFields.
 //
 // HostUtcOffset is the machine's time zone now, in seconds east of UTC, from
 // the copy of /etc/localtime that htc-zygote keeps.
@@ -612,6 +614,62 @@ var (
 	windowsLoad  = regexp.MustCompile(`^\d+(\.\d+)?$`)
 )
 
+// A kind is how a value of Windows' report reads.
+type kind int
+
+const (
+	whole kind = iota
+	fraction
+	flag
+	words
+)
+
+// A windowsField is a value of Windows' report, and how it reads.
+type windowsField struct {
+	name string
+	kind kind
+}
+
+// gpuFields are what htc-wsl reports of the owner's use of the GPU that
+// Windows lends, and how each reads. Without GPUMeasurementOK = True the rest
+// may be missing, and GPUMeasurementReason says why.
+var gpuFields = []windowsField{
+	{"OwnerGPUIdleSeconds", whole}, {"GPUMeasurementOK", flag}, {"GPUMeasurementReason", words},
+	{"OwnerFullScreen", flag}, {"OwnerGPULoad", fraction}, {"OwnerGPULoadPeak", fraction},
+	{"OwnerGPUVideoLoad", fraction}, {"OwnerGPUMemoryMB", whole}, {"FleetGPUMemoryMB", whole},
+	{"GPUTotalMemoryMB", whole},
+}
+
+// windowsFields are all that watch takes from Windows' report.
+var windowsFields = append([]windowsField{{"OwnerIdleSeconds", whole}, {"OwnerLoad", fraction}, {"OwnerOnBattery", flag}, {"NetworkMetered", flag}}, gpuFields...)
+
+// parse is a value of Windows' report, or nil if it is missing or not of its
+// kind.
+func parse(k kind, s string) any {
+	switch k {
+	case whole:
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && windowsWhole.MatchString(s) {
+			return n
+		}
+	case fraction:
+		if f, err := strconv.ParseFloat(s, 64); windowsLoad.MatchString(s) && (err == nil || math.IsInf(f, 0)) {
+			return f
+		}
+	case flag:
+		switch s {
+		case "True":
+			return true
+		case "False":
+			return false
+		}
+	case words:
+		if s != "" && s != "undefined" {
+			return s
+		}
+	}
+	return nil
+}
+
 // windowsOwner is, in WSL, what Windows says of its owner; nil elsewhere. A
 // report that is missing or old leaves everything unknown.
 func windowsOwner(now float64) []field {
@@ -622,31 +680,15 @@ func windowsOwner(now float64) []field {
 	for _, m := range windowsLine.FindAllStringSubmatch(read(windows), -1) {
 		values[m[1]] = m[2]
 	}
-	out := []field{{"OwnerIdleSeconds", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil}, {"NetworkMetered", nil}}
 	t, err := strconv.ParseFloat(values["Time"], 64)
-	if err != nil || !(0 <= now-t && now-t < fresh) {
-		return out
-	}
-	if idle := values["OwnerIdleSeconds"]; windowsWhole.MatchString(idle) {
-		if n, err := strconv.ParseInt(idle, 10, 64); err == nil {
-			out[0].value = n
+	current := err == nil && 0 <= now-t && now-t < fresh
+	out := make([]field, len(windowsFields))
+	for i, f := range windowsFields {
+		out[i].name = f.name
+		if current {
+			out[i].value = parse(f.kind, values[f.name])
 		}
 	}
-	if l := values["OwnerLoad"]; windowsLoad.MatchString(l) {
-		if f, err := strconv.ParseFloat(l, 64); err == nil || math.IsInf(f, 0) {
-			out[1].value = f
-		}
-	}
-	flag := func(s string) any {
-		switch s {
-		case "True":
-			return true
-		case "False":
-			return false
-		}
-		return nil
-	}
-	out[2].value, out[3].value = flag(values["OwnerOnBattery"]), flag(values["NetworkMetered"])
 	return out
 }
 
@@ -795,8 +837,9 @@ func Main([]string) int {
 				{"NetworkMetered", metered(agent)},
 			}
 		} else {
-			// Windows' GPUs are not lent, and nobody but the jobs uses the
-			// distribution.
+			// Nobody but the jobs uses the distribution, and nvidia-smi here
+			// cannot see the owner on Windows: their use of the GPU comes in
+			// Windows' report.
 			fields = append([]field{{"OwnerPaused", paused(agent)}, {"OwnerGpuProcs", int64(0)}}, w...)
 		}
 		var mem, offset any
@@ -827,10 +870,13 @@ func Main([]string) int {
 }
 
 // unknowns are the names of the values that are not known, in order.
+// Without a measurement of the GPU, GPUMeasurementReason says why, and its
+// values are left out.
 func unknowns(fields []field) []string {
+	gpuOff := get(fields, "GPUMeasurementOK") != true
 	out := []string{}
 	for _, f := range fields {
-		if f.value == nil {
+		if f.value == nil && !(gpuOff && slices.ContainsFunc(gpuFields, func(g windowsField) bool { return g.name == f.name })) {
 			out = append(out, f.name)
 		}
 	}

@@ -171,13 +171,13 @@ func addWSL(r *release.Release) error {
 	for _, c := range p[1:] {
 		c.Mounts = append(c.Mounts, release.Mount{Type: "bind", Source: "/run/htc-wsl", Target: "/run/htc-wsl", ReadOnly: true})
 	}
-	for i := range r.Components {
-		c := &r.Components[i]
-		c.GPUs = false
-		if c.DockerJobs != nil {
-			c.DockerJobs.GPUs = false
-			c.DockerJobs.Env = nil
-		}
+	// watch asks nvidia-smi about the owner, who is on Windows, out of its
+	// sight.
+	p[2].GPUs = false
+	r.Variables["HTC_EP_SHARE_GPU"] = release.Variable{
+		Type: "bool", Default: ptr("false"),
+		Description: "Whether jobs may use the NVIDIA GPU that Windows lends, if it lends one. A job that asks for it " +
+			"starts only while Windows reports that the owner leaves the GPU free. Jobs that ask for no GPU run either way.",
 	}
 	return nil
 }

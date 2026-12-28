@@ -49,7 +49,7 @@ func testWrapper(setting map[string]string, files map[string]string) wrapper {
 		files = cgroupOnly
 	}
 	return wrapper{setting: setting, read: reading(files), exists: func(string) bool { return false },
-		cacheSocket: htcep.CacheSocket}
+		gpuShared: func() bool { return false }, cacheSocket: htcep.CacheSocket}
 }
 
 func with(args ...[]string) []string { return slices.Concat(args...) }
@@ -336,7 +336,7 @@ func gpuOptions(device bool) []string {
 	w.read = func(string) (string, bool) {
 		return "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n", true
 	}
-	return w.confinement(false)
+	return w.confinement(false, false)
 }
 
 func TestAJobGetsTheGPUOfItsExecutionPoint(t *testing.T) {
@@ -348,6 +348,49 @@ func TestAJobGetsTheGPUOfItsExecutionPoint(t *testing.T) {
 func TestWithoutAGPUAJobAsksForNone(t *testing.T) {
 	if slices.Contains(gpuOptions(false), "--gpus") {
 		t.Error("a GPU")
+	}
+}
+
+// wslCreate is the docker command for a job in WSL, where /dev/dxg is if dxg,
+// and HTC_EP_SHARE_GPU is shared.
+func wslCreate(t *testing.T, args []string, dxg, shared bool) []string {
+	t.Helper()
+	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
+	w.exists = func(p string) bool { return dxg && p == "/dev/dxg" }
+	w.gpuShared = func() bool { return shared }
+	out, err := w.createCommand(args)
+	if err != nil {
+		t.Fatalf("refused %q: %v", args, err)
+	}
+	return out
+}
+
+// In WSL, the GPU that Windows lends goes only to a job that HTCondor
+// assigned it to, and only where the owner shares it.
+func TestInWSLOnlyAJobWithTheGPUGetsIt(t *testing.T) {
+	var without []string
+	for i := 0; i < len(starter); i++ {
+		if starter[i] == "--device" {
+			i++
+			continue
+		}
+		without = append(without, starter[i])
+	}
+	for _, c := range []struct {
+		args        []string
+		dxg, shared bool
+		want        bool
+	}{
+		{starter, true, true, true},
+		{without, true, true, false},
+		{starter, true, false, false},
+		{starter, false, true, false},
+	} {
+		got := wslCreate(t, with(c.args, []string{"alpine", "x"}), c.dxg, c.shared)
+		if slices.Contains(got, "--gpus") != c.want {
+			t.Errorf("dxg %v, shared %v, assigned %v: %q", c.dxg, c.shared, len(c.args) == len(starter), got)
+		}
 	}
 }
 

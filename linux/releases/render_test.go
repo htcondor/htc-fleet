@@ -272,18 +272,10 @@ func TestWhatJobsContainersMayHave(t *testing.T) {
 		if readFile(t, filepath.Join(out, "seccomp.json")) != readFile(t, "../files/seccomp.json") {
 			t.Errorf("%v: not the profile that the wrapper names", flags)
 		}
-		if slices.Contains(flags, "--wsl") {
-			for _, k := range []string{"gpus", "env"} {
-				if _, ok := jobs[k]; ok {
-					t.Errorf("%v: jobs have %s", flags, k)
-				}
-			}
-		} else {
-			if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
-				t.Errorf("%v: no GPUs", flags)
-			}
-			eq(t, jobs["env"], []string{gpuArgs[slices.Index(gpuArgs, "--env")+1]}, flags)
+		if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
+			t.Errorf("%v: no GPUs", flags)
 		}
+		eq(t, jobs["env"], []string{gpuArgs[slices.Index(gpuArgs, "--env")+1]}, flags)
 	}
 }
 
@@ -317,7 +309,11 @@ func TestTheWSLReleases(t *testing.T) {
 	}{{[]string{"--wsl"}, "chtc-wsl"}, {[]string{"--wsl", "--vpn"}, "chtc-wsl-vpn"}} {
 		_, rel := write(t, testImages[0], c.flags...)
 		eq(t, rel["name"], c.name)
-		eq(t, having(rel, func(c m) bool { return truth(c["gpus"]) }), []string{}, c.flags)
+		eq(t, having(rel, func(c m) bool { return truth(c["gpus"]) }), []string{"ep"}, c.flags)
+		share := obj(obj(rel["variables"])["HTC_EP_SHARE_GPU"])
+		if share["type"] != "bool" || share["default"] != "false" || share["reload"] != nil {
+			t.Errorf("%v: HTC_EP_SHARE_GPU %v: the startd counts GPUs only as it starts", c.flags, share)
+		}
 		for _, part := range []string{"guard", "watch"} {
 			var windows []any
 			for _, mount := range list(component(rel, part)["mounts"]) {
@@ -351,8 +347,34 @@ func TestTheWSLReleases(t *testing.T) {
 		last = append(last, "condor.d/90-release.conf")
 		eq(t, paths[len(paths)-len(last):], last, c.flags)
 	}
-	if _, rel := write(t, testImages[0]); rel["host"] != nil {
+	_, spark := write(t, testImages[0])
+	if spark["host"] != nil {
 		t.Error("chtc-spark has a host")
+	}
+	if _, ok := obj(spark["variables"])["HTC_EP_SHARE_GPU"]; ok {
+		t.Error("chtc-spark has HTC_EP_SHARE_GPU")
+	}
+}
+
+// The Spark's policy is untouched; a PC runs jobs without the GPU too, and
+// jobs with it only as owner-probe allows.
+func TestTheWSLReleasesGPU(t *testing.T) {
+	out, _ := write(t, testImages[0], "--wsl")
+	text := readFile(t, filepath.Join(out, "ep.wsl.conf"))
+	for _, want := range []string{
+		"if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nelif $(HTC_EP_GPU_BROKEN:false)\n    STARTD_DETECT_GPUS = false\nendif\n",
+		"\nWantsThisMachine = (TARGET.is_resumable ?: False)\n",
+		"\nSTART = ($(START)) && ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\n",
+		"\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False)\n",
+		// A drain does not keep a job with the GPU beside the owner.
+		"\nMaxJobRetirementTime = ifThenElse((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False, 0, $(MaxJobRetirementTime))\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ep.wsl.conf has no %q", want)
+		}
+	}
+	if !strings.Contains(readFile(t, "../release/ep.policy.conf"), "((TARGET.RequestGPUs ?: 0) > 0 || (MY.TotalGPUs ?: 0) == 0))") {
+		t.Error("the Spark's policy changed")
 	}
 }
 
@@ -379,7 +401,8 @@ func TestTheWSLReleasesMemory(t *testing.T) {
 		}
 	}
 	lines := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSuffix(readFile(t, filepath.Join(out, "ep.wsl.conf")), "\n"), "\n") {
+	memoryPart, _, _ := strings.Cut(readFile(t, filepath.Join(out, "ep.wsl.conf")), "\n\n")
+	for _, line := range strings.Split(memoryPart, "\n") {
 		if line[0] != '#' {
 			name, value, _ := strings.Cut(line, " = ")
 			lines[name] = value

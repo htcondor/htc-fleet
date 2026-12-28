@@ -20,8 +20,9 @@
 // adds the vpn component, the network it drives and a broker in the
 // execution point, and puts the cache on that network. With WSL it is
 // chtc-wsl, or chtc-wsl-vpn, for the htc-fleet distribution on Windows: the
-// owner and Windows' networks come from htc-wsl, through /run/htc-wsl, and
-// there are no GPUs.
+// owner and Windows' networks come from htc-wsl, through /run/htc-wsl. The
+// NVIDIA GPU that Windows may lend to WSL goes to jobs only where
+// HTC_EP_SHARE_GPU is true, and the machine runs jobs that ask for no GPU too.
 //
 // With Mac it is chtc-mac, from release/mac.json, for Apple-silicon Macs with
 // the htc-mac package: two processes of the package, and no image.
