@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -170,10 +171,12 @@ func (p *intParser) sum() (int64, error) {
 	for op := p.peek(); err == nil && (op == '+' || op == '-'); op = p.peek() {
 		p.s = p.s[1:]
 		var w int64
-		if w, err = p.product(); op == '-' {
-			w = -w
+		if w, err = p.product(); err == nil && op == '-' {
+			w, err = negate(w)
 		}
-		v += w
+		if err == nil {
+			v, err = add(v, w)
+		}
 	}
 	return v, err
 }
@@ -184,10 +187,37 @@ func (p *intParser) product() (int64, error) {
 	for err == nil && p.peek() == '*' {
 		p.s = p.s[1:]
 		var w int64
-		w, err = p.unary()
-		v *= w
+		if w, err = p.unary(); err == nil {
+			v, err = multiply(v, w)
+		}
 	}
 	return v, err
+}
+
+var errRange = errors.New("out of range")
+
+func negate(v int64) (int64, error) {
+	if v == math.MinInt64 {
+		return 0, errRange
+	}
+	return -v, nil
+}
+
+func add(a, b int64) (int64, error) {
+	if b > 0 && a > math.MaxInt64-b || b < 0 && a < math.MinInt64-b {
+		return 0, errRange
+	}
+	return a + b, nil
+}
+
+func multiply(a, b int64) (int64, error) {
+	if a == 0 || b == 0 {
+		return 0, nil
+	}
+	if c := a * b; c/b == a && (a != -1 || b != math.MinInt64) && (b != -1 || a != math.MinInt64) {
+		return c, nil
+	}
+	return 0, errRange
 }
 
 // unary is "-" unary, a sum in parentheses, or a whole number.
@@ -196,7 +226,10 @@ func (p *intParser) unary() (int64, error) {
 	case c == '-':
 		p.s = p.s[1:]
 		v, err := p.unary()
-		return -v, err
+		if err != nil {
+			return 0, err
+		}
+		return negate(v)
 	case c == '(':
 		p.s = p.s[1:]
 		v, err := p.sum()
