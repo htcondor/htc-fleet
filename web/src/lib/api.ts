@@ -731,6 +731,7 @@ export interface Updates {
   offered: number;
   package: number;
   off: number;
+  no_package: number;
   failing: Impact[];
 }
 

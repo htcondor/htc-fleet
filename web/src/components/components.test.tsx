@@ -14,13 +14,17 @@ vi.mock('next/navigation', () => ({ usePathname: () => nav.path, useSearchParams
 describe('UpdateStatus', () => {
   const u: Updates = {
     version: '1.2.0', digest: 'd', offer: true, only_profiles: [], spread: '24h0m0s', stop_after: 3, stopped_at: null,
-    current: 7, behind: 3, offered: 1, package: 1, off: 1, failing: [],
+    current: 7, behind: 3, offered: 1, package: 1, off: 1, no_package: 0, failing: [],
   };
   const props = { onResume: vi.fn(), pending: false, error: null };
   it('counts the machines behind', () => {
     render(<UpdateStatus {...props} updates={u} />);
     expect(screen.getByText(/3 of 10 machines are behind/)).toBeVisible();
     expect(screen.getByText(/rolls out over 1 day/)).toBeVisible();
+  });
+  it('counts the Macs that wait for a Mac package', () => {
+    render(<UpdateStatus {...props} updates={{ ...u, offered: 0, no_package: 1 }} />);
+    expect(screen.getByText('1 Mac waiting for a version with a Mac package; this one has none')).toBeVisible();
   });
   it('says why there is none', () => {
     render(<UpdateStatus {...props} updates={{ ...u, problem: 'update.json is missing' }} />);

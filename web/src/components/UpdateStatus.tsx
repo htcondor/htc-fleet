@@ -28,11 +28,12 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
         Current version: <strong className="break-all">{u.version}</strong>.{' '}
         {u.behind === 0 ? 'All machines are up to date.' : `${u.behind} of ${count(u.behind + u.current, 'machine')} ${u.behind === 1 ? 'is' : 'are'} behind.`}
       </p>
-      {u.behind > 0 && (u.offered > 0 || u.package > 0 || u.off > 0) && (
+      {u.behind > 0 && (u.offered > 0 || u.package > 0 || u.off > 0 || u.no_package > 0) && (
         <ul className="list-disc pl-5">
           {u.offered > 0 && <li>{count(u.offered, 'machine')} offered the update</li>}
           {u.package > 0 && <li>{count(u.package, 'machine')} updated by a package manager</li>}
           {u.off > 0 && <li>{count(u.off, 'machine')} with updates turned off by the owner</li>}
+          {u.no_package > 0 && <li>{count(u.no_package, 'Mac')} waiting for a version with a Mac package; this one has none</li>}
         </ul>
       )}
       {!u.offer ? (

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
@@ -21,16 +22,26 @@ const macPackageBody = "the Mac package of v2"
 
 // withMacUpdate puts a build, the Mac package and their signed update in the
 // service's directory.
-func withMacUpdate(f *fleet) {
+func withMacUpdate(f *fleet) { macUpdate(f, true) }
+
+// withoutMacPackage is withMacUpdate for an update whose signed package list
+// has no Mac package, as when signing it did not finish.
+func withoutMacPackage(f *fleet) { macUpdate(f, false) }
+
+func macUpdate(f *fleet, mac bool) {
 	f.cfg.ZygoteDir = f.t.TempDir()
 	build := []byte("build v2")
 	sumOf := func(b []byte) string {
 		s := sha256.Sum256(b)
 		return hex.EncodeToString(s[:])
 	}
+	packages := map[string]string{release.LinuxPackage(release.Deb, "v2", "arm64"): sumOf([]byte("a deb"))}
+	if mac {
+		packages = map[string]string{release.MacPackage("v2"): sumOf([]byte(macPackageBody))}
+	}
 	u, err := release.SignUpdateFile(&release.Update{Format: release.Format, Version: "v2", Epoch: 1,
 		Builds: map[string]string{"linux/arm64": sumOf(build)}},
-		map[string]string{release.MacPackage("v2"): sumOf([]byte(macPackageBody))}, f.key)
+		packages, f.key)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -203,7 +214,7 @@ func TestAutoUpdateLinuxRollout(t *testing.T) {
 		return h
 	}
 	all := func(string) bool { return true }
-	if free, queue, total := f.srv.updateQueue(hosts(), st.update.Digest, all); len(free) != 0 || len(queue) != 0 || total != 0 {
+	if free, queue, total := f.srv.updateQueue(hosts(), st.update, all); len(free) != 0 || len(queue) != 0 || total != 0 {
 		t.Errorf("before: %q %q %d", free, queue, total)
 	}
 
@@ -214,7 +225,7 @@ func TestAutoUpdateLinuxRollout(t *testing.T) {
 	if m := olive.machine(pc.Token.HostID); !strings.Contains(m.Agent.Text, "does not update itself yet") {
 		t.Errorf("before the machine took it up: %q", m.Agent.Text)
 	}
-	if free, queue, total := f.srv.updateQueue(hosts(), st.update.Digest, all); len(free) != 0 || len(queue) != 1 || queue[0] != pc.Token.HostID || total != 1 {
+	if free, queue, total := f.srv.updateQueue(hosts(), st.update, all); len(free) != 0 || len(queue) != 1 || queue[0] != pc.Token.HostID || total != 1 {
 		t.Errorf("not in the queue: %q %q %d", free, queue, total)
 	}
 	f.report(pc, api.SelfUpdatePackageOn, "v1", "")
@@ -355,5 +366,43 @@ func TestMacPackageNotListed(t *testing.T) {
 	}
 	if resp, _ := fetch(t, f, "GET", api.PackagesPath+release.MacPackage("v2"), ""); resp.StatusCode != 404 {
 		t.Errorf("served: %d", resp.StatusCode)
+	}
+}
+
+// A Mac is not offered an update that has no Mac package, and does not stop
+// it: it waits for a version that has one, and its page says so.
+func TestUpdateWithoutMacPackage(t *testing.T) {
+	f := newFleet(t, withoutMacPackage)
+	olive := f.owner()
+	mac := f.aMac(olive, "studio", api.SelfUpdatePackageOn)
+	if err := f.srv.advanceUpdate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.desired(mac); d.Update != nil {
+		t.Errorf("offered: %+v", d)
+	}
+	if m := olive.machine(mac.Token.HostID); !strings.Contains(m.Agent.Text, "v2 has no Mac package") {
+		t.Errorf("text %q", m.Agent.Text)
+	}
+	u, err := f.srv.updateInfo(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.NoPackage != 1 || u.Offered != 0 || u.StoppedAt != nil {
+		t.Errorf("updates %+v", u)
+	}
+	if code, _ := updateNowRefusal(f.srv.update.Load(), f.srv.snapshot(), mustHost(f, mac)); code != "no_package" {
+		t.Errorf("update now: %q", code)
+	}
+
+	// One offered it before, as a service without this check did, refuses
+	// it, which does not count as a failure.
+	st := f.srv.update.Load()
+	if err := f.srv.store.Offer(t.Context(), st.update.Digest, st.update.Version, []string{mac.Token.HostID}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	f.reportAbout(mac, api.SelfUpdatePackageOn, "v1", "update v2 has no Mac package", st.update.Digest)
+	if updateFailed(mustHost(f, mac), st.update) {
+		t.Error("the refusal counts as a failure")
 	}
 }

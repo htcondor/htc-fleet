@@ -98,11 +98,11 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 	var failing []string
 	for _, h := range hosts {
 		if updateFailed(h, st.update) {
-			failing = append(failing, h.Label)
+			failing = append(failing, h.Label+" ("+h.Status.UpdateError+")")
 		}
 	}
 	if len(failing) >= rules.StopAfter {
-		reason := fmt.Sprintf("%s could not install it: %s", count(len(failing), "machine"), truncate(strings.Join(failing, ", "), maxField))
+		reason := fmt.Sprintf("%s could not install it: %s", count(len(failing), "machine"), truncate(strings.Join(failing, "; "), maxField))
 		if err := s.store.StopUpdate(ctx, st.rollout, reason); err != nil {
 			return err
 		}
@@ -112,7 +112,7 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 		s.hub.allChanged()
 		return err
 	}
-	free, queue, total := s.updateQueue(hosts, digest, rules.For)
+	free, queue, total := s.updateQueue(hosts, st.update, rules.For)
 	if len(free) > 0 {
 		if err := s.store.Offer(ctx, digest, st.update.Version, free, time.Time{}); err != nil {
 			return err
@@ -135,7 +135,18 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 // was offered. A report from before the offer is about an earlier try.
 func updateFailed(h *store.Host, u *builds.Update) bool {
 	return h.State == store.StateActive && h.Offered == u.Digest && updatesItself(h.Status) &&
-		h.Status.UpdateError != "" && h.Status.UpdateDigest == u.Digest && h.StatusAt.After(h.OfferedAt) && !runsUpdate(h, u)
+		h.Status.UpdateError != "" && h.Status.UpdateDigest == u.Digest && h.StatusAt.After(h.OfferedAt) && !runsUpdate(h, u) &&
+		missingPackage(h, u) == ""
+}
+
+// missingPackage says that the update has no package for a host that installs
+// the update's package, or is "". Such a host is not offered the update: it
+// waits for one that has its package.
+func missingPackage(h *store.Host, u *builds.Update) string {
+	if isMac(h) && !u.HasMacPackage() {
+		return u.Version + " has no Mac package"
+	}
+	return ""
 }
 
 // runsUpdate reports whether a host runs the update. What a host from before
@@ -162,9 +173,10 @@ func (s *Server) installProblem(h *store.Host) string {
 // updateQueue sorts the hosts that have yet to be offered an update into
 // those that will not act on it, and the others in the order of their turn.
 // total is how many hosts take turns, with those that had theirs.
-func (s *Server) updateQueue(hosts []*store.Host, digest string, included func(profile string) bool) (free, queue []string, total int) {
+func (s *Server) updateQueue(hosts []*store.Host, u *builds.Update, included func(profile string) bool) (free, queue []string, total int) {
+	digest := u.Digest
 	for _, h := range hosts {
-		if h.State != store.StateActive || h.Status == nil || !included(h.Profile) {
+		if h.State != store.StateActive || h.Status == nil || !included(h.Profile) || missingPackage(h, u) != "" {
 			continue
 		}
 		acts := takesTurn(h)
@@ -253,7 +265,7 @@ func (s *Server) updateFor(h *store.Host) hostUpdate {
 func (s *Server) offer(h *store.Host) *release.Envelope {
 	st, snap := s.update.Load(), s.snapshot()
 	if st == nil || st.update == nil || snap == nil || h.Offered != st.update.Digest ||
-		!st.rollout.StoppedAt.IsZero() || !snap.Fleet.Updates.For(h.Profile) {
+		!st.rollout.StoppedAt.IsZero() || !snap.Fleet.Updates.For(h.Profile) || missingPackage(h, st.update) != "" {
 		return nil
 	}
 	return st.update.Envelope
@@ -314,6 +326,8 @@ func (s *Server) agent(h *store.Host) webAgent {
 			break
 		}
 		switch snap := s.snapshot(); {
+		case missingPackage(h, st.update) != "":
+			out.Text = "Updates automatically. " + missingPackage(h, st.update) + "; this machine waits for a version that has one."
 		case !st.rollout.StoppedAt.IsZero():
 			out.Text = "Updates automatically. The update to " + st.update.Version + " is stopped."
 		case s.offer(h) != nil:
@@ -341,12 +355,15 @@ type webUpdateInfo struct {
 	StoppedAt *time.Time `json:"stopped_at"`
 	Reason    string     `json:"stopped_reason,omitempty"`
 
-	Current int         `json:"current"` // machines
-	Behind  int         `json:"behind"`
-	Offered int         `json:"offered"` // of those behind
-	Package int         `json:"package"` // of those behind
-	Off     int         `json:"off"`     // of those behind
-	Failing []webImpact `json:"failing"`
+	Current int `json:"current"` // machines
+	Behind  int `json:"behind"`
+	Offered int `json:"offered"` // of those behind
+	Package int `json:"package"` // of those behind
+	Off     int `json:"off"`     // of those behind
+	// NoPackage are those behind that install the update's package, which
+	// it does not have.
+	NoPackage int         `json:"no_package"`
+	Failing   []webImpact `json:"failing"`
 }
 
 func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) {
@@ -369,7 +386,8 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 		out.Offer, out.Spread, out.StopAfter = u.Offer, u.Spread.D().String(), u.StopAfter
 		out.OnlyProfiles = append(out.OnlyProfiles, u.OnlyProfiles...)
 	}
-	if st := s.update.Load(); st.update == nil {
+	st := s.update.Load()
+	if st.update == nil {
 		out.Problem = st.problem
 	} else {
 		out.Version, out.Digest = st.update.Version, st.update.Digest
@@ -396,6 +414,8 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 			out.Package++
 		case a.Updates == api.SelfUpdateOff:
 			out.Off++
+		case missingPackage(h, st.update) != "":
+			out.NoPackage++
 		case s.offer(h) != nil:
 			out.Offered++
 		}
@@ -421,6 +441,8 @@ func updateNowRefusal(st *updateState, snap *fleetrepo.Snapshot, h *store.Host) 
 		return "already_offered", "The machine was already offered the update."
 	case !takesTurn(h):
 		return "not_self_updating", "This machine does not install updates itself."
+	case missingPackage(h, st.update) != "":
+		return "no_package", "This version has no package for this machine."
 	}
 	return "", ""
 }
