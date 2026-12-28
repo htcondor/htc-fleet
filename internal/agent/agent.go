@@ -51,12 +51,17 @@ type Agent struct {
 	// agent starts again.
 	settings *api.Settings
 
-	exits    chan Exit     // the program is to end at once
-	kick     chan struct{} // makes the sync loop try now
-	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
-	enrolled sync.Mutex    // held during an interactive enrollment
-	panics   panics.Limiter
+	exits chan Exit // the program is to end at once
+	// restarting is closed when staff asked for a restart of htc-zygote,
+	// for the reason in restartWhy.
+	restarting  chan struct{}
+	restartOnce sync.Once
+	restartWhy  string
+	kick        chan struct{} // makes the sync loop try now
+	changed     chan struct{} // the status is worth reporting
+	problems    chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
+	enrolled    sync.Mutex    // held during an interactive enrollment
+	panics      panics.Limiter
 
 	mu      sync.Mutex
 	last    report
@@ -159,7 +164,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	hidden := &secrets{}
 	a := &Agent{
 		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(), metered: opts.metered,
-		exits: make(chan Exit, 1), kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
+		exits: make(chan Exit, 1), restarting: make(chan struct{}), kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	if a.metered == nil {
 		a.metered = cfg.defaultMetered()
@@ -325,7 +330,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 		// Its own log is not sent, so that it does not feed itself.
 		a.keepUp(sending, "sending", a.sender.log, a.sender.run)
 	}()
-	a.engine.run(ctx, leave)
+	a.engine.run(ctx, a.leaving(leave))
 	a.sampler.finish()
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
 	a.logs.close()
@@ -381,6 +386,8 @@ func (a *Agent) DumpGoroutines(why string) { a.engine.dog.dump(slog.LevelInfo, w
 
 func (a *Agent) whyStopped(ctx context.Context) string {
 	switch {
+	case a.Restarting():
+		return a.restartWhy + "; containers keep running"
 	case a.engine.replaced:
 		return "to start a new version; containers keep running"
 	case ctx.Err() == nil:
@@ -480,6 +487,7 @@ func (a *Agent) sync(ctx context.Context) {
 		if err := a.offline.contact(); err != nil {
 			a.log.Error("could not save the time of contact", "error", err)
 		}
+		a.carryOut(d)
 		a.accept(d, false)
 		if d != nil {
 			generation = d.Generation
@@ -874,6 +882,8 @@ func (a *Agent) status(machine api.Machine) api.Status {
 	}
 	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
 	st.AgentProblem = a.engine.dog.trouble()
+	done := a.store.get().Requests
+	st.Requests = &done
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
 	return fitStatus(st)
 }

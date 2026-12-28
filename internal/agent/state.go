@@ -68,6 +68,9 @@ type State struct {
 	// JobSockets are the policies of the Docker sockets of components with
 	// docker_jobs, which are served again after a restart.
 	JobSockets []JobSocket `json:"job_sockets,omitempty"`
+	// Requests are the last of staff's requests that this program carried
+	// out, so that it does each once.
+	Requests api.RequestsDone `json:"requests,omitzero"`
 }
 
 // JobSocket is the policy of the Docker socket of a component, for its

@@ -299,6 +299,9 @@ type webMachineInfo struct {
 	IsolationProblem string `json:"isolation_problem"`
 	InstallProblem   string `json:"install_problem"`
 	AgentProblem     string `json:"agent_problem"`
+	// AgentRequests are staff's requests of the machine's htc-zygote; nil
+	// for others than staff.
+	AgentRequests *webAgentRequests `json:"agent_requests,omitempty"`
 	// Held is the release that the machine's allow settings keep from it,
 	// and why: "r 2 because its allow settings in ... refuse it: ...".
 	Held string `json:"held,omitempty"`
@@ -367,6 +370,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 	out := &webMachineInfo{webHost: s.summary(h, names, who, q), Principal: h.Owner, Key: h.Thumbprint, Fingerprint: release.Fingerprint(pub), SourceIP: h.SourceIP,
 		Suspended: h.Suspended, RevokedAt: timeOrNil(h.RevokedAt), Machine: h.Machine, Components: []api.ComponentStatus{},
 		Settings: []webSetting{}, Rendered: []webRendered{}, PoolTokens: []webPoolToken{}, Events: []webEvent{}, Distress: []webDistress{}, Staff: q.staff}
+	out.AgentRequests = agentRequests(q, h)
 	if err := s.machineSponsors(ctx, q, out); err != nil {
 		return nil, err
 	}
@@ -762,4 +766,26 @@ func (s *Server) webProfile(w http.ResponseWriter, r *http.Request, q *request) 
 	s.logLimited(h, in.Profile, snap.Commit, newlyLimited(assign(snap, h.Profile, h.Values, h), assign(snap, in.Profile, own, h)))
 	s.hub.changed(h.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// agentRequests are staff's requests of a host's htc-zygote, for staff
+// only.
+func agentRequests(q *request, h *store.Host) *webAgentRequests {
+	if !q.staff {
+		return nil
+	}
+	return &webAgentRequests{Known: h.Status != nil && h.Status.Requests != nil,
+		Goroutines: timeOrNil(h.Goroutines.AskedAt), Restart: timeOrNil(h.Restart.AskedAt)}
+}
+
+// webAgentRequests are staff's requests of a machine's htc-zygote.
+type webAgentRequests struct {
+	// Known says that the machine's htc-zygote carries them out, as its last
+	// report shows.
+	Known bool `json:"known"`
+	// Goroutines and Restart are when staff asked for the stacks of its
+	// goroutines and for a restart of the htc-zygote program, if it has yet
+	// to carry that out.
+	Goroutines *time.Time `json:"goroutines"`
+	Restart    *time.Time `json:"restart"`
 }

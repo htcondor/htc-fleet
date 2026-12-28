@@ -218,6 +218,23 @@ type Desired struct {
 	// that one of its own release keys signed, keeps them, and never lets
 	// them sign an update. A host from before them ignores them.
 	Endorsements []*release.Envelope `json:"endorsements,omitempty"`
+
+	// DumpGoroutines and RestartHTCZygote are staff's requests of
+	// htc-zygote itself, each by an ID; empty for none. The host carries out
+	// each once and says so in Status.Requests. DumpGoroutines has the agent
+	// write the stacks of its goroutines into its log. RestartHTCZygote ends
+	// the htc-zygote program, for systemd or launchd to start it again:
+	// containers keep running, and nothing else on the machine is
+	// restarted. A host from before them ignores them.
+	DumpGoroutines   string `json:"dump_goroutines,omitempty"`
+	RestartHTCZygote string `json:"restart_htc_zygote,omitempty"`
+}
+
+// RequestsDone are the IDs of the last of staff's requests in Desired that a
+// host carried out.
+type RequestsDone struct {
+	DumpGoroutines   string `json:"dump_goroutines,omitempty"`
+	RestartHTCZygote string `json:"restart_htc_zygote,omitempty"`
 }
 
 // Status is a host's report, sent on every change and at least every five
@@ -250,8 +267,11 @@ type Status struct {
 	// AgentProblem is set while htc-zygote's own engine is stuck. A host from
 	// before it sends none.
 	AgentProblem string `json:"agent_problem,omitempty"`
-	AuditWaiting int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
-	LogsWaiting  int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
+	// Requests says which of staff's requests in Desired the host carried
+	// out. A host from before them sends none; every later one sends it.
+	Requests     *RequestsDone `json:"requests,omitempty"`
+	AuditWaiting int64         `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
+	LogsWaiting  int64         `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
 
 	// Updated is the last package of an update that the host installed
 	// itself. Others send none.

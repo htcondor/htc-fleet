@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/htcondor/golang-htcondor/audit"
+
+	"github.com/htcondor/htc-fleet/api"
 )
 
 const (
@@ -14,6 +16,10 @@ const (
 	// restartFlush is how long an agent that restarts itself waits for its
 	// log and audit trail to be on disk and sent.
 	restartFlush = 10 * time.Second
+	// restartGrace is how long a restart that staff asked for waits for the
+	// engine to return, which it does at its next look, before the program
+	// ends without it. A look takes well under a minute.
+	restartGrace = 2 * time.Minute
 )
 
 // Exit asks the program to end now, without waiting for the engine. The
@@ -88,4 +94,93 @@ func (a *Agent) flush(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// Restarting reports whether staff asked for a restart of htc-zygote. Once
+// Run returns, the program hands over the Docker sockets of components and
+// exits cleanly, for systemd or launchd to start it again; containers keep
+// running.
+func (a *Agent) Restarting() bool {
+	select {
+	case <-a.restarting:
+		return true
+	default:
+		return false
+	}
+}
+
+// leaving returns what the engine is to return at once on, leaving the
+// containers running: leave closed, or a restart that staff asked for. If
+// the engine does not return within restartGrace of the latter, the program
+// ends without it. The goroutine ends once the engine has returned, as
+// shown by ended closing.
+func (a *Agent) leaving(leave <-chan struct{}) <-chan struct{} {
+	quit := make(chan struct{})
+	go func() {
+		select {
+		case <-leave:
+		case <-a.restarting:
+			go a.restartWithout(time.NewTimer(restartGrace))
+		case <-a.engine.ended:
+			return
+		}
+		close(quit)
+	}()
+	return quit
+}
+
+// restartWithout ends the program cleanly when the timer fires, unless the
+// engine has returned by then.
+func (a *Agent) restartWithout(limit *time.Timer) {
+	defer limit.Stop()
+	select {
+	case <-a.engine.ended:
+		return
+	case <-limit.C:
+	}
+	a.log.Error("the engine did not return for the restart that staff asked for; htc-zygote ends without it", "waited", restartGrace)
+	ctx, cancel := context.WithTimeout(context.Background(), restartFlush)
+	defer cancel()
+	a.flush(ctx)
+	a.ended()
+	a.exit(Exit{Why: a.restartWhy})
+}
+
+// carryOut does what staff asked of htc-zygote in d that it has not done
+// yet, each once. It runs beside the engine, which may be stuck.
+func (a *Agent) carryOut(d *api.Desired) {
+	if d == nil {
+		return
+	}
+	done := a.store.get().Requests
+	if id := d.DumpGoroutines; id != "" && id != done.DumpGoroutines {
+		a.log.Info("staff asked for the goroutines", "request", id)
+		a.trail.record(auditAgentGoroutines, audit.AppEvent{Subject: "agent", Reason: "staff asked", Details: map[string]any{"Request": id}})
+		a.DumpGoroutines("staff asked, request " + id)
+		a.doneWith(func(r *api.RequestsDone) { r.DumpGoroutines = id })
+	}
+	if id := d.RestartHTCZygote; id != "" && id != done.RestartHTCZygote {
+		// Noted first, so that the next run does not restart again; if that
+		// cannot be noted, it does not restart at all.
+		if !a.doneWith(func(r *api.RequestsDone) { r.RestartHTCZygote = id }) {
+			return
+		}
+		why := "staff asked to restart htc-zygote, request " + id
+		a.log.Info("restarting htc-zygote, as staff asked; containers keep running", "request", id)
+		a.trail.record(auditAgentRestarted, audit.AppEvent{Subject: "agent", Reason: "staff asked", Details: map[string]any{"Request": id}})
+		a.restartOnce.Do(func() {
+			a.restartWhy = why
+			close(a.restarting)
+		})
+	}
+}
+
+// doneWith notes a request as done, and says whether it could.
+func (a *Agent) doneWith(f func(*api.RequestsDone)) bool {
+	if err := a.store.update(func(s *State) { f(&s.Requests) }); err != nil {
+		a.log.Error("could not save that a request of staff is done", "error", err)
+		return false
+	}
+	notify(a.changed)
+	return true
 }

@@ -334,7 +334,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 		return nil, "", "", errUnavailable
 	}
 	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
-		return a.desired(h.Suspended, s.updateFor(h)), snap.Commit, "", nil
+		return withRequests(a.desired(h.Suspended, s.updateFor(h)), h), snap.Commit, "", nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
 	if err != nil {
@@ -363,8 +363,15 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	}
 	last.Suspended, last.Endorsements = h.Suspended, trust.Current()
 	s.updateFor(h).fill(last)
-	last.Generation = Generation(last)
-	return last, "", stopped, nil // what it was told before keeps its commit
+	return withRequests(last, h), "", stopped, nil // what it was told before keeps its commit
+}
+
+// withRequests puts staff's requests of the host's htc-zygote that it has
+// yet to carry out into d, and gives d its generation.
+func withRequests(d *api.Desired, h *store.Host) *api.Desired {
+	d.DumpGoroutines, d.RestartHTCZygote = h.Goroutines.ID, h.Restart.ID
+	d.Generation = Generation(d)
+	return d
 }
 
 // trustWith is the trust of the configuration in force, with endorsements

@@ -248,7 +248,8 @@ Always: this cannot be turned off. The events are:
 | `key.created`, `host.enrolled`, `host.revoked` | The machine's key, and its standing with the service |
 | `host.awaiting`, `host.not_approved` | Its owner accepted it and staff have yet to approve it, or did not (`refused` or `lapsed`) |
 | `agent.started`, `agent.stopped` | With the version |
-| `agent.restarted` | The agent ended to start again, with why: its engine was stuck |
+| `agent.restarted` | The agent ended to start again, with why: its engine was stuck, or staff asked |
+| `agent.goroutines` | Staff asked for the stacks of the agent's goroutines, which went into its log |
 | `config.changed`, `config.refused` | The knobs of the settings that changed, such as `ZYGOTE_ALLOW_GPUS`, not their values |
 | `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |
 | `instructions.received` | Release and update by digest, and the names of changed values |

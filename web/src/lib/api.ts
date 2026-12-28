@@ -355,6 +355,10 @@ export interface Machine extends MachineSummary {
   isolation_problem: string;
   install_problem: string;
   agent_problem: string;
+  // agent_requests are staff's requests of the machine's htc-zygote, for
+  // staff only: whether its htc-zygote knows them, and when each was asked,
+  // while the machine has yet to carry it out.
+  agent_requests?: { known: boolean; goroutines: string | null; restart: string | null };
   host_settings: HostSettings | null;
   held?: string;
   profiles?: string[];
@@ -1093,6 +1097,8 @@ export const api = {
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
   setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
   updateNow: (m: string) => call('POST', `/machines/${id(m)}/update-now`),
+  askGoroutines: (m: string) => call('POST', `/machines/${id(m)}/htc-zygote/goroutines`),
+  restartHTCZygote: (m: string) => call('POST', `/machines/${id(m)}/htc-zygote/restart`),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),

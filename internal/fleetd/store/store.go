@@ -456,6 +456,11 @@ var addedColumns = []struct{ table, column string }{
 	{"hosts", "asked_at INTEGER NOT NULL DEFAULT 0"},
 	// Admins were for good; SetAppointmentLimit gives them an end.
 	{"institution_admins", "ends_at INTEGER NOT NULL DEFAULT 0"},
+	// Staff asked nothing of a host's htc-zygote before they could.
+	{"hosts", "goroutines_request TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "goroutines_asked_at INTEGER NOT NULL DEFAULT 0"},
+	{"hosts", "restart_request TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "restart_asked_at INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

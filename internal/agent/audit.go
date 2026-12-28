@@ -37,6 +37,7 @@ const (
 	auditAgentStarted      = "zygote.agent.started"
 	auditAgentStopped      = "zygote.agent.stopped"
 	auditAgentRestarted    = "zygote.agent.restarted"
+	auditAgentGoroutines   = "zygote.agent.goroutines"
 	auditConfigChanged     = "zygote.config.changed"
 	auditConfigRefused     = "zygote.config.refused"
 	auditPaused            = "zygote.owner.paused"

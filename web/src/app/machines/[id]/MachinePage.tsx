@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { AgentRequests } from '@/components/AgentRequests';
 import { AgentUpdates } from '@/components/AgentUpdates';
 import { AgentUpgrade } from '@/components/AgentUpgrade';
 import { AuditLog } from '@/components/AuditLog';
@@ -97,6 +98,7 @@ function Details({ machine: m }: { machine: Machine }) {
         {!revoked && <AgentUpgrade machine={m} />}
         <ComponentStatuses components={m.components} />
         {m.staff && !revoked && !awaiting && <Suspend machine={m} />}
+        {m.staff && !revoked && !awaiting && m.agent_requests && <AgentRequests machine={m} requests={m.agent_requests} />}
       </Section>
 
       {!revoked && (

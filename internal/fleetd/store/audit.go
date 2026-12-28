@@ -64,6 +64,11 @@ var (
 	MachineAutoUpdateOff = Event{"fleet.machine.auto_update_off", "stopped the machine from updating itself", false, Success}
 	MachineUpdateNow     = Event{"fleet.machine.update_now", "offered the machine the update of htc-zygote out of its turn", false, Success}
 
+	MachineGoroutinesAsked   = Event{"fleet.machine.goroutines_asked", "asked the machine's htc-zygote for the stacks of its goroutines", false, Success}
+	MachineGoroutinesWritten = Event{"fleet.machine.goroutines_written", "wrote the stacks of its htc-zygote's goroutines into its log, as staff asked", false, Success}
+	MachineRestartAsked      = Event{"fleet.machine.htc_zygote_restart_asked", "asked the machine to restart the htc-zygote program, which leaves containers running and does not restart the machine", false, Success}
+	MachineRestarted         = Event{"fleet.machine.htc_zygote_restarted", "restarted the htc-zygote program, as staff asked", false, Success}
+
 	ApprovalCreated      = Event{"fleet.approval.created", "approved a list of machines", false, Success}
 	ApprovalWithdrawn    = Event{"fleet.approval.withdrawn", "withdrew a list of machines", false, Success}
 	ApprovalKeyWithdrawn = Event{"fleet.approval.key_withdrawn", "took a machine off a list", false, Success}
@@ -142,7 +147,8 @@ var (
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
 	MachineUnenrolled, MachineSponsorAsked,
-	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineUpdateNow, MachineProfile, MachineValues, SettingTested,
+	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineUpdateNow,
+	MachineGoroutinesAsked, MachineGoroutinesWritten, MachineRestartAsked, MachineRestarted, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,
 	EnrollmentStarted, EnrollmentAwaiting, EnrollmentFinished, EnrollmentLapsed, SignedIn, SignedOut, SignInRefused,
 	ToolApproved, ToolRefused, ToolToken, AppApproved, AppRefused, AppToken, AppRevoked, AccessRefused, AssertionRefused, RefusalsOmitted,
