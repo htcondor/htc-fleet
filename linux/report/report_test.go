@@ -670,8 +670,34 @@ func TestTheFirstAdOfAFile(t *testing.T) {
 	h := newHistory(t)
 	h.add(ad(10, "Aa", lineBreaks(`*** Offset = 0 ClusterId = 77 ProcId = 0 Owner = "x" CompletionDate = 1766160077`)), adDone)
 	h.add(adDone)
-	if got := h.counts(); got != [2]int64{1, 2} {
+	if got := h.counts(); got != [2]int64{2, 2} {
 		t.Errorf("%v", got)
+	}
+	if got, want := h.jobs(), `[{"id":"77.0","end":1766160077,"ended":"cut"},{"id":"10.0","end":1766160010,"ended":"cut"},`+
+		`{"ap":"ap1.example.org","id":"1.0","project":"BioLab","start":1766156401,"end":1766160001,"ended":"done"}]`; got != want {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestAfterAnAdLeftUnfinished(t *testing.T) {
+	// The ad after one that the startd did not finish starts after the line
+	// its banner's Offset gives, which is the unfinished ad's last.
+	for name, unfinished := range map[string]string{
+		"whole lines":    strings.Join(strings.SplitAfter(ad(2), "\n")[:5], ""),
+		"part of a line": ad(2)[:100], // and so the next ad's first line, Cmd, with it
+	} {
+		h := newHistory(t)
+		h.add(ad(1))
+		h.write(unfinished, "startd_history", false)
+		h.add(ad(3), ad(4))
+		if got := h.counts(); got != [2]int64{3, 0} {
+			t.Errorf("%s: %v", name, got)
+		}
+		if got, want := h.jobs(), `[{"ap":"ap1.example.org","id":"4.0","project":"BioLab","start":1766156404,"end":1766160004,"ended":"done"},`+
+			`{"ap":"ap1.example.org","id":"3.0","project":"BioLab","start":1766156403,"end":1766160003,"ended":"done"},`+
+			`{"ap":"ap1.example.org","id":"1.0","project":"BioLab","start":1766156401,"end":1766160001,"ended":"done"}]`; got != want {
+			t.Errorf("%s: %s", name, got)
+		}
 	}
 }
 

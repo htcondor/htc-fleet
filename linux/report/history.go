@@ -160,26 +160,14 @@ var bannerLine = regexp.MustCompile(`^\*\*\* Offset = (-?[0-9]+) ClusterId = (-?
 // A line is the banner of an ad only if its Offset is where the banner before
 // it starts: a line in a value that looks like a banner cannot know that.
 // When a line that looked like one did not count, the next banner may give
-// where that line starts. An ad whose lines are not as the startd writes
-// them, or whose banner does not give its ID and CompletionDate, is counted
-// as cut, and only the banner's ID and time are said of it.
+// where that line starts: it is then a banner too, and its ad starts after
+// the line its own Offset gives. An ad whose lines are not as the startd
+// writes them, or whose banner does not give its ID and CompletionDate, is
+// counted as cut, and only the banner's ID and time are said of it.
 func count(b []byte, at, last int64) (done, cut, used, lastBanner int64, jobs []job) {
-	var pos int64
-	lastBanner = last
-	var skipped []int64
-	for line := range bytes.Lines(b) {
-		start := pos
-		pos += int64(len(line))
-		m := bannerLine.FindSubmatch(line)
-		if m == nil {
-			continue
-		}
-		offset, err := strconv.ParseInt(string(m[1]), 10, 64)
-		if err != nil || offset != lastBanner && !slices.Contains(skipped, offset) {
-			skipped = append(skipped, at+start)
-			continue
-		}
-		attrs, ok := attributes(b[used:start])
+	// tally counts the ad with a banner.
+	tally := func(ad []byte, m [][]byte) {
+		attrs, ok := attributes(ad)
 		how := ""
 		if ok && attrs["clusterid"] == string(m[2]) && attrs["procid"] == string(m[3]) && attrs["completiondate"] == string(m[4]) {
 			how = ended(attrs)
@@ -198,6 +186,42 @@ func count(b []byte, at, last int64) (done, cut, used, lastBanner int64, jobs []
 		case "cut":
 			cut++
 		}
+	}
+	// skipped are the lines that looked like banners and did not count
+	// since the last banner.
+	type line struct {
+		start, end, offset int64 // in b, but offset in the file
+		m                  [][]byte
+	}
+	var skipped []line
+	var pos int64
+	lastBanner = last
+	for text := range bytes.Lines(b) {
+		start := pos
+		pos += int64(len(text))
+		m := bannerLine.FindSubmatch(text)
+		if m == nil {
+			continue
+		}
+		offset, err := strconv.ParseInt(string(m[1]), 10, 64)
+		if err != nil {
+			offset = -1
+		}
+		if err != nil || offset != lastBanner {
+			i := slices.IndexFunc(skipped, func(l line) bool { return at+l.start == offset })
+			if i < 0 {
+				skipped = append(skipped, line{start, pos, offset, m})
+				continue
+			}
+			s := skipped[i]
+			from := used
+			if o := s.offset - at; o >= used && o < s.start {
+				from = o + int64(bytes.IndexByte(b[o:s.start], '\n')) + 1
+			}
+			tally(b[from:s.start], s.m)
+			used = s.end
+		}
+		tally(b[used:start], m)
 		used, lastBanner, skipped = pos, at+start, nil
 	}
 	return done, cut, used, lastBanner, jobs
