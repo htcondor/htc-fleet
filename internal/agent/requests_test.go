@@ -72,7 +72,7 @@ func TestStaffRequests(t *testing.T) {
 }
 
 // A restart that staff ask for while the engine is stuck ends the program
-// without the engine, cleanly.
+// without the engine.
 func TestStaffRestartOfAStuckEngine(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
@@ -92,13 +92,18 @@ func TestStaffRestartOfAStuckEngine(t *testing.T) {
 		if took := time.Since(asked); x.Code != 0 || !strings.Contains(x.Why, "request r1") || took < restartGrace {
 			t.Errorf("exit %+v after %s", x, took)
 		}
-		if r, _ := readRuns(w.cfg); r.Running != nil {
-			t.Error("the end is not noted as clean")
+		// The program notes it once it has handed over the Docker sockets.
+		if r, _ := readRuns(w.cfg); r.Running == nil {
+			t.Error("the end is noted as clean before the program exits")
 		}
 		w.recorded("agent.restarted agent staff asked")
+		w.agent.EndsCleanly()
 		w.docker.mu.Lock()
 		w.docker.networksHang = nil
 		w.docker.mu.Unlock()
 		close(hang)
+		if r, _ := readRuns(w.cfg); r.Running != nil {
+			t.Error("the end is not noted as clean")
+		}
 	})
 }

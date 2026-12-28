@@ -315,7 +315,9 @@ func TestDumpGoroutines(t *testing.T) {
 
 // A loop stuck for restartAfter has the agent end to start again: the
 // goroutines, once, and why are in the log that the service has, the audit
-// trail says so, and the containers and their jobs keep running.
+// trail says so, and the containers and their jobs keep running. The next
+// start counts neither toward the trial of a release in progress nor as a
+// crash, once the program noted the end as clean.
 func TestStuckLoopRestarts(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
@@ -325,6 +327,11 @@ func TestStuckLoopRestarts(t *testing.T) {
 		w.docker.networksHang = hang
 		w.docker.mu.Unlock()
 		began := time.Now()
+		time.Sleep(time.Minute)
+		// Stuck, so the engine cannot end the trial.
+		if err := w.agent.store.update(func(s *State) { s.Trial = &Trial{Key: planKey(s.Desired)} }); err != nil {
+			t.Fatal(err)
+		}
 		var x Exit
 		select {
 		case x = <-w.agent.Exits():
@@ -339,14 +346,25 @@ func TestStuckLoopRestarts(t *testing.T) {
 			t.Errorf("not sent before the end, or not one dump:\n%s", sent)
 		}
 		w.recorded("agent.restarted agent its engine's loop was stuck while " + phaseStep)
+		if tr := w.agent.store.get().Trial; tr == nil || tr.Excused != 1 || tr.Starts != 0 {
+			t.Errorf("trial %+v", tr)
+		}
 
-		// As systemd starts it again.
+		// As the program and then systemd do.
+		w.agent.EndsCleanly()
 		w.docker.mu.Lock()
 		w.docker.networksHang = nil
 		w.docker.mu.Unlock()
 		close(hang)
 		w.kill()
 		w.start(0)
+		synctest.Wait()
+		if tr := w.agent.store.get().Trial; tr == nil || tr.Excused != 0 || tr.Starts != 0 {
+			t.Errorf("trial after the restart %+v", tr)
+		}
+		if r, _ := readRuns(w.cfg); len(r.Unclean) != 0 {
+			t.Errorf("the restart counts as a crash: %v", r.Unclean)
+		}
 		time.Sleep(time.Minute)
 		w.docker.mu.Lock()
 		if w.docker.running("ep") == nil || w.docker.jobs() != 1 {

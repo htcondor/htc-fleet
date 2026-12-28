@@ -23,7 +23,9 @@ const (
 )
 
 // Exit asks the program to end now, without waiting for the engine. The
-// program hands over the Docker sockets of components, and exits with Code.
+// program hands over the Docker sockets of components, notes with
+// EndsCleanly that the end is clean, and exits with Code, within a limit of
+// its own: what the engine holds may keep the hand-over from finishing.
 type Exit struct {
 	Code int
 	Why  string
@@ -35,8 +37,9 @@ func (a *Agent) Exits() <-chan Exit { return a.exits }
 // restartStuck has the program end, so that systemd or launchd starts it
 // again: the engine is stuck. It records why, excuses the next start from
 // counting toward the trial of a release, and waits a moment for the log and
-// the audit trail to reach the service. The end counts as one that was not
-// clean, as it is one; containers keep running.
+// the audit trail to reach the service. Containers keep running. The program
+// notes the end as clean once it has handed over the Docker sockets, so that
+// it does not count as a crash.
 func (a *Agent) restartStuck(why string) {
 	ctx, cancel := context.WithTimeout(context.Background(), restartFlush)
 	defer cancel()
@@ -55,6 +58,10 @@ func (a *Agent) restartStuck(why string) {
 	}
 	a.exit(Exit{Code: ExitStuck, Why: why})
 }
+
+// EndsCleanly notes that this run of the agent ends cleanly, as the program
+// is about to exit after the agent asked it to through Exits.
+func (a *Agent) EndsCleanly() { a.ended() }
 
 // excuseStart has the next start not count toward the trial of a release: a
 // restart of the agent by itself says nothing about the release.
@@ -129,8 +136,8 @@ func (a *Agent) leaving(leave <-chan struct{}) <-chan struct{} {
 	return quit
 }
 
-// restartWithout ends the program cleanly when the timer fires, unless the
-// engine has returned by then.
+// restartWithout ends the program when the timer fires, unless the engine
+// has returned by then, and the program ends after Run returns.
 func (a *Agent) restartWithout(limit *time.Timer) {
 	defer limit.Stop()
 	select {
@@ -142,7 +149,11 @@ func (a *Agent) restartWithout(limit *time.Timer) {
 	ctx, cancel := context.WithTimeout(context.Background(), restartFlush)
 	defer cancel()
 	a.flush(ctx)
-	a.ended()
+	select {
+	case <-a.engine.ended:
+		return // while the log was sent
+	default:
+	}
 	a.exit(Exit{Why: a.restartWhy})
 }
 
