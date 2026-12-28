@@ -98,6 +98,13 @@ files may share whole blocks but not parts of blocks.
 - A converted image, which every job with the same image shares, counts
   against no job's disk, as a downloaded registry image does not.
 
+`prepare-job` sends a `.sif` job back when the file system of the job's
+directory, which also holds Docker's, has less free than the conversion needs
+at the least: twice the image's SquashFS data and a GiB, the free space
+`sif-image` checks for. For an object that is not yet downloaded, the object's
+size stands for the data, and the download adds it once more. The check runs
+whether or not Docker has the image.
+
 A bad image, one of more than 4M inodes and one compressed with lzo or lzma
 is refused, and the job held. A conversion that runs out of memory or disk,
 fails in Docker or takes more than an hour fails as well, unless the machine

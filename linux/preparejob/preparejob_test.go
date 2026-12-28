@@ -15,6 +15,8 @@
 package preparejob
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"net"
@@ -48,6 +50,7 @@ type run struct {
 	noWayOut bool
 	iwd      string
 	objects  map[string]sifimage.Object
+	free     func(dir string) (int64, bool) // nil: plenty
 }
 
 // hookOut is the hook's output for an ad, by name.
@@ -83,6 +86,10 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 			o, ok := r.objects[path]
 			return o, ok
 		},
+		free: r.free,
+	}
+	if h.free == nil {
+		h.free = func(string) (int64, bool) { return 1 << 50, true }
 	}
 	if r.iwd == "" {
 		h.iwd = func() string { return htcep.Execute + "/dir_1" }
@@ -222,6 +229,89 @@ func TestSIFImages(t *testing.T) {
 	name, _ := sifimage.FileName("x.sif", hello)
 	if out := hookOut(t, []string{"JobUniverse = 5", "WantDocker = true", `DockerImage = "` + name + `"`}, run{}); out["HookStatusCode"] != "1" {
 		t.Errorf("a registry image named as a converted one: %q", out)
+	}
+}
+
+// sifFile is a .sif image as Apptainer lays one out, with the file system
+// of linux/squashfs/testdata/zstd.sqfs as its primary partition.
+func sifFile(t *testing.T) []byte {
+	t.Helper()
+	fsys, err := os.ReadFile("../squashfs/testdata/zstd.sqfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const header, descriptor, at = 128, 585, 4096
+	le := binary.LittleEndian
+	b := make([]byte, at, at+len(fsys))
+	copy(b[32:], "SIF_MAGIC\x00")
+	le.PutUint64(b[88:], 1)      // descriptors
+	le.PutUint64(b[96:], header) // where they are
+	d := b[header : header+descriptor]
+	le.PutUint32(d, 0x4004)  // a data partition
+	d[4] = 1                 // in use
+	le.PutUint64(d[17:], at) // where its data is
+	le.PutUint64(d[25:], uint64(len(fsys)))
+	le.PutUint32(d[201:], 1) // squashfs
+	le.PutUint32(d[205:], 2) // the primary partition
+	return append(b, fsys...)
+}
+
+// TestADiskTooFullToConvertSendsTheJobBack: a .sif job is sent back if the
+// disk of its directory has less free than the conversion needs, at the
+// least: for a file, twice its file system's data and a GiB; for an object
+// that was not downloaded, its size more, with the object's size as the
+// layer's. A disk that cannot be asked, or a file that is not an image, is
+// left to the conversion.
+func TestADiskTooFullToConvertSendsTheJobBack(t *testing.T) {
+	data := sifFile(t)
+	info, err := sifimage.Inspect(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileNeed := sifimage.Need(info.DataEnd)
+	const size = 5 << 30
+	objectNeed := size + sifimage.Need(size)
+	iwd := t.TempDir()
+	if err := os.WriteFile(iwd+"/x.sif", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(iwd+"/bad.sif", []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	objects := map[string]sifimage.Object{"/ospool/y.sif": {Path: "/ospool/y.sif", Size: size, Checksum: "md5-" + strings.Repeat("0a1b2c3d", 4)}}
+	job := []string{"JobUniverse = 5", "WantSIF = true"}
+	for _, c := range []struct {
+		image string
+		free  int64
+		asked bool
+		code  string
+	}{
+		{"x.sif", fileNeed - 1, true, "300"},
+		{"x.sif", fileNeed, true, ""},
+		{"x.sif", 0, false, ""},
+		{"bad.sif", 0, true, ""},
+		{"osdf:///ospool/y.sif", objectNeed - 1, true, "300"},
+		{"osdf:///ospool/y.sif", objectNeed, true, ""},
+		{"osdf:///ospool/y.sif", 0, false, ""},
+	} {
+		var dirs []string
+		free := func(dir string) (int64, bool) {
+			dirs = append(dirs, dir)
+			return c.free, c.asked
+		}
+		out := hookOut(t, append(slices.Clone(job), `ContainerImage = "`+c.image+`"`), run{iwd: iwd, objects: objects, free: free})
+		if out["HookStatusCode"] != c.code {
+			t.Errorf("%s with %d free (%v): %q", c.image, c.free, c.asked, out)
+		}
+		if c.code != "" && out["HookStatusMessage"] != `"this machine's disk is too full to convert the .sif image"` {
+			t.Errorf("%s: %q", c.image, out)
+		}
+		if c.code == "" && !strings.HasPrefix(out["DockerImage"], `"`+sifimage.Host+"/") {
+			t.Errorf("%s: %q", c.image, out)
+		}
+		if c.image != "bad.sif" && !slices.Equal(dirs, []string{iwd}) {
+			t.Errorf("%s: asked of %q", c.image, dirs)
+		}
 	}
 }
 

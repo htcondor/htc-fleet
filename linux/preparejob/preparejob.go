@@ -24,7 +24,8 @@
 // the hook names it by the SHA-256 of the file in the job's directory, or,
 // for an osdf:// or pelican:// image that HTCondor's plugin left to the
 // wrapper, by the object's path and the checksum that Pelican's cache
-// reports for it.
+// reports for it. A job whose image the disk is too full to convert is sent
+// back.
 package preparejob
 
 import (
@@ -82,6 +83,9 @@ type hook struct {
 	sandbox *regexp.Regexp
 	// object is what Pelican's cache says of an object.
 	object func(path string) (sifimage.Object, bool)
+	// free is the space free on the file system of a directory; false if it
+	// cannot be asked.
+	free func(dir string) (int64, bool)
 }
 
 // Main reads a job's ad and prints what changes in it.
@@ -90,7 +94,7 @@ func Main([]string) int {
 		iwd: func() string { return os.Getenv("_CONDOR_JOB_IWD") }, sandbox: sandboxes,
 		object: func(path string) (sifimage.Object, bool) {
 			return sifimage.Lookup(context.Background(), htcep.CacheSocket, path)
-		}}
+		}, free: sifimage.Free}
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
@@ -417,7 +421,7 @@ func (h hook) sifImage(ad map[string]string) (string, error) {
 		if m := quoted.FindStringSubmatch(ad["containerimagefullpath"]); m != nil {
 			container = escaped.ReplaceAllString(m[1], "$1")
 		}
-		return h.objectImage(container)
+		return h.objectImage(container, iwd)
 	case err != nil:
 		return "", refusal{hold, "the .sif image cannot be read"}
 	}
@@ -433,12 +437,19 @@ func (h hook) sifImage(ad map[string]string) (string, error) {
 	if !ok {
 		return "", refusal{hold, "the .sif image's file name is longer than 96 characters, or has characters other than letters, digits and ._~+-"}
 	}
+	// Its layer holds at least its data, decompressed. A file that cannot be
+	// read as an image is held when it is converted.
+	if info, err := sifimage.Inspect(f, sums.Size); err == nil {
+		if err := h.room(iwd, 0, info.DataEnd); err != nil {
+			return "", err
+		}
+	}
 	return name, nil
 }
 
 // objectImage names the image of an object that HTCondor's plugin did not
-// download, because the cache gave its checksum.
-func (h hook) objectImage(container string) (string, error) {
+// download into iwd, because the cache gave its checksum.
+func (h hook) objectImage(container, iwd string) (string, error) {
 	path, ok := sifimage.ObjectPath(container, htcep.Federation())
 	if !ok {
 		return "", refusal{hold, "the .sif image is not in the job's directory"}
@@ -451,5 +462,23 @@ func (h hook) objectImage(container string) (string, error) {
 	if !ok {
 		return "", refusal{hold, "the .sif image's path cannot be named"}
 	}
+	// The object is downloaded into the job's directory and converted there;
+	// its layer, which holds its files uncompressed, is taken to be as large.
+	if err := h.room(iwd, o.Size, o.Size); err != nil {
+		return "", err
+	}
 	return name, nil
+}
+
+// room sends a job back if the file system of its directory, which also
+// holds Docker's, has less free than downloading so many bytes and converting
+// a layer of at least so many needs, as sif-image would find. A file system
+// that cannot be asked is not taken to be full.
+// The hook cannot ask Docker whether it has the image already, so it checks anyway.
+func (h hook) room(dir string, download, layer int64) error {
+	free, ok := h.free(dir)
+	if ok && free < download+sifimage.Need(layer) {
+		return refusal{requeue, "this machine's disk is too full to convert the .sif image"}
+	}
+	return nil
 }
