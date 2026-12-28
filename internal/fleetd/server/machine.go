@@ -292,12 +292,13 @@ type webMachineInfo struct {
 	SendsLogs *bool          `json:"sends_logs"`
 	Logs      []webLogSource `json:"logs"`
 	TrailAt   *time.Time     `json:"trail_at"` // when a record of its audit trail last came
-	// DockerProblem, SendProblem, IsolationProblem and InstallProblem are
-	// what the machine said about itself in its last report.
+	// DockerProblem, SendProblem, IsolationProblem, InstallProblem and
+	// AgentProblem are what the machine said about itself in its last report.
 	DockerProblem    string `json:"docker_problem"`
 	SendProblem      string `json:"send_problem"`
 	IsolationProblem string `json:"isolation_problem"`
 	InstallProblem   string `json:"install_problem"`
+	AgentProblem     string `json:"agent_problem"`
 	// Held is the release that the machine's allow settings keep from it,
 	// and why: "r 2 because its allow settings in ... refuse it: ...".
 	Held string `json:"held,omitempty"`
@@ -378,7 +379,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		out.Components = append(out.Components, h.Status.Components...)
 		out.ReportedAt = timeOrNil(h.StatusAt)
 		out.DockerProblem, out.SendProblem = h.Status.DockerProblem, h.Status.SendProblem
-		out.IsolationProblem = h.Status.IsolationProblem
+		out.IsolationProblem, out.AgentProblem = h.Status.IsolationProblem, h.Status.AgentProblem
 		out.InstallProblem = s.installProblem(h)
 		out.HostSettings = hostSettings(h.Status.Settings)
 		if off := h.Status.Time.Sub(h.StatusAt); !h.Status.Time.IsZero() && off.Abs() > 2*time.Minute {

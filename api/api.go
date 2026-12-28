@@ -221,7 +221,7 @@ type Desired struct {
 }
 
 // Status is a host's report, sent on every change and at least every five
-// minutes. DockerProblem, SendProblem or IsolationProblem coming or going is sent at most once
+// minutes. DockerProblem, SendProblem, IsolationProblem or AgentProblem coming or going is sent at most once
 // a minute; a change of their text, and the counts of what waits to be sent,
 // go with the next report.
 type Status struct {
@@ -247,8 +247,11 @@ type Status struct {
 	// InstallProblem is what is wrong with how htc-zygote is installed. A
 	// host from before it sends it as UpdateError, while it runs the update.
 	InstallProblem string `json:"install_problem,omitempty"`
-	AuditWaiting   int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
-	LogsWaiting    int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
+	// AgentProblem is set while htc-zygote's own engine is stuck. A host from
+	// before it sends none.
+	AgentProblem string `json:"agent_problem,omitempty"`
+	AuditWaiting int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
+	LogsWaiting  int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
 
 	// Updated is the last package of an update that the host installed
 	// itself. Others send none.

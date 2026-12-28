@@ -170,6 +170,8 @@ type engine struct {
 	// panics spaces out the reports of panics in the engine's other
 	// goroutines.
 	panics panics.Limiter
+	// dog notices when the loop or a job is stuck.
+	dog *watchdog
 	// held keeps the components that run jobs stopped, since the agent kept
 	// ending without a clean exit; holdWhy says so. began is when this run
 	// began.
@@ -243,6 +245,7 @@ func newEngine(cfg *Config, d dockerAPI, f *fleet, st *store, off *offline, file
 	}
 	e.jobs = dockerproxy.New(DockerSocket, filepath.Join(cfg.runDir, "docker"), log, nil)
 	e.iso = newIsoGuard(files, log, e.wake)
+	e.dog = newWatchdog(log)
 	return e
 }
 
@@ -281,14 +284,18 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		defer close(isolating)
 		e.iso.run(work)
 	}()
+	go e.dog.run(work)
 	ending := ctx.Done()
 	var giveUp <-chan time.Time
 	for {
+		e.dog.enter(phaseStep)
 		next, r := e.step(work)
+		e.dog.enter(phasePublish)
 		e.publish(r)
 		if e.stopping && r.empty {
 			return
 		}
+		e.dog.enter(phaseWait)
 		timer := time.NewTimer(next)
 		select {
 		case <-ending:
@@ -302,6 +309,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 			return
 		case <-e.wakeup:
 		case f := <-e.results:
+			e.dog.enter(phaseResult)
 			f()
 			if e.replaced {
 				return // before anything else is begun
@@ -309,6 +317,7 @@ func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
 		case <-timer.C:
 		}
 		timer.Stop()
+		e.dog.done()
 	}
 }
 
@@ -536,8 +545,10 @@ func (e *engine) start(ctx context.Context, about, what string, limit time.Durat
 		w.cancel = func() {} // wanted whatever the goal; Docker would not stop a report
 	}
 	e.busy[about] = w
+	j := e.dog.begin(about, what, limit)
 	go func() {
 		err := panics.Catch("working on "+about, func() error { return f(ctx) })
+		e.dog.end(j)
 		e.panics.Log(e.log, err)
 		cancelled := errors.Is(ctx.Err(), context.Canceled)
 		cancel()

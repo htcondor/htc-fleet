@@ -354,6 +354,7 @@ export interface Machine extends MachineSummary {
   send_problem: string;
   isolation_problem: string;
   install_problem: string;
+  agent_problem: string;
   host_settings: HostSettings | null;
   held?: string;
   profiles?: string[];

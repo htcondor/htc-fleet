@@ -59,7 +59,7 @@ func (s *Server) apiMachine(w http.ResponseWriter, r *http.Request, q *request) 
 func machineDetail(m *webMachineInfo) api.MachineDetail {
 	out := api.MachineDetail{MachineSummary: apiSummary(m.webHost), OwnerPrincipal: m.Principal, Key: m.Key, Suspended: m.Suspended,
 		RevokedAt: m.RevokedAt, Machine: m.Machine, ReportedAt: m.ReportedAt, Components: m.Components, DockerProblem: m.DockerProblem,
-		SendProblem: m.SendProblem, IsolationProblem: m.IsolationProblem, InstallProblem: m.InstallProblem, ClockOff: m.ClockOff, SendsLogs: m.SendsLogs, Logs: make([]api.LogSource, len(m.Logs)),
+		SendProblem: m.SendProblem, IsolationProblem: m.IsolationProblem, InstallProblem: m.InstallProblem, AgentProblem: m.AgentProblem, ClockOff: m.ClockOff, SendsLogs: m.SendsLogs, Logs: make([]api.LogSource, len(m.Logs)),
 		Events: make([]api.MachineEvent, len(m.Events)), Held: m.Held}
 	if hs := m.HostSettings; hs != nil {
 		out.AllowLacks = hs.AllowLacks

@@ -53,7 +53,7 @@ type Agent struct {
 
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem, SendProblem or IsolationProblem came or went
+	problems chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
 	panics   panics.Limiter
 
@@ -238,6 +238,7 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
+	a.engine.dog.told = func() { notify(a.problems) }
 	a.measure(a.log)
 	a.engine.iso.uptime = opts.Clock
 	switch {
@@ -371,6 +372,10 @@ func (a *Agent) keepUp(ctx context.Context, what string, log *slog.Logger, f fun
 // Log is the program's log, which goes to the service too if the owner allows
 // that.
 func (a *Agent) Log() *slog.Logger { return a.log }
+
+// DumpGoroutines writes the stacks of all goroutines into the log, saying
+// why.
+func (a *Agent) DumpGoroutines(why string) { a.engine.dog.dump(slog.LevelInfo, why) }
 
 func (a *Agent) whyStopped(ctx context.Context) string {
 	switch {
@@ -793,8 +798,8 @@ func (a *Agent) pauseFromScreen(paused bool, uid int) error {
 	return err
 }
 
-// problemsEvery is how often DockerProblem or SendProblem coming or going
-// alone may bring a report. Either can come and go with each attempt.
+// problemsEvery is how often DockerProblem, SendProblem, IsolationProblem or
+// AgentProblem coming or going alone may bring a report. Either can come and go with each attempt.
 const problemsEvery = time.Minute
 
 // reportLoop sends the status when it changes, and every five minutes. The
@@ -866,6 +871,7 @@ func (a *Agent) status(machine api.Machine) api.Status {
 		st.Components = []api.ComponentStatus{}
 	}
 	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
+	st.AgentProblem = a.engine.dog.trouble()
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
 	return fitStatus(st)
 }

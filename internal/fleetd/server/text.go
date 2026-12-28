@@ -85,6 +85,7 @@ func cleanStatus(s *api.Status) {
 	s.SendProblem = cleanText(s.SendProblem, maxMessage)
 	s.IsolationProblem = cleanText(s.IsolationProblem, maxMessage)
 	s.InstallProblem = cleanText(s.InstallProblem, maxMessage)
+	s.AgentProblem = cleanText(s.AgentProblem, maxMessage)
 	if s.Updated != nil {
 		s.Updated.Version = cleanText(s.Updated.Version, maxField)
 	}

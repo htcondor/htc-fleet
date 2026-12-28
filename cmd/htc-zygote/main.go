@@ -315,6 +315,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		<-hup
 		close(leave)
 	}()
+	defer dumpOnUSR1(a.DumpGoroutines)()
 	if err := started(); err != nil {
 		return err
 	}
@@ -344,6 +345,28 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		return syscall.Exec(self, os.Args, env) //nolint:gosec // ourselves
 	default:
 		return nil
+	}
+}
+
+// dumpOnUSR1 calls dump at each SIGUSR1, until the returned function is
+// called. SIGQUIT keeps Go's own meaning: the stacks to stderr, and an exit.
+func dumpOnUSR1(dump func(why string)) func() {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGUSR1)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-c:
+				dump("SIGUSR1")
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(c)
+		close(done)
 	}
 }
 
@@ -541,6 +564,9 @@ func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 func problems(say func(format string, args ...any), o *agent.Overview) {
 	if o.DockerProblem != "" {
 		say("%s cannot be used: %s", runner, o.DockerProblem)
+	}
+	if o.Status.AgentProblem != "" {
+		say("%s", o.Status.AgentProblem)
 	}
 	if o.Status.RolledBack {
 		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")

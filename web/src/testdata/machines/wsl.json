@@ -528,6 +528,7 @@
     "send_problem": "",
     "isolation_problem": "",
     "install_problem": "",
+    "agent_problem": "",
     "host_settings": null,
     "events": [
       {

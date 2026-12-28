@@ -79,6 +79,7 @@ func (a *Agent) overview() Overview {
 		Settings: a.cfg.Origins(), SettingsFile: a.cfg.File(), AllowLacks: a.settings.AllowLacks,
 	}
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
+	o.Status.AgentProblem = a.engine.dog.trouble()
 	if s.Paused {
 		o.ScreenPause = s.ScreenPause
 	}
