@@ -68,7 +68,7 @@ func Main([]string) int {
 			// Again every second while memory is short, in case something
 			// has just started.
 			killed := killStarters()
-			contained, err := killContainers()
+			contained, err := KillContainers()
 			if !low {
 				also := ""
 				if contained {
@@ -187,14 +187,14 @@ func killEach(pids []int) int {
 	return killed
 }
 
-// killContainers kills every job's container, and says whether there was
+// KillContainers kills every job's container, and says whether there was
 // one to kill, and what did not work.
 //
 // Before Linux 5.14 a cgroup has no cgroup.kill, and the containers'
 // processes are in PID namespaces whose numbers this container does not
 // see, so each container is given no memory instead: the kernel then kills
 // what is in it.
-func killContainers() (bool, error) {
+func KillContainers() (bool, error) {
 	if _, err := os.Stat(jobs); err != nil {
 		return false, nil // without the cgroup, no job has a container
 	}

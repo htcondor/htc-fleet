@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/htc-fleet/linux/evict"
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
@@ -169,9 +170,12 @@ func run() error {
 	return err
 }
 
-// kill kills every job's container, as evict would.
+// kill kills every job's container, as evict does.
 func kill() error {
-	return os.WriteFile(cgroup+"/cgroup.kill", []byte("1"), 0o666) //nolint:gosec // a cgroup's file
+	if killed, err := evict.KillContainers(); !killed {
+		return errors.Join(errors.New("no job's container was found"), err)
+	}
+	return nil
 }
 
 // removeTree removes a directory and what is in it. A link or a file stays.

@@ -23,7 +23,8 @@ import (
 )
 
 // MachineFault is why no job may start at the moment, or "". The network is
-// a setting of HTC_EP_JOB_NETWORK.
+// a setting of HTC_EP_JOB_NETWORK. It takes at most 4 seconds, within the
+// owner probe's 5.
 func MachineFault(network string) string {
 	if _, ok := htcep.Networks[network]; !ok {
 		return "there is no job network " + network
@@ -41,7 +42,7 @@ func machineFault(ctx context.Context, network string) string {
 		}
 	}
 	n := htcep.Networks[network]
-	seen, err := output(ctx, 10*time.Second, docker, "network", "inspect", "-f",
+	seen, err := output(ctx, 4*time.Second, docker, "network", "inspect", "-f",
 		`{{.Driver}} {{index .Options "com.docker.network.bridge.name"}}`, n.Name)
 	if err != nil {
 		return "there is no network " + n.Name

@@ -78,14 +78,14 @@ func TestContainersGoThroughTheirCommonCgroup(t *testing.T) {
 	was := jobs
 	jobs = filepath.Join(t.TempDir(), "htc-jobs.slice")
 	defer func() { jobs = was }()
-	if killed, err := killContainers(); killed || err != nil {
+	if killed, err := KillContainers(); killed || err != nil {
 		t.Errorf("killed the containers of a cgroup that is not there: %v", err)
 	}
 	if err := os.Mkdir(jobs, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(jobs, "cgroup.kill"), "")
-	if killed, err := killContainers(); !killed || err != nil {
+	if killed, err := KillContainers(); !killed || err != nil {
 		t.Errorf("did not kill the containers: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(jobs, "cgroup.kill")); err != nil || string(b) != "1" {
@@ -105,7 +105,7 @@ func TestWithoutCgroupKillTheContainersGetNoMemory(t *testing.T) {
 	}
 	write(t, filepath.Join(jobs, "docker-a.scope", "memory.swap.max"), "max")
 	write(t, filepath.Join(jobs, "cgroup.procs"), "")
-	killed, err := killContainers()
+	killed, err := KillContainers()
 	if !killed || err == nil || !strings.Contains(err.Error(), "cgroup.kill") {
 		t.Errorf("%v, %v", killed, err)
 	}

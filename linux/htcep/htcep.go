@@ -478,39 +478,6 @@ func CacheRoom(size, reserved, free, used int64) int64 {
 	return max(0, min(size, max(used, (free+used-reserved)>>1)))
 }
 
-var cacheLine = regexp.MustCompile(`(?m)^(SizeMb|UsedMb|Device) = (\d+)$`)
-
-// CacheUnfilled is the MB that the Pelican cache may still take from the
-// disk where jobs' sandboxes are: what the startd keeps for it, as well as
-// RESERVED_DISK. As the cache fills, free space falls by as much as this
-// does, so what the startd offers stays the same. Nothing while the cache is
-// not running, and nothing if it keeps its objects on another file system.
-func CacheUnfilled() int64 {
-	status, _ := Read(filepath.Join(filepath.Dir(CacheSocket), "status"))
-	dev, ok := deviceOf(Execute)
-	if !ok {
-		return 0
-	}
-	return unfilled(status, Uptime(), dev)
-}
-
-func unfilled(status string, now float64, dev uint64) int64 {
-	if !freshAt(status, 30, now) {
-		return 0
-	}
-	found := map[string]string{}
-	for _, m := range cacheLine.FindAllStringSubmatch(status, -1) {
-		found[m[1]] = m[2]
-	}
-	device, err1 := strconv.ParseUint(found["Device"], 10, 64)
-	size, err2 := strconv.ParseInt(found["SizeMb"], 10, 64)
-	used, err3 := strconv.ParseInt(found["UsedMb"], 10, 64)
-	if err := errors.Join(err1, err2, err3); err != nil || device != dev {
-		return 0
-	}
-	return max(0, size-used)
-}
-
 var (
 	connectedLine = regexp.MustCompile(`(?m)^Connected = True$`)
 	reachableLine = regexp.MustCompile(`(?m)^Reachable = True$`)
