@@ -334,6 +334,25 @@ func blockedIn(report string, now float64) ([]netip.Prefix, bool) {
 	return n, true
 }
 
+var gatewaysLine = regexp.MustCompile(`(?m)^Gateways = "([0-9.,]*)"$`)
+
+// WayOut is whether the guard's report names a gateway through which jobs
+// on the network nat reach the internet. It is false if the guard is not at
+// work, and while the machine has no way out, as when a VPN takes all its
+// traffic.
+func WayOut() bool {
+	report, _ := Read(Guard)
+	return wayOutIn(report, Uptime())
+}
+
+func wayOutIn(report string, now float64) bool {
+	if _, ok := blockedIn(report, now); !ok {
+		return false
+	}
+	m := gatewaysLine.FindStringSubmatch(report)
+	return m != nil && m[1] != ""
+}
+
 // CacheRoom is the MB that the Pelican cache may use: its size, or half of
 // what is free above what is reserved if that is less. What it has already
 // counts as free, and it may keep it.
