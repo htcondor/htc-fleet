@@ -105,9 +105,8 @@
         }
         $wsl = Get-WslVersion
         if (-not $wsl) {
-            # Windows' own wsl.exe may wait for a keypress before it installs
-            # WSL, and fails where nobody can press one; WSL's installer asks
-            # nothing.
+            # Windows' own wsl.exe installs WSL from a console, but without
+            # one it says that WSL is not installed and fails.
             $restart = $false
             try {
                 $restart = Install-WslForAll
