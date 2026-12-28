@@ -413,6 +413,10 @@ func (h hook) sifImage(ad map[string]string) (string, error) {
 	f, err := os.OpenFile(iwd+"/"+file, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // in the job's own directory, as its user
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		// condor_submit keeps a URL here and the file's name in ContainerImage.
+		if m := quoted.FindStringSubmatch(ad["containerimagefullpath"]); m != nil {
+			container = escaped.ReplaceAllString(m[1], "$1")
+		}
 		return h.objectImage(container)
 	case err != nil:
 		return "", refusal{hold, "the .sif image cannot be read"}

@@ -394,7 +394,7 @@ func TestASIFImageThatTheCacheCanNameIsNotDownloaded(t *testing.T) {
 	s := newSetup(t)
 	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d")
 	image := "osdf:///ospool/x.sif"
-	ad := s.jobAd("JobUniverse = 5", `ContainerImage = "`+image+`"`, "WantSIF = true")
+	ad := s.jobAd("JobUniverse = 5", `ContainerImage = "x.sif"`, `ContainerImageFullPath = "`+image+`"`, `ContainerImageSource = "osdf"`, "WantSIF = true")
 	code, out, calls := s.run([]string{image}, nil, ad)
 	if code != 0 || len(calls) != 0 || !strings.Contains(out, `TransferUrl = "`+image+`"; TransferSuccess = true;`) ||
 		!strings.Contains(out, "NotDownloaded = true") {
@@ -427,6 +427,8 @@ func TestASIFImageIsDownloadedOtherwise(t *testing.T) {
 		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/y.sif"`, "WantSIF = true"}},
 		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/x.sif"`, `ContainerImage = "osdf:///ospool/x.sif"`, "WantSIF = true"}},
 		{"osdf:///ospool/x.sif?recursive", []string{`ContainerImage = "osdf:///ospool/x.sif?recursive"`, "WantSIF = true"}},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "x.sif"`, "WantSIF = true"}},
+		{"osdf:///ospool/x.sif", []string{`ContainerImage = "x.sif"`, `ContainerImageFullPath = "osdf:///ospool/y.sif"`, "WantSIF = true"}},
 	} {
 		ad := c.ad
 		if ad == nil {

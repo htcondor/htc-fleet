@@ -198,6 +198,27 @@ func TestSIFImages(t *testing.T) {
 			t.Errorf("%s: %q", c.image, out)
 		}
 	}
+	// As condor_submit writes them: the file's name, and the URL apart.
+	for _, c := range []struct {
+		full, dir, want, code string
+	}{
+		{"osdf:///ospool/x.sif", iwd, local, ""},
+		{"osdf:///ospool/x.sif", "", remote, ""},
+		{"pelican://osg-htc.org/ospool/x.sif", "", remote, ""},
+		{"osdf:///ospool/gone.sif", "", "", "300"},
+		{"pelican://elsewhere.org/ospool/x.sif", "", "", "1"},
+	} {
+		dir := c.dir
+		if dir == "" {
+			dir = t.TempDir()
+		}
+		file := c.full[strings.LastIndexByte(c.full, '/')+1:]
+		ad := append(slices.Clone(job), `ContainerImage = "`+file+`"`, `ContainerImageFullPath = "`+c.full+`"`, `ContainerImageSource = "osdf"`)
+		out := hookOut(t, ad, run{iwd: dir, objects: objects})
+		if out["HookStatusCode"] != c.code || c.want != "" && out["DockerImage"] != `"`+c.want+`"` {
+			t.Errorf("%s: %q", c.full, out)
+		}
+	}
 	name, _ := sifimage.FileName("x.sif", hello)
 	if out := hookOut(t, []string{"JobUniverse = 5", "WantDocker = true", `DockerImage = "` + name + `"`}, run{}); out["HookStatusCode"] != "1" {
 		t.Errorf("a registry image named as a converted one: %q", out)

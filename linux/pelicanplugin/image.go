@@ -14,9 +14,11 @@ import (
 )
 
 var (
-	// containerImage and wantSIF are lines of the job's ad, which the
-	// starter writes in the old format.
+	// containerImage, fullPath and wantSIF are lines of the job's ad, which
+	// the starter writes in the old format. condor_submit keeps an image's
+	// URL in ContainerImageFullPath and its file name in ContainerImage.
 	containerImage = regexp.MustCompile(`(?im)^ContainerImage[ \t]*=[ \t]*"([^"\\\n]*)"[ \t]*$`)
+	fullPath       = regexp.MustCompile(`(?im)^ContainerImageFullPath[ \t]*=[ \t]*"([^"\\\n]*)"[ \t]*$`)
 	wantSIF        = regexp.MustCompile(`(?im)^WantSIF[ \t]*=[ \t]*true[ \t]*$`)
 
 	// object asks the cache for an object's checksum; tests change it.
@@ -33,7 +35,10 @@ func jobImage(jobAd string) string {
 		return ""
 	}
 	text := read(jobAd)
-	image, ok := only(containerImage, text)
+	image, ok := only(fullPath, text)
+	if !ok {
+		image, ok = only(containerImage, text)
+	}
 	if !ok || len(wantSIF.FindAllString(text, -1)) != 1 {
 		return ""
 	}
