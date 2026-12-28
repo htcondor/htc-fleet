@@ -193,6 +193,10 @@ func (w wrapper) create(args []string) int {
 			if !ok {
 				break
 			}
+			if total := totalSpace(j.workdir); total > 0 && full.need > total {
+				return report(refusef("the .sif image needs %d MiB free to be converted, with the image, and the disk here holds "+
+					"%d MiB in all", inMiB(full.need), total>>20))
+			}
 			if !w.leave(ctx, j, full, try < mostTries) {
 				if ctx.Err() != nil {
 					return 1

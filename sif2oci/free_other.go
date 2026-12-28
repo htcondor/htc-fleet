@@ -19,3 +19,7 @@ package sif2oci
 // Free is the space on the file system of dir for users other than root;
 // here the file system cannot be asked.
 func Free(string) (int64, bool) { return 0, false }
+
+// Total is the size of the file system of dir; here the file system cannot
+// be asked.
+func Total(string) (int64, bool) { return 0, false }

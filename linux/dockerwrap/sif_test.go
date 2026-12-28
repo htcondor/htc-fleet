@@ -722,6 +722,35 @@ func TestRoomThatComesIsUsed(t *testing.T) {
 	}
 }
 
+// TestAnImageLargerThanTheDisk: a job whose conversion needs more free than
+// the whole disk holds is refused at once, which holds it, and does not
+// wait to be evicted.
+func TestAnImageLargerThanTheDisk(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	wasFree, wasTotal := freeSpace, totalSpace
+	t.Cleanup(func() { freeSpace, totalSpace = wasFree, wasTotal })
+	need := int64(5 << 30)
+	freeSpace = func(string) int64 { return 1 << 30 }
+	for _, c := range []struct {
+		total  int64
+		waited int
+		marks  int
+	}{{need - 1, 0, 0}, {need, 2, 2}, {-1, 2, 2}} {
+		totalSpace = func(string) int64 { return c.total }
+		var marks []string
+		waited, tries := 0, 0
+		w := leavingWrapper(&marks, &waited)
+		w.converter = func(context.Context, job) error {
+			tries++
+			return tooFull{need: need, why: "the disk is too full"}
+		}
+		w.fault = func(context.Context, string) string { return "" }
+		if code := w.create(with(starter, []string{file, "./run"})); code != 1 || tries != 1 || waited != c.waited || len(marks) != c.marks {
+			t.Errorf("a disk of %d bytes: %d, %d tries, waited %d, marks %q", c.total, code, tries, waited, marks)
+		}
+	}
+}
+
 // TestALeavingJobIsKnownByItsGlobalJobId: a job is recorded by the
 // GlobalJobId in the ad in its directory, which must be one and name the job
 // of its container; otherwise it is not recorded.

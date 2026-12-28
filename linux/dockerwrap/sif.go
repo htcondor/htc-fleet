@@ -59,7 +59,8 @@ import (
 // A bad image is refused, which holds the job. Running out of memory,
 // Docker's failures and running out of time are failures; the job is held
 // unless the startd evicts it over a fault of the machine first. A job that
-// the disk is too full for waits to be evicted; see leaving.go.
+// the disk is too full for waits to be evicted; see leaving.go. One that
+// needs more free than the whole disk holds is refused.
 
 // Settings that tests change
 var (
@@ -78,6 +79,14 @@ var (
 	freeSpace = func(dir string) int64 {
 		if free, ok := sif2oci.Free(dir); ok {
 			return free
+		}
+		return -1
+	}
+	// totalSpace is the size of the file system of a directory, or -1 if
+	// that cannot be asked.
+	totalSpace = func(dir string) int64 {
+		if total, ok := sif2oci.Total(dir); ok {
+			return total
 		}
 		return -1
 	}

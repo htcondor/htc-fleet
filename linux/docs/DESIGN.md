@@ -118,7 +118,8 @@ checks. An object is downloaded if it has the object's size and twice three
 times that size and a GiB free, three times being what a gzip- or
 zstd-compressed image takes uncompressed. When there is not, the job waits
 to be evicted, and runs elsewhere; it looks for room every 5 seconds, and
-converts its image after all if room comes, up to three times.
+converts its image after all if room comes, up to three times. A job that
+needs more free than the whole file system holds is held at once.
 
 A job whose container `docker` cannot create yet, because the disk is too
 full or the machine has a fault, would be held if `docker create` failed:
