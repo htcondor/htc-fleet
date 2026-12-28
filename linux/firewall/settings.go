@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -93,23 +94,53 @@ func Networks(texts []string, version int) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// Lookup gives the IPv4 addresses of a name, or none if it cannot be looked
-// up in 5 seconds.
+// Remember is how long a name's last addresses stand in for it while it
+// cannot be looked up.
+const Remember = 10 * time.Minute
+
+var (
+	resolve = func(ctx context.Context, name string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
+	}
+	clock = time.Now
+
+	answersMu sync.Mutex
+	answers   = map[string]answer{} // the last addresses found of each name
+)
+
+type answer struct {
+	addrs []netip.Addr
+	at    time.Time
+}
+
+// Lookup gives the IPv4 addresses of a name. If it cannot be looked up in 5
+// seconds, they are those it last had, if that was less than Remember ago,
+// and otherwise none.
 func Lookup(name string) []netip.Addr {
 	if name == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
-	if err != nil {
-		return nil
+	found, err := resolve(ctx, name)
+	now := clock()
+	answersMu.Lock()
+	defer answersMu.Unlock()
+	for n, a := range answers {
+		if now.Sub(a.at) >= Remember {
+			delete(answers, n)
+		}
+	}
+	if err != nil || len(found) == 0 {
+		return slices.Clone(answers[name].addrs)
 	}
 	for i, a := range found {
 		found[i] = a.Unmap()
 	}
 	slices.SortFunc(found, netip.Addr.Compare)
-	return slices.Compact(found)
+	found = slices.Compact(found)
+	answers[name] = answer{slices.Clone(found), now}
+	return found
 }
 
 // PoolName is the pool that the execution point reaches directly, or "" if

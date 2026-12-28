@@ -15,6 +15,7 @@
 package firewall
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"net/netip"
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func message(kind uint16, payload []byte, flags uint16) []byte {
@@ -682,6 +684,32 @@ func TestThePoolIsNoExceptionWhenHTCondorGoesThroughTheBroker(t *testing.T) {
 			t.Error(l)
 		}
 	}
+}
+
+func TestALookupThatFailsKeepsTheLastAnswerForAWhile(t *testing.T) {
+	beforeResolve, beforeClock := resolve, clock
+	t.Cleanup(func() { resolve, clock = beforeResolve, beforeClock })
+	now := time.Unix(1000, 0)
+	clock = func() time.Time { return now }
+	var answer []netip.Addr
+	var err error
+	resolve = func(context.Context, string) ([]netip.Addr, error) { return answer, err }
+	answer = addrs("192.0.2.9", "::ffff:192.0.2.8", "192.0.2.9")
+	equal(t, texts(Lookup("cm.example.org")), []string{"192.0.2.8", "192.0.2.9"})
+	answer, err = nil, errors.New("timed out")
+	now = now.Add(Remember - time.Second)
+	equal(t, texts(Lookup("cm.example.org")), []string{"192.0.2.8", "192.0.2.9"}, "a failure")
+	answer, err = nil, nil
+	equal(t, texts(Lookup("cm.example.org")), []string{"192.0.2.8", "192.0.2.9"}, "no addresses")
+	equal(t, texts(Lookup("other.example.org")), nil, "another name")
+	now = now.Add(time.Second)
+	equal(t, texts(Lookup("cm.example.org")), nil, "too long ago")
+	// Each answer found starts the time again.
+	answer = addrs("192.0.2.7")
+	Lookup("cm.example.org")
+	answer, err = nil, errors.New("timed out")
+	now = now.Add(Remember - time.Second)
+	equal(t, texts(Lookup("cm.example.org")), []string{"192.0.2.7"})
 }
 
 func TestTheBrokerIsReachedAtItsPublicAddressesOnly(t *testing.T) {
