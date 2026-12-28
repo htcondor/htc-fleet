@@ -21,8 +21,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/htcondor/htc-fleet/linux/logs"
+	"time"
 )
 
 func appendTo(t *testing.T, path, text string) {
@@ -39,9 +38,18 @@ func appendTo(t *testing.T, path, text string) {
 	}
 }
 
+// runningSince says that the processes that write the logs started at a
+// time, or that none runs if it is the zero time.
+func runningSince(t *testing.T, since time.Time) {
+	was := started
+	t.Cleanup(func() { started = was })
+	started = func(string) (time.Time, bool) { return since, !since.IsZero() }
+}
+
 func TestFollowsTheBrokersLog(t *testing.T) {
+	runningSince(t, time.Unix(1, 0))
 	path := filepath.Join(t.TempDir(), "CcbLog")
-	e := &farEnd{log: logs.NewFollower(path, false)}
+	e := newFarEnd(path)
 	defer e.log.Close()
 	if e.update() {
 		t.Error("connected before the log says so")
@@ -77,6 +85,7 @@ func TestTheDaemonsGetTheAddressThatTheCCBGave(t *testing.T) {
 		return fmt.Sprintf(ad, fmt.Sprintf("CCBID=192.0.2.1:9618%%3faddrs%%3d192.0.2.1-9618%%26alias%%3dcm%%26noUDP%%26sock%%3dcollector#%d", number)+
 			"&PrivNet=spark-1&")
 	}
+	runningSince(t, time.Unix(1, 0))
 	dir := sharedPort(t)
 	told := false
 	pool := newPoolCCB(filepath.Join(dir, "SharedPortLog"), func() float64 { return 0 })
@@ -112,6 +121,7 @@ func TestTheDaemonsGetTheAddressThatTheCCBGave(t *testing.T) {
 }
 
 func TestTheSharedPortIsToldLessOften(t *testing.T) {
+	runningSince(t, time.Unix(1, 0))
 	dir := sharedPort(t)
 	if err := os.WriteFile(sharedPortAd, []byte(fmt.Sprintf(ad, "")), 0o600); err != nil {
 		t.Fatal(err)
@@ -197,5 +207,102 @@ func TestTheReport(t *testing.T) {
 	b, _ := os.ReadFile(report) //nolint:gosec // below the test's directory
 	if !strings.HasPrefix(string(b), "Time = ") || !strings.HasSuffix(string(b), "\nConnected = True\nReachable = False\n") {
 		t.Errorf("%q", b)
+	}
+}
+
+func brokerLine(at time.Time, msg string) string {
+	return fmt.Sprintf("time=%s level=INFO msg=%q pid=110\n", at.UTC().Format("2006-01-02T15:04:05.000Z"), msg)
+}
+
+func TestTheBrokersLogBeforeItWasRotated(t *testing.T) {
+	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
+	runningSince(t, began)
+	path := filepath.Join(t.TempDir(), "CcbLog")
+	appendTo(t, path+".old", brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
+	appendTo(t, path, brokerLine(began.Add(time.Hour), "rate limits"))
+	e := newFarEnd(path)
+	defer e.log.Close()
+	for range 2 {
+		if !e.update() {
+			t.Error("not connected")
+		}
+	}
+}
+
+func TestWhatTheBrokerSaidBeforeItStarted(t *testing.T) {
+	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "CcbLog")
+	appendTo(t, path, brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
+	runningSince(t, time.Time{})
+	e := newFarEnd(path)
+	defer e.log.Close()
+	if e.update() {
+		t.Error("connected without a broker")
+	}
+	runningSince(t, began.Add(time.Minute)) // started again, and has yet to say so
+	if e.update() {
+		t.Error("connected as the broker before")
+	}
+	appendTo(t, path, brokerLine(began.Add(time.Minute), "** CCB starting"))
+	if e.update() {
+		t.Error("connected as it starts")
+	}
+	appendTo(t, path, brokerLine(began.Add(61*time.Second), "inside CCB registered upstream"))
+	if !e.update() {
+		t.Error("not connected")
+	}
+}
+
+func TestWhatTheSharedPortSaidBeforeItStarted(t *testing.T) {
+	dir := sharedPort(t)
+	began := time.Date(2026, 12, 19, 19, 45, 15, 0, time.Local)
+	stamp := func(at time.Time) string { return at.Format("01/02/06 15:04:05 ") }
+	registered := "CCBListener: registered with CCB server cm as ccbid 192.0.2.1:9618#1\n"
+	appendTo(t, filepath.Join(dir, "SharedPortLog.old"), stamp(began)+registered)
+	appendTo(t, filepath.Join(dir, "SharedPortLog"), stamp(began.Add(time.Hour))+"Something else\n")
+	if err := os.WriteFile(sharedPortAd, []byte(fmt.Sprintf(ad, "CCBID=192.0.2.1:9618#1&")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runningSince(t, began.Add(-time.Minute))
+	pool := newPoolCCB(filepath.Join(dir, "SharedPortLog"), func() float64 { return 0 })
+	defer pool.log.Close()
+	pool.reload = func() { t.Error("told") }
+	if !pool.update() {
+		t.Error("not reachable after the log was rotated")
+	}
+	runningSince(t, began.Add(time.Hour)) // started again, and has yet to register
+	if pool.update() {
+		t.Error("reachable at the address it had before")
+	}
+}
+
+func TestWhenAProcessStarted(t *testing.T) {
+	proc := t.TempDir()
+	write := func(name, text string) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(proc, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proc, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stat := func(ticks int) string {
+		return fmt.Sprintf("7 (htc ccb) S 1 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 %d 1000 100 18446744073709551615\n", ticks)
+	}
+	if _, ok := startedIn(proc, "htc-ccb"); ok {
+		t.Error("started without /proc/stat")
+	}
+	write("stat", "cpu  1 2 3\nbtime 1766000000\nprocesses 9\n")
+	write("7/comm", "htc-ccb\n")
+	write("7/stat", stat(12345))
+	write("8/comm", "htc-ccb\n")
+	write("8/stat", stat(23456))
+	write("9/comm", "condor_master\n")
+	write("9/stat", stat(99999))
+	if at, ok := startedIn(proc, "htc-ccb"); !ok || !at.Equal(time.Unix(1766000234, 560_000_000)) {
+		t.Error(at, ok)
+	}
+	if _, ok := startedIn(proc, "condor_shared_p"); ok {
+		t.Error("started")
 	}
 }
