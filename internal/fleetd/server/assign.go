@@ -327,11 +327,12 @@ var errUnavailable = errors.New("no usable configuration")
 // and the commit is "": the one in force did not assign it. But if the
 // release it was last told is no longer trusted, it is told to run nothing.
 // Either way it is sent the endorsements in effect, so that it learns of a
-// revocation.
+// revocation. Without a usable configuration, only staff's requests of its
+// htc-zygote are sent, with what it was told last.
 func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, string, error) {
 	snap := s.snapshot()
 	if snap == nil {
-		return nil, "", "", errUnavailable
+		return s.requestsOnly(ctx, h)
 	}
 	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
 		return withRequests(a.desired(h.Suspended, s.updateFor(h)), h), snap.Commit, "", nil
@@ -364,6 +365,25 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	last.Suspended, last.Endorsements = h.Suspended, trust.Current()
 	s.updateFor(h).fill(last)
 	return withRequests(last, h), "", stopped, nil // what it was told before keeps its commit
+}
+
+// requestsOnly is what a host was told last, with staff's requests of its
+// htc-zygote that it has yet to carry out, for while there is no usable
+// configuration: a restart may be what it takes. Without such requests, or
+// anything told before, it is errUnavailable.
+func (s *Server) requestsOnly(ctx context.Context, h *store.Host) (*api.Desired, string, string, error) {
+	if h.Goroutines.ID == "" && h.Restart.ID == "" {
+		return nil, "", "", errUnavailable
+	}
+	last, err := s.store.LastDesired(ctx, h.ID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if last == nil {
+		return nil, "", "", errUnavailable
+	}
+	last.Suspended = h.Suspended
+	return withRequests(last, h), "", h.Stopped, nil
 }
 
 // withRequests puts staff's requests of the host's htc-zygote that it has

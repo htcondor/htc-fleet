@@ -131,3 +131,31 @@ func TestAgentRequestsUnknown(t *testing.T) {
 		}
 	})
 }
+
+// Without a usable configuration, a machine still gets staff's requests, with
+// what it was told last; once they are done, the service cannot say.
+func TestAgentRequestsWithoutConfiguration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPolling(t)
+		p.srv.snap.Store(nil)
+		_, err := p.h.Desired(t.Context(), "", 0)
+		wantCode(t, err, http.StatusServiceUnavailable, errUnavailableNow)
+
+		p.stan.post("/machines/"+p.id+"/htc-zygote/restart", map[string]any{})
+		d := p.desired(p.h)
+		if d.RestartHTCZygote == "" || d.Release == nil || d.Release.Digest() != p.d.Release.Digest() {
+			t.Fatalf("%+v", d)
+		}
+		s, err := p.h.StatusFor(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Requests = &api.RequestsDone{RestartHTCZygote: d.RestartHTCZygote}
+		if err := p.h.Report(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.h.Desired(t.Context(), "", 0)
+		wantCode(t, err, http.StatusServiceUnavailable, errUnavailableNow)
+		auditedOnce(t, p, map[string]string{"fleet.machine.htc_zygote_restart_asked": "stan", "fleet.machine.htc_zygote_restarted": "one"})
+	})
+}

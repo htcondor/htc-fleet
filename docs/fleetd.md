@@ -1104,8 +1104,9 @@ turns of the others as they were; each is in the audit log as
 On a machine's page, staff can also ask its `htc-zygote` to write the stacks of
 its goroutines into its log (`agent`), or to restart the `htc-zygote` program.
 A restart leaves containers running and does not restart the machine. The
-machine gets the request with what it should run, carries it out once, and
-says so in its next report. Asking again before then changes nothing. The audit log has `fleet.machine.goroutines_asked`,
+machine gets the request with what it should run, even while the configuration
+cannot be used, carries it out once, and says so in its next report. Asking again
+before then changes nothing. The audit log has `fleet.machine.goroutines_asked`,
 `fleet.machine.goroutines_written`, `fleet.machine.htc_zygote_restart_asked` and
 `fleet.machine.htc_zygote_restarted`.
 
