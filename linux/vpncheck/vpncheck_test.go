@@ -15,7 +15,9 @@
 package vpncheck
 
 import (
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,10 +48,91 @@ func runningSince(t *testing.T, since time.Time) {
 	started = func(string) (time.Time, bool) { return since, !since.IsZero() }
 }
 
+// oldBroker is a broker that does not report its upstreams.
+func oldBroker() (bool, bool) { return false, false }
+
+// answer is what a broker answers on its socket with a reply.
+func answer(t *testing.T, reply string) (registered, says bool) {
+	t.Helper()
+	c, broker := net.Pipe()
+	got := make(chan map[string]any, 1)
+	go func() {
+		defer func() { _ = broker.Close() }()
+		var q map[string]any
+		if json.NewDecoder(broker).Decode(&q) != nil {
+			q = nil
+		}
+		got <- q
+		_, _ = broker.Write([]byte(reply))
+	}()
+	registered, says = exchange(c)
+	_ = c.Close()
+	if q := <-got; q["upstreams_only"] != true {
+		t.Errorf("query %v", q)
+	}
+	return registered, says
+}
+
+func TestAsksTheBroker(t *testing.T) {
+	for _, c := range []struct {
+		reply            string
+		registered, says bool
+	}{
+		{`{"upstreams":[{"next_hop":"ccb.example.org:9618","state":"Connected","reconnects":0}]}` + "\n", true, true},
+		{`{"upstreams":[{"state":"Connected"},{"state":"Connected"}]}`, true, true},
+		{`{"upstreams":[{"state":"Connected"},{"state":"Disconnected"}]}`, false, true},
+		{`{"upstreams":[{"state":"Connecting"}]}`, false, true},
+		{`{"upstreams":[{"state":"connected"}]}`, false, true},
+		{`{"upstreams":[{}]}`, false, true},
+		{`{"upstreams":[]}`, false, true},
+		{`{}`, false, true},
+		{`{"error":"unreadable query"}`, false, true},
+		{`{"upstreams":[{"state":"Connected"}]`, false, true},
+		{``, false, true},
+		{`{"report":{"live":{}},"upstreams":[{"state":"Connected"}]}`, true, true},
+		{`{"report":{"live":{}}}`, false, false},
+	} {
+		registered, says := answer(t, c.reply)
+		if registered != c.registered || says != c.says {
+			t.Errorf("%s: registered %v, says %v", c.reply, registered, says)
+		}
+	}
+}
+
+func TestABrokerThatDoesNotAnswer(t *testing.T) {
+	if registered, says := askBroker(filepath.Join(t.TempDir(), "htc-ccb.top")); registered || !says {
+		t.Errorf("registered %v, says %v", registered, says)
+	}
+}
+
+func TestTheBrokersAnswerOverItsLog(t *testing.T) {
+	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
+	runningSince(t, began)
+	path := filepath.Join(t.TempDir(), "CcbLog")
+	appendTo(t, path, brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
+	e := newFarEnd(path)
+	defer e.log.Close()
+	registered := false
+	e.ask = func() (bool, bool) { return registered, true }
+	if e.update() {
+		t.Error("registered when the broker says not")
+	}
+	appendTo(t, path, brokerLine(began.Add(time.Minute), "upstream registration dropped; reconnecting"))
+	registered = true
+	if !e.update() {
+		t.Error("not registered when the broker says so")
+	}
+	e.ask = oldBroker
+	if e.update() {
+		t.Error("registered when the log says not")
+	}
+}
+
 func TestFollowsTheBrokersLog(t *testing.T) {
 	runningSince(t, time.Unix(1, 0))
 	path := filepath.Join(t.TempDir(), "CcbLog")
 	e := newFarEnd(path)
+	e.ask = oldBroker
 	defer e.log.Close()
 	if e.update() {
 		t.Error("connected before the log says so")
@@ -220,6 +303,7 @@ func TestTheBrokersLogBeforeItWasRotated(t *testing.T) {
 	appendTo(t, path+".old", brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
 	appendTo(t, path, brokerLine(began.Add(time.Hour), "rate limits"))
 	e := newFarEnd(path)
+	e.ask = oldBroker
 	defer e.log.Close()
 	for range 2 {
 		if !e.update() {
@@ -234,6 +318,7 @@ func TestWhatTheBrokerSaidBeforeItStarted(t *testing.T) {
 	appendTo(t, path, brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
 	runningSince(t, time.Time{})
 	e := newFarEnd(path)
+	e.ask = oldBroker
 	defer e.log.Close()
 	if e.update() {
 		t.Error("connected without a broker")

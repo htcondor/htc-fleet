@@ -25,11 +25,10 @@
 // seldom changes while the machine runs, and when it does the shared port
 // writes the new address within 5 minutes.
 //
-// Whether the broker is registered is read from its log, from the start of
-// the log's rotation to the other name and on. What the log says counts only
-// if the broker that runs now wrote it, so that neither what a broker said
-// before it stopped nor what one said before the container started again
-// counts.
+// Whether the broker is registered, the broker says when asked on the socket
+// where it answers `htc-ccb top`: it is if every upstream it has is
+// connected. A broker too old to say is judged by its log instead, by what
+// the broker that runs now wrote in it.
 package vpncheck
 
 import (
@@ -57,6 +56,10 @@ const (
 	pluginSocket = "/run/docker/plugins/htc-ccb-vpn.sock"
 	brokerSocket = "/run/htc-ccb/vpn.sock"
 )
+
+// topSocket is where the broker answers `htc-ccb top`: in its LOG directory,
+// as CCB_TOP_SOCKET is not set. Only its user and root may connect.
+var topSocket = filepath.Join(htcep.Logs, "htc-ccb.top")
 
 var (
 	report = filepath.Join(htcep.Local, "vpn")
@@ -216,15 +219,60 @@ func brokerRuns() bool {
 	return false
 }
 
-// farEnd is whether the broker says in its log that the other end has it
-// registered.
-type farEnd struct {
-	history
-	connected bool
-	at        time.Time // when the broker said so
+// askBroker asks the broker at a socket whether it is registered with every
+// upstream it has, and whether it can say: a broker too old to say answers
+// with a report and no upstreams. One that does not answer, or has no
+// upstream, is not registered.
+func askBroker(path string) (registered, says bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return false, true
+	}
+	defer func() { _ = c.Close() }()
+	if deadline, _ := ctx.Deadline(); c.SetDeadline(deadline) != nil {
+		return false, true
+	}
+	return exchange(c)
 }
 
-func newFarEnd(path string) *farEnd { return &farEnd{history: newHistory(path)} }
+// exchange is askBroker's query and its answer on a connection.
+func exchange(c io.ReadWriter) (registered, says bool) {
+	if _, err := io.WriteString(c, `{"upstreams_only": true}`+"\n"); err != nil {
+		return false, true
+	}
+	var reply struct {
+		Report    json.RawMessage `json:"report"`
+		Upstreams []upstream      `json:"upstreams"`
+	}
+	if json.NewDecoder(io.LimitReader(c, 16<<20)).Decode(&reply) != nil {
+		return false, true
+	}
+	if reply.Upstreams == nil && reply.Report != nil {
+		return false, false
+	}
+	return len(reply.Upstreams) > 0 && !slices.ContainsFunc(reply.Upstreams, upstream.down), true
+}
+
+// upstream is one upstream of the broker as it reports it.
+type upstream struct {
+	State string `json:"state"`
+}
+
+func (u upstream) down() bool { return u.State != "Connected" }
+
+// farEnd is whether the broker is registered with the one at the other end.
+type farEnd struct {
+	history
+	ask       func() (registered, says bool)
+	connected bool
+	at        time.Time // when the broker's log said so
+}
+
+func newFarEnd(path string) *farEnd {
+	return &farEnd{history: newHistory(path), ask: func() (bool, bool) { return askBroker(topSocket) }}
+}
 
 func (e *farEnd) update() bool {
 	for _, line := range e.lines() {
@@ -232,6 +280,12 @@ func (e *farEnd) update() bool {
 			e.connected, e.at = m[2] < 0, timeOf(line)
 		}
 	}
+	if registered, says := e.ask(); says {
+		return registered
+	}
+	// The broker's log, for a broker that does not say: kept until
+	// linux/ccb.env names a golang-ccb release whose broker reports its
+	// upstreams.
 	return e.connected && current(e.at, brokerName)
 }
 
