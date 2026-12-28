@@ -73,18 +73,17 @@ func decodeBase64(s string) ([]byte, error) {
 type Object struct {
 	Path     string
 	Size     int64
-	Checksum string // as in a name: "crc32c-HEX" or "md5-HEX"
+	Checksum string // as in a name: "md5-HEX"
 }
 
-// Lookup asks the cache, at its socket, for an object's size and checksum.
-// It is false if the cache does not answer, or gives no checksum that names
-// use.
+// Lookup asks the cache, at its socket, for an object's size and MD5. It is
+// false if the cache does not answer, or gives no MD5.
 func Lookup(ctx context.Context, socket, path string) (Object, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://localhost"+path, nil)
 	if err != nil {
 		return Object{}, false
 	}
-	req.Header.Set("Want-Digest", "crc32c, md5")
+	req.Header.Set("Want-Digest", "md5")
 	resp, err := client(socket, 60*time.Second).Do(req)
 	if err != nil {
 		return Object{}, false
@@ -97,7 +96,7 @@ func Lookup(ctx context.Context, socket, path string) (Object, bool) {
 	if err != nil || size <= 0 {
 		return Object{}, false
 	}
-	sum, ok := checksum(fixCRC(digests(resp.Header)))
+	sum, ok := checksum(digests(resp.Header))
 	if !ok {
 		return Object{}, false
 	}
@@ -125,13 +124,7 @@ type Sums struct {
 // Matches is whether what was read has the checksum a name gives.
 func (s Sums) Matches(checksum string) bool {
 	alg, value, _ := strings.Cut(checksum, "-")
-	switch alg {
-	case "crc32c":
-		return value == s.CRC32C
-	case "md5":
-		return value == s.MD5
-	}
-	return false
+	return alg == "md5" && value == s.MD5
 }
 
 // hasher hashes what passes through it.
@@ -166,12 +159,14 @@ func Hash(r io.Reader) (Sums, error) {
 }
 
 // Fetch downloads an object from the cache into w, and is the checksums of
-// the bytes it read.
+// the bytes it read. If the cache gives the object's crc32c, the download
+// must have it.
 func Fetch(ctx context.Context, socket, path string, w io.Writer) (Sums, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost"+path, nil)
 	if err != nil {
 		return Sums{}, err
 	}
+	req.Header.Set("Want-Digest", "crc32c")
 	resp, err := client(socket, 0).Do(req)
 	if err != nil {
 		return Sums{}, err
@@ -187,6 +182,9 @@ func Fetch(ctx context.Context, socket, path string, w io.Writer) (Sums, error) 
 	s := h.sums()
 	if resp.ContentLength >= 0 && s.Size != resp.ContentLength {
 		return Sums{}, errors.New("the download ended early")
+	}
+	if crc, ok := fixCRC(digests(resp.Header))["crc32c"]; ok && strings.ToLower(crc) != s.CRC32C {
+		return Sums{}, errors.New("the download does not have the crc32c the cache gave")
 	}
 	return s, nil
 }

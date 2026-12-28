@@ -423,19 +423,21 @@ func TestNames(t *testing.T) {
 			t.Errorf("%q: %s", bad, f)
 		}
 	}
-	name, ok := URLName("/ospool/ap40/data/u/images/py.sif", "crc32c-0a1b2c3d")
+	md5 := "md5-" + strings.Repeat("0a1b2c3d", 4)
+	name, ok := URLName("/ospool/ap40/data/u/images/py.sif", md5)
 	if !ok || !IsConverted(name) {
 		t.Fatal(name)
 	}
-	if n, ok := Parse(name); !ok || n.Path != "/ospool/ap40/data/u/images/py.sif" || n.Checksum != "crc32c-0a1b2c3d" {
+	if n, ok := Parse(name); !ok || n.Path != "/ospool/ap40/data/u/images/py.sif" || n.Checksum != md5 {
 		t.Errorf("url: %+v", n)
 	}
 	for _, bad := range []string{
 		Host + "/sif:sha256-" + sum[:63], Host + "/sif:sha256-" + strings.ToUpper(sum), "docker.io/" + LocalName(sum),
-		Host + "/url/" + b32.EncodeToString([]byte("/a/../b")) + ":crc32c-00000000",
-		Host + "/url/" + b32.EncodeToString([]byte("relative")) + ":crc32c-00000000",
+		Host + "/url/" + b32.EncodeToString([]byte("/a/../b")) + ":" + md5,
+		Host + "/url/" + b32.EncodeToString([]byte("relative")) + ":" + md5,
+		Host + "/url/" + b32.EncodeToString([]byte("/a/b")) + ":crc32c-00000000",
 		Host + "/url/" + b32.EncodeToString([]byte("/a/b")) + ":sha1-00000000",
-		Host + "/url/" + b32.EncodeToString([]byte("/a/b")) + ":crc32c-0000000",
+		Host + "/url/" + b32.EncodeToString([]byte("/a/b")) + ":" + md5[:35],
 		Host + "/file/" + b32.EncodeToString([]byte("..")) + ":sha256-" + sum,
 		Host + "/file/" + b32.EncodeToString([]byte("a/b")) + ":sha256-" + sum,
 	} {
@@ -443,7 +445,10 @@ func TestNames(t *testing.T) {
 			t.Errorf("%s: %+v", bad, n)
 		}
 	}
-	if _, ok := URLName("/"+strings.Repeat("a", MaxPath), "crc32c-00000000"); ok {
+	if _, ok := URLName("/a/b", "crc32c-00000000"); ok {
+		t.Error("a crc32c names an image")
+	}
+	if _, ok := URLName("/"+strings.Repeat("a", MaxPath), md5); ok {
 		t.Error("a path that is too long")
 	}
 	if IsConverted("docker.io/library/alpine") || !IsConverted("HTC-EP.invalid/x") {
@@ -519,9 +524,11 @@ func TestLookup(t *testing.T) {
 		status int
 		want   string
 	}{
-		{"crc32c=0a1b2c3d,md5=1B2M2Y8AsgTpgAmY7PhCfg==", 200, "crc32c-0a1b2c3d"},
+		{"crc32c=0a1b2c3d,md5=1B2M2Y8AsgTpgAmY7PhCfg==", 200, "md5-d41d8cd98f00b204e9800998ecf8427e"},
 		{"md5=1B2M2Y8AsgTpgAmY7PhCfg==", 200, "md5-d41d8cd98f00b204e9800998ecf8427e"},
-		{"crc32c=ChssPQ==", 200, "crc32c-0a1b2c3d"},
+		{"crc32c=ChssPQ==", 200, ""},
+		{"crc32c=0a1b2c3d", 200, ""},
+		{"md5=1B2M2Y8AsgTpgAmY7PhCfg==", 500, ""},
 		{"adler32=01020304", 200, ""},
 		{"", 200, ""},
 		{"crc32c=0a1b2c3d", 500, ""},
@@ -538,18 +545,35 @@ func TestLookup(t *testing.T) {
 	}
 }
 
-// TestFetch: what is downloaded is hashed as it is read.
+// TestFetch: what is downloaded is hashed as it is read, and must have the
+// crc32c that the cache gives, if it gives one.
 func TestFetch(t *testing.T) {
 	body := []byte("hello\n")
-	socket := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	var crc string
+	socket := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if crc != "" && r.Header.Get("Want-Digest") == "crc32c" {
+			w.Header().Set("Digest", "crc32c="+crc)
+		}
+		_, _ = w.Write(body)
+	})
 	var got bytes.Buffer
 	s, err := Fetch(context.Background(), socket, "/ospool/a.sif", &got)
 	if err != nil || !bytes.Equal(got.Bytes(), body) {
 		t.Fatal(err)
 	}
 	if s.SHA256 != "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" || s.MD5 != "b1946ac92492d2347c6235b4d2611184" ||
-		!s.Matches("crc32c-"+s.CRC32C) || !s.Matches("md5-b1946ac92492d2347c6235b4d2611184") || s.Matches("crc32c-00000000") || s.Size != 6 {
+		s.Matches("crc32c-"+s.CRC32C) || !s.Matches("md5-b1946ac92492d2347c6235b4d2611184") || s.Matches("md5-"+strings.Repeat("0", 32)) || s.Size != 6 {
 		t.Errorf("%+v", s)
+	}
+	for _, c := range []struct {
+		crc string
+		ok  bool
+	}{{s.CRC32C, true}, {strings.ToUpper(s.CRC32C), true}, {"00000000", false}} {
+		crc = c.crc
+		got.Reset()
+		if _, err := Fetch(context.Background(), socket, "/ospool/a.sif", &got); (err == nil) != c.ok {
+			t.Errorf("crc32c %s: %v", c.crc, err)
+		}
 	}
 }
 

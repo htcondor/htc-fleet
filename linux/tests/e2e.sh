@@ -725,7 +725,7 @@ docker start spark-cache >/dev/null
 wait_for "the cache" 120 docker exec spark-cache grep -qx 'Ready = True' /run/htc-ep-cache/status
 docker cp "$work/alpine.sif" spark-federation:/data/public/alpine.sif
 docker exec spark-federation chown xrootd: /data/public/alpine.sif
-digest=$(docker exec spark-cache curl -sfI -H 'Want-Digest: crc32c, md5' --unix-socket /run/htc-ep-cache/pelican.sock \
+digest=$(docker exec spark-cache curl -sfI -H 'Want-Digest: md5, crc32c' --unix-socket /run/htc-ep-cache/pelican.sock \
     http://x/public/alpine.sif | tr -d '\r' | grep -i '^digest:' || true)
 echo "   the cache's checksum of the .sif object: ${digest:-none}"
 [[ -n $digest ]] || die "the cache gives no checksum for the .sif object"
@@ -738,15 +738,21 @@ arguments = /etc/alpine-release
 $runs"
 l=$(submit osdfsif "$sif_object")
 finish "$l" "with a .sif object"; output osdfsif | has '^3\.22\.' || die "job osdfsif did not run in alpine"
-if (( $(objects) == 0 )); then
+if ! grep -qi 'md5=' <<<"$digest"; then
+    # Only an MD5 names the image of an object; without it, HTCondor's plugin downloads the object.
+    (( $(objects) == 0 )) || die "the .sif object was converted as an object without an MD5"
+    ok "a .sif object runs as a Docker image; the cache gives no MD5, so it is downloaded"
+elif (( $(objects) == 0 )); then
     docker images --format '   image: {{.Repository}}:{{.Tag}}' | grep -E 'chtc-job/|htcondor\.org/' >&2 || true
     docker logs spark-ep 2>&1 | grep -E '^container: ' | tail -20 | sed 's/^/   /' >&2 || true
     docker exec spark-ep sh -c 'grep -h -iE "NotDownloaded|alpine\.sif|PREPARE_JOB|htc-ep\.invalid" /var/log/condor/StarterLog* 2>/dev/null | tail -30' | sed 's/^/   starter: /' >&2 || true
     die "the .sif object was not converted as an object"
 fi
-m=$(submit osdfsif2 "$sif_object")
-finish "$m" "with the same .sif object"; output osdfsif2 | has '^3\.22\.' || die "job osdfsif2 did not run in alpine"
-ok "a .sif object runs as a Docker image, converted once"
+if grep -qi 'md5=' <<<"$digest"; then
+    m=$(submit osdfsif2 "$sif_object")
+    finish "$m" "with the same .sif object"; output osdfsif2 | has '^3\.22\.' || die "job osdfsif2 did not run in alpine"
+    ok "a .sif object runs as a Docker image, converted once"
+fi
 docker rm -f spark-federation >/dev/null
 
 step "HTC_EP_JOB_NETWORK = none"

@@ -180,7 +180,7 @@ func TestEveryJobIsHeldAlike(t *testing.T) {
 func TestSIFImages(t *testing.T) {
 	sum := strings.Repeat("c", 64)
 	file, _ := sifimage.FileName("a.sif", sum)
-	object, _ := sifimage.URLName("/ospool/a.sif", "crc32c-01020304")
+	object, _ := sifimage.URLName("/ospool/a.sif", "md5-"+strings.Repeat("01020304", 4))
 	w := testWrapper(settings, nil)
 	for image, want := range map[string]string{
 		file:                          "chtc-job/" + sifimage.LocalName(sum),

@@ -30,20 +30,20 @@ const Host = "htc-ep.invalid"
 //
 //	htc-ep.invalid/sif:sha256-HEX         a .sif image whose bytes have this SHA-256
 //	htc-ep.invalid/file/B32:sha256-HEX    the same, from the file of this name, base32, in the job's directory
-//	htc-ep.invalid/url/B32:crc32c-HEX     the object at an OSDF path, base32, with this checksum
-//	htc-ep.invalid/url/B32:md5-HEX
+//	htc-ep.invalid/url/B32:md5-HEX        the object at an OSDF path, base32, with this MD5
 //
 // The first is shared by every user: it says what the bytes were, and the
 // image is made from them alone. The second is what a job names, so that
 // the docker wrapper knows which file to convert; it is the first on this
 // machine. The third says which object the federation reported with that
-// checksum; the image is made from what was downloaded from there, after its
-// checksum was found to be the same.
+// MD5; the image is made from what was downloaded from there, after its MD5
+// was found to be the same. A crc32c is not enough to name an image by: it
+// checks a download, and does not stand for the object's content.
 var (
 	localName = regexp.MustCompile(`^` + regexp.QuoteMeta(Host) + `/sif:sha256-([0-9a-f]{64})$`)
 	fileName  = regexp.MustCompile(`^` + regexp.QuoteMeta(Host) + `/file/([a-z2-7]{1,160}):sha256-([0-9a-f]{64})$`)
 	fileBase  = regexp.MustCompile(`^[A-Za-z0-9._~+-]{1,96}$`)
-	urlName   = regexp.MustCompile(`^` + regexp.QuoteMeta(Host) + `/url/([a-z2-7]{1,160}):(crc32c-[0-9a-f]{8}|md5-[0-9a-f]{32})$`)
+	urlName   = regexp.MustCompile(`^` + regexp.QuoteMeta(Host) + `/url/([a-z2-7]{1,160}):(md5-[0-9a-f]{32})$`)
 	objPath   = regexp.MustCompile(`^(?:/[A-Za-z0-9._~+-]+)+$`)
 	b32       = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 )
@@ -57,7 +57,7 @@ type Name struct {
 	SHA256   string // a local image's
 	File     string // a local image's file, in the job's directory
 	Path     string // an object's
-	Checksum string // "crc32c-HEX" or "md5-HEX", for an object
+	Checksum string // "md5-HEX", for an object
 }
 
 // IsConverted is whether an image is named as a converted one: it must
@@ -151,23 +151,12 @@ func ObjectPath(url, federation string) (string, bool) {
 }
 
 // checksum is a checksum as names have it, from the federation's Digest
-// header: crc32c in hex, md5 in base64. crc32c comes first, as Pelican's
-// local cache reports it for every object it has.
+// header: md5 in base64.
 func checksum(digests map[string]string) (string, bool) {
-	if v, ok := digests["crc32c"]; ok {
-		if h := strings.ToLower(v); len(h) == 8 && isHex(h) {
-			return "crc32c-" + h, true
-		}
-	}
 	if v, ok := digests["md5"]; ok {
 		if b, err := decodeBase64(v); err == nil && len(b) == 16 {
 			return "md5-" + hex.EncodeToString(b), true
 		}
 	}
 	return "", false
-}
-
-func isHex(s string) bool {
-	_, err := hex.DecodeString(s)
-	return err == nil
 }

@@ -392,7 +392,7 @@ func (s *setup) jobAd(lines ...string) string {
 
 func TestASIFImageThatTheCacheCanNameIsNotDownloaded(t *testing.T) {
 	s := newSetup(t)
-	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d")
+	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d,md5=1B2M2Y8AsgTpgAmY7PhCfg==")
 	image := "osdf:///ospool/x.sif"
 	ad := s.jobAd("JobUniverse = 5", `ContainerImage = "x.sif"`, `ContainerImageFullPath = "`+image+`"`, `ContainerImageSource = "osdf"`, "WantSIF = true")
 	code, out, calls := s.run([]string{image}, nil, ad)
@@ -412,14 +412,16 @@ func TestASIFImageThatTheCacheCanNameIsNotDownloaded(t *testing.T) {
 
 func TestASIFImageIsDownloadedOtherwise(t *testing.T) {
 	s := newSetup(t)
-	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d")
+	s.digests.Store("/ospool/x.sif", "crc32c=0a0b0c0d,md5=1B2M2Y8AsgTpgAmY7PhCfg==")
 	s.digests.Store("/ospool/none.sif", "")
+	s.digests.Store("/ospool/crc.sif", "crc32c=0a0b0c0d")
 	s.digests.Store("/ospool/sha.sif", "sha=AAAA")
 	for _, c := range []struct {
 		image string
 		ad    []string
 	}{
 		{"osdf:///ospool/none.sif", nil},
+		{"osdf:///ospool/crc.sif", nil},
 		{"osdf:///ospool/sha.sif", nil},
 		{"osdf:///ospool/gone.sif", nil},
 		{"osdf:///ospool/x.sif", []string{`ContainerImage = "osdf:///ospool/x.sif"`}},
