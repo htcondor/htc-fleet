@@ -65,7 +65,9 @@ d=DIR
 echo "$*" >> "$d/calls"
 case $1 in
 image) grep -qxF "$5" "$d/names" 2>/dev/null ;;
-load) cat > "$d/loaded.tar"; exit "$(cat "$d/load-exit" 2>/dev/null || echo 0)" ;;
+load)
+	[ -f "$d/load-gone" ] && exit 1
+	cat > "$d/loaded.tar"; exit "$(cat "$d/load-exit" 2>/dev/null || echo 0)" ;;
 container) cat "$d/oom" 2>/dev/null || echo false ;;
 run)
 	mode=
@@ -526,11 +528,43 @@ func TestLoad(t *testing.T) {
 	if _, ok := errors.AsType[failure](err); !ok {
 		t.Errorf("%v", err)
 	}
+	// What the conversion says after "docker load" failed does not make
+	// the image a bad one.
+	err = load(t.Context(), []string{"x:1"}, func(io.Writer) error { return refusal("the .sif image could not be converted") })
+	if _, ok := errors.AsType[failure](err); !ok || !strings.Contains(err.Error(), "docker load") {
+		t.Errorf("%v", err)
+	}
 	f.set("load-exit", "0")
 	f.set("calls", "")
 	err = load(t.Context(), []string{"x:1", "y:2"}, func(io.Writer) error { return refusal("no") })
 	if _, ok := errors.AsType[refusal](err); !ok || !slices.Contains(f.calls(), "rmi x:1 y:2") {
 		t.Errorf("%v, %q", err, f.calls())
+	}
+}
+
+// TestLoadThatStops: when "docker load" stops reading, sif-image says that
+// its output went away, and the conversion fails without holding the job.
+func TestLoadThatStops(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.j.image, _ = sifimage.FileName("a.sif", sha(data))
+	f.set("load-gone", "")
+	var said bytes.Buffer
+	w := conversionWrapper("")
+	j := f.j
+	err := load(t.Context(), nil, func(out io.Writer) error {
+		err := w.runConversion(t.Context(), j, conversion{memory: inspectMemory, out: out,
+			args: []string{"--sha256", sha(data), "--tag", "x", "--", "a.sif"}})
+		if err != nil {
+			said.WriteString(err.Error())
+		}
+		return err
+	})
+	if _, ok := errors.AsType[failure](err); !ok || !strings.Contains(said.String(), "was not all read") {
+		t.Errorf("%v; the conversion: %s", err, said.String())
 	}
 }
 

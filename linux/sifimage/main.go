@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -29,9 +30,29 @@ import (
 	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
-// ExitNoRoom is sif-image's exit status when the disk has no room for the
-// image (sif2oci.ErrNoRoom); other failures are 1.
-const ExitNoRoom = 3
+// sif-image's exit statuses, other than 0 and 1 for any other failure
+const (
+	// ExitNoRoom is when the disk has no room for the image
+	// (sif2oci.ErrNoRoom).
+	ExitNoRoom = 3
+	// ExitNoOutput is when standard output cannot be written, as when
+	// what reads it has gone.
+	ExitNoOutput = 4
+)
+
+// output is standard output, and the first error in writing it.
+type output struct {
+	w   io.Writer
+	err error
+}
+
+func (o *output) Write(b []byte) (int, error) {
+	n, err := o.w.Write(b)
+	if err != nil && o.err == nil {
+		o.err = err
+	}
+	return n, err
+}
 
 // tags are the names given with --tag.
 type tags []string
@@ -47,12 +68,18 @@ func (t *tags) Set(v string) error { *t = append(*t, v); return nil }
 //	sif-image --sha256 HEX --tag NAME [--tag NAME] [--punch] -- FILE
 //	sif-image --inspect -- FILE
 func Main(args []string) int {
-	err := run(args, os.Stdout, os.Stderr)
+	// A write to a closed pipe is an error, not a signal.
+	signal.Ignore(syscall.SIGPIPE)
+	out := &output{w: os.Stdout}
+	err := run(args, out, os.Stderr)
 	if err == nil {
 		return 0
 	}
 	fmt.Fprintf(os.Stderr, "sif-image: %v\n", err)
-	if errors.Is(err, sif2oci.ErrNoRoom) {
+	switch {
+	case out.err != nil:
+		return ExitNoOutput
+	case errors.Is(err, sif2oci.ErrNoRoom):
 		return ExitNoRoom
 	}
 	return 1

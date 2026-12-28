@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -137,7 +138,8 @@ func lock(name string) (func(), error) {
 }
 
 // load runs "docker load" on what write writes. If write fails after
-// "docker load" took the archive, the images it named are removed.
+// "docker load" took the archive, the images it named are removed. A
+// "docker load" that fails is a failure, whatever write returned.
 func load(ctx context.Context, tags []string, write func(io.Writer) error) error {
 	r, wr, err := os.Pipe()
 	if err != nil {
@@ -153,14 +155,18 @@ func load(ctx context.Context, tags []string, write func(io.Writer) error) error
 	werr := write(wr)
 	_ = wr.Close()
 	lerr := cmd.Wait()
-	if werr != nil {
-		if lerr == nil {
-			removeTags(tags)
-		}
-		return werr
-	}
 	if lerr != nil {
-		return failure("docker load: " + lerr.Error())
+		// What the conversion said may only be that "docker load" stopped
+		// reading.
+		why := "docker load: " + lerr.Error()
+		if werr != nil {
+			why += "; " + werr.Error()
+		}
+		return failure(why)
+	}
+	if werr != nil {
+		removeTags(tags)
+		return werr
 	}
 	return nil
 }
@@ -268,6 +274,8 @@ func (w wrapper) runConversion(ctx context.Context, j job, c conversion) error {
 		return failure("the conversion ran out of memory")
 	case code == sifimage.ExitNoRoom:
 		return failure("the disk is too full to convert the .sif image")
+	case code == sifimage.ExitNoOutput || code == 128+int(syscall.SIGPIPE) || code == -int(syscall.SIGPIPE):
+		return failure("the conversion's archive was not all read: " + lastLine(said.String()))
 	case code == 1:
 		return refusal("the .sif image could not be converted: " + lastLine(said.String()))
 	}

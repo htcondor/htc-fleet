@@ -116,6 +116,9 @@ A bad image, one of more than 4M inodes and one compressed with lzo or lzma
 is refused, and the job held. A conversion that runs out of memory or disk,
 fails in Docker or takes more than an hour fails as well, unless the machine
 has a fault: then the job waits, as any job does, for the startd to evict it.
+A `docker load` that stops reading the archive is a failure in Docker,
+whatever `sif-image` then says; `sif-image` exits with a status of its own
+when its output cannot be written.
 A conversion's container is removed however the conversion ends, and the
 images of one that failed after `docker load` took its archive.
 
