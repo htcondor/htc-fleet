@@ -34,8 +34,9 @@ def apptainer(scratch, target="", quiet=True):
     if os.path.exists("/dev/nvidiactl"):
         command.append("--nv")
     elif os.path.exists("/dev/dxg"):
-        # The GPU that Windows lends to WSL, and its libraries from Windows
-        command += ["--nv", "-B", "/dev/dxg", "-B", "/usr/lib/wsl", "--env", "LD_LIBRARY_PATH=/usr/lib/wsl/lib"]
+        # The GPU that Windows lends to WSL, and its libraries from Windows,
+        # after the image's own. Not yet tried on WSL.
+        command += ["--nv", "-B", "/dev/dxg", "-B", "/usr/lib/wsl", "--env", "APPEND_LD_LIBRARY_PATH=/usr/lib/wsl/lib"]
     if os.environ.get("HTC_EP_PELICAN_CACHE") and os.path.isdir(CACHE):   # the docker wrapper's
         command += ["-B", CACHE]
     if target:
