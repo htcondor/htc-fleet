@@ -307,28 +307,41 @@ func (s *Store) SetSuspended(ctx context.Context, a Actor, id string, suspended 
 }
 
 // AskAgent makes one of staff's requests of a host's htc-zygote, AskGoroutines or
-// AskRestart, with a new ID. One that the host has yet to carry out is
-// replaced. It returns the ID.
+// AskRestart, with a new ID, and returns the ID. If the host has yet to carry
+// out one of the kind, that one stands and its ID is returned: replaced, its
+// completion would go unrecorded, and a restart asked twice would happen
+// twice.
 func (s *Store) AskAgent(ctx context.Context, a Actor, id, what string) (string, error) {
 	var event Event
-	var query string
+	var pending, ask string
 	switch what {
 	case AskGoroutines:
 		event = MachineGoroutinesAsked
-		query = `UPDATE hosts SET goroutines_request = ?, goroutines_asked_at = ? WHERE id = ? AND state = 'active'`
+		pending = `SELECT goroutines_request FROM hosts WHERE id = ? AND state = 'active'`
+		ask = `UPDATE hosts SET goroutines_request = ?, goroutines_asked_at = ? WHERE id = ?`
 	case AskRestart:
 		event = MachineRestartAsked
-		query = `UPDATE hosts SET restart_request = ?, restart_asked_at = ? WHERE id = ? AND state = 'active'`
+		pending = `SELECT restart_request FROM hosts WHERE id = ? AND state = 'active'`
+		ask = `UPDATE hosts SET restart_request = ?, restart_asked_at = ? WHERE id = ?`
 	default:
 		return "", fmt.Errorf("unknown request %q", what)
 	}
-	request := secret.ID("q-")
-	return request, s.tx(ctx, func(t *sql.Tx) error {
-		if err := execOne(ctx, t, ErrState, query, request, millis(s.now()), id); err != nil {
+	var request string
+	err := s.tx(ctx, func(t *sql.Tx) error {
+		err := t.QueryRowContext(ctx, pending, id).Scan(&request)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrState
+		case err != nil || request != "":
+			return err
+		}
+		request = secret.ID("q-")
+		if err := execOne(ctx, t, ErrState, ask, request, millis(s.now()), id); err != nil {
 			return err
 		}
 		return s.audit(ctx, t, a, event, id, "", Fields{"Request": request})
 	})
+	return request, err
 }
 
 // requestsDone forgets the requests that a host says it carried out, and

@@ -45,6 +45,13 @@ func TestAgentRequests(t *testing.T) {
 			t.Fatalf("%+v", d)
 		}
 		restart := d.RestartHTCZygote
+		// Asked again before they are done: those asked stand, so that their
+		// completion is recorded and the host restarts once.
+		p.stan.post("/machines/"+p.id+"/htc-zygote/goroutines", map[string]any{})
+		p.stan.post("/machines/"+p.id+"/htc-zygote/restart", map[string]any{})
+		if again := p.desired(p.h); again.DumpGoroutines != dump || again.RestartHTCZygote != restart || again.Generation != d.Generation {
+			t.Fatalf("asked again: %+v", again)
+		}
 
 		// Done: the service leaves them out, and is back where it was.
 		c = p.wait(p.h, d.Generation)
