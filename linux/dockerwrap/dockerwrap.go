@@ -81,6 +81,7 @@ func (f failure) Error() string { return string(f) }
 type wrapper struct {
 	setting     map[string]string
 	read        func(path string) (string, bool)
+	jobAd       func(path string) (string, bool)
 	exists      func(path string) bool
 	gpuShared   func() bool // whether HTC_EP_SHARE_GPU shares the GPU that Windows lends
 	cacheSocket string
@@ -95,6 +96,7 @@ func Main(args []string) int {
 	w := wrapper{
 		setting:     htcep.Settings(),
 		read:        htcep.Read,
+		jobAd:       readJobAd,
 		exists:      exists,
 		gpuShared:   htcep.GPUShared,
 		cacheSocket: htcep.CacheSocket,
@@ -385,11 +387,19 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 		return nil, job{}, err
 	}
 
+	target, inside, err := w.placement(image, sandbox, workdir)
+	if err != nil {
+		return nil, job{}, err
+	}
+
 	// The starter passes the NVIDIA driver's devices to a job that has the GPU.
 	assigned := slices.Contains(found["--device"], "/dev/nvidiactl")
 	out := append([]string{docker, "create"}, w.confinement(assigned)...)
 	out = append(out, "--name="+name, "--network="+network, "--memory="+memory, "--memory-swap="+memory,
-		"--volume="+sandbox+":"+sandbox, "--workdir="+workdir, "--user="+uid+":"+gid)
+		"--volume="+sandbox+":"+sandbox, "--workdir="+inside, "--user="+uid+":"+gid)
+	if target != "" {
+		out = append(out, "--volume="+sandbox+":"+target)
+	}
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
@@ -405,18 +415,7 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 			out = append(out, o.name+"="+value)
 		}
 	}
-	home := false
-	for _, variable := range found["-e"] {
-		// The NVIDIA runtime takes orders from these.
-		if strings.Contains(variable, "=") && !strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
-			out = append(out, "--env="+variable)
-			home = home || strings.HasPrefix(variable, "HOME=")
-		}
-	}
-	if sifimage.IsConverted(image) && !home {
-		// As Apptainer gave it, with -H
-		out = append(out, "--env=HOME="+workdir)
-	}
+	out = append(out, environment(found["-e"], sifimage.IsConverted(image), sandbox, target, inside)...)
 	if folder := filepath.Dir(w.cacheSocket); network != "none" && w.exists(w.cacheSocket) {
 		// For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
 		out = append(out, fmt.Sprintf("--mount=type=bind,source=%s,target=%s,readonly", folder, folder),
@@ -433,7 +432,49 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if err != nil {
 		return nil, job{}, err
 	}
+	if target != "" && len(command) > 0 {
+		command = append([]string{retarget(command[0], sandbox, target)}, command[1:]...)
+	}
 	return append(append(out, local), command...), job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid}, nil
+}
+
+// placement is where a job's directory also goes in its container, from
+// its container_target_dir, or "", and where the job starts.
+func (w wrapper) placement(image, sandbox, workdir string) (target, inside string, err error) {
+	if !sifimage.IsConverted(image) {
+		return "", workdir, nil
+	}
+	if target, err = w.targetDir(sandbox); err != nil || target == "" {
+		return "", workdir, err
+	}
+	return target, target + strings.TrimPrefix(workdir, sandbox), nil
+}
+
+// environment is the options for the job's environment variables, as the
+// starter gives them, with the job's directory at target if there is one.
+// A .sif job without a HOME of its own gets the directory it starts in.
+func environment(variables []string, converted bool, sandbox, target, inside string) []string {
+	var out []string
+	home := false
+	for _, variable := range variables {
+		// The NVIDIA runtime takes orders from these.
+		if !strings.Contains(variable, "=") || strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
+			continue
+		}
+		if target != "" {
+			if scratch, ok := strings.CutPrefix(variable, "_CONDOR_SCRATCH_DIR="); ok {
+				out = append(out, "--env=_CONDOR_SCRATCH_DIR_OUTSIDE_CONTAINER="+scratch)
+			}
+			variable = retarget(variable, sandbox, target)
+		}
+		out = append(out, "--env="+variable)
+		home = home || strings.HasPrefix(variable, "HOME=")
+	}
+	if converted && !home {
+		// As Apptainer gave it, with -H
+		out = append(out, "--env=HOME="+inside)
+	}
+	return out
 }
 
 // slotUser is whether a number, in decimal, is that of a slot user or more.

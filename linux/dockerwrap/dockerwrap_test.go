@@ -17,8 +17,10 @@ package dockerwrap
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
@@ -49,7 +51,7 @@ func testWrapper(setting map[string]string, files map[string]string) wrapper {
 	if files == nil {
 		files = cgroupOnly
 	}
-	return wrapper{setting: setting, read: reading(files), exists: func(string) bool { return false },
+	return wrapper{setting: setting, read: reading(files), jobAd: reading(files), exists: func(string) bool { return false },
 		gpuShared: func() bool { return false }, cacheSocket: htcep.CacheSocket}
 }
 
@@ -445,5 +447,80 @@ func TestHowAContainerEnded(t *testing.T) {
 		"FinishedAt": "2026-12-16T17:54:33.1Z", "ExitCode": 3, "OOMKilled": false, "Error": ""}, "chtc-job/alpine:latest"]`)
 	if want := "job 27.0 slot1_1: exit code 3 after 62 s; image chtc-job/alpine:latest"; !ok || line != want {
 		t.Errorf("%q", line)
+	}
+}
+
+// TestContainerTargetDir: a .sif job's container_target_dir, from the ad in
+// its directory, puts the directory there as well, and the job starts there,
+// with HOME, its command and its environment pointing there, as HTCondor's
+// Singularity support gives it.
+func TestContainerTargetDir(t *testing.T) {
+	sum := strings.Repeat("c", 64)
+	file, _ := sifimage.FileName("a.sif", sum)
+	files := map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		sandbox + "/.job.ad": "Cmd = \"run\"\ncontainertargetdir = \"/srv/job\"\nOwner = \"u\"\n"}
+	env := []string{"-e", "_CONDOR_SCRATCH_DIR=" + sandbox + "/scratch", "-e", "PATH_LIST=/bin:" + sandbox + "/scratch/bin",
+		"-e", "OTHER=" + sandbox + "2/x"}
+	out := create(t, with(starter, env, []string{file, sandbox + "/scratch/run", sandbox + "/scratch/arg"}), files)
+	for _, want := range []string{"--volume=" + sandbox + ":" + sandbox, "--volume=" + sandbox + ":/srv/job", "--workdir=/srv/job/scratch",
+		"--env=HOME=/srv/job/scratch", "--env=_CONDOR_SCRATCH_DIR=/srv/job/scratch",
+		"--env=_CONDOR_SCRATCH_DIR_OUTSIDE_CONTAINER=" + sandbox + "/scratch", "--env=PATH_LIST=/bin:/srv/job/scratch/bin",
+		"--env=OTHER=" + sandbox + "2/x"} {
+		if !slices.Contains(out, want) {
+			t.Errorf("no %s in %q", want, out)
+		}
+	}
+	if got := out[len(out)-2:]; !slices.Equal(got, []string{"/srv/job/scratch/run", sandbox + "/scratch/arg"}) {
+		t.Errorf("command %q", got)
+	}
+
+	// A registry image's job, or a .sif job without one, keeps its directory where it is.
+	registry := create(t, with(starter, []string{"alpine", "./run"}), files)
+	plain := create(t, with(starter, []string{file, "./run"}), nil)
+	for _, o := range append(registry, plain...) {
+		if strings.Contains(o, "/srv/job") {
+			t.Errorf("option %q", o)
+		}
+	}
+	for _, value := range []string{`undefined`, `UNDEFINED`} {
+		files[sandbox+"/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		create(t, with(starter, []string{file, "./run"}), files)
+	}
+
+	for _, value := range []string{`"relative"`, `"/"`, `"/a/../etc"`, `"/a/./b"`, `"/proc"`, `"/sys/fs"`, `"/dev/shm"`,
+		`"/a b"`, `"/a:b"`, `"/a,b"`, `strcat("/a", "b")`, `"` + sandbox + `"`, `"` + sandbox + `/scratch"`,
+		`"` + htcep.Execute + `"`, `"/var"`, `"` + filepath.Dir(htcep.CacheSocket) + `"`, `"/` + strings.Repeat("a", 300) + `"`} {
+		files[sandbox+"/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		w := testWrapper(settings, files)
+		if out, _, err := w.createCommand(with(starter, []string{file, "./run"})); err == nil {
+			t.Errorf("%s: not refused: %q", value, out)
+		}
+	}
+}
+
+func TestReadJobAd(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/ad", []byte("A = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text, ok := readJobAd(dir + "/ad"); !ok || text != "A = 1\n" {
+		t.Errorf("%q %v", text, ok)
+	}
+	if err := os.Symlink(dir+"/ad", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir+"/dir", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(dir+"/fifo", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/big", make([]byte, maxJobAd+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"link", "dir", "fifo", "big", "gone"} {
+		if _, ok := readJobAd(dir + "/" + name); ok {
+			t.Errorf("%s was read", name)
+		}
 	}
 }

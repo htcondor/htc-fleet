@@ -77,6 +77,11 @@ starts from it:
   only names it again. Blocks already in the layer are freed from the
   downloaded file as the conversion goes.
 
+A job's `container_target_dir`, which `docker` reads from the ad in the
+job's directory, mounts the directory there as well; the job starts there,
+and `HOME`, its command and the environment variables that name the directory
+name it there instead, as HTCondor's Singularity support does.
+
 `self-test` checks, when `ep` starts, that a container made the way a job's is
 starts and can be killed.
 

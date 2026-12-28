@@ -217,7 +217,7 @@ cache, are downloaded without it. The machine's owner can read what is cached.
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
 and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip or
 zstd, and not encrypted; an `osdf://` one whose checksum the cache gives is
-downloaded only if the machine has not converted it before. These do not work: images in private registries, images in
+downloaded only if the machine has not converted it before. `container_target_dir` works with `.sif` images, as with Apptainer. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
 `condor_ssh_to_job`, `condor_chirp`, jobs' own transfer plugins, and
 pre- and post-commands.
