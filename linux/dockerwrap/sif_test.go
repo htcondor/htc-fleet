@@ -37,6 +37,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/htcondor/htc-fleet/linux/htcep"
 	"github.com/htcondor/htc-fleet/linux/sifimage"
 	"github.com/htcondor/htc-fleet/sif2oci"
 )
@@ -609,28 +610,50 @@ func TestConversionCPUs(t *testing.T) {
 	}
 }
 
+// leavingID is the GlobalJobId that leavingWrapper's job has.
+const leavingID = "ap1.example.org#4.0#1766340000"
+
+// leavingWrapper is a wrapper whose job's ad gives its GlobalJobId, which
+// records the jobs that wait to leave in marks, and waits 10 s to be
+// evicted, counting its sleeps in slept instead of sleeping.
+func leavingWrapper(marks *[]string, slept *int) wrapper {
+	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		sandbox + "/.job.ad": "ClusterId = 4\nGlobalJobId = \"" + leavingID + "\"\n"})
+	w.leaveWait = 10 * time.Second
+	w.sleep = func(context.Context, time.Duration) bool { *slept++; return true }
+	w.mark = func(id string, need int64) func(bool) {
+		*marks = append(*marks, fmt.Sprintf("%s %d", id, need))
+		return func(keep bool) { *marks = append(*marks, fmt.Sprintf("kept %v", keep)) }
+	}
+	return w
+}
+
 // TestFailedConversionWaitsForAFault: a refused image is held at once; a
 // conversion that failed for another reason waits, as a job does, for the
 // startd to evict it over a fault of the machine, and is held if none comes.
-// One that the disk is too full for is recorded, by the job's container,
-// and waits for the startd to evict the job.
+// One that the disk is too full for waits to be evicted as well. Either is
+// recorded by the job's GlobalJobId while it waits; the record of the disk
+// is kept.
 func TestFailedConversionWaitsForAFault(t *testing.T) {
 	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	was := freeSpace
+	t.Cleanup(func() { freeSpace = was })
+	freeSpace = func(string) int64 { return 1 << 30 }
 	for _, c := range []struct {
 		name          string
 		err           error
 		faulty        bool
 		asked, waited int
-		recorded      bool
+		marks         []string
 	}{
-		{"refused", refusal("bad"), false, 0, 0, false},
-		{"failed", failure("docker"), false, 1, 0, false},
-		{"failed, with a fault", failure("docker"), true, 90, 90, false},
-		{"too full", tooFull{need: 5 << 30, why: "the disk is too full"}, false, 0, 90, true},
+		{"refused", refusal("bad"), false, 0, 0, nil},
+		{"failed", failure("docker"), false, 1, 0, nil},
+		{"failed, with a fault", failure("docker"), true, 11, 10, []string{leavingID + " 0", "kept false"}},
+		{"too full", tooFull{need: 5 << 30, why: "the disk is too full"}, false, 0, 2, []string{fmt.Sprintf("%s %d", leavingID, 5<<30), "kept true"}},
 	} {
 		asked, waited := 0, 0
-		var recorded []string
-		w := testWrapper(settings, nil)
+		var marks []string
+		w := leavingWrapper(&marks, &waited)
 		w.converter = func(context.Context, job) error { return c.err }
 		w.fault = func(context.Context, string) string {
 			asked++
@@ -639,14 +662,95 @@ func TestFailedConversionWaitsForAFault(t *testing.T) {
 			}
 			return ""
 		}
-		w.sleep = func(context.Context, time.Duration) bool { waited++; return true }
-		w.full = func(container string, need int64) { recorded = append(recorded, fmt.Sprintf("%s %d", container, need)) }
 		if code := w.create(with(starter, []string{file, "./run"})); code != 1 || asked != c.asked || waited != c.waited {
 			t.Errorf("%s: %d, asked %d times, waited %d", c.name, code, asked, waited)
 		}
-		if want := []string{fmt.Sprintf("HTCJob4_0_slot1_1_PID12 %d", 5<<30)}; c.recorded != slices.Equal(recorded, want) {
-			t.Errorf("%s: recorded %q", c.name, recorded)
+		if !slices.Equal(marks, c.marks) {
+			t.Errorf("%s: marks %q", c.name, marks)
 		}
+	}
+}
+
+// TestRoomThatComesIsUsed: a job that waits for the disk looks for room
+// every few seconds, and converts its image again when there is, with its
+// record gone; after mostTries conversions it only waits.
+func TestRoomThatComesIsUsed(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	was := freeSpace
+	t.Cleanup(func() { freeSpace = was })
+	need := int64(5 << 30)
+	free := need - 1
+	freeSpace = func(string) int64 { return free }
+
+	var marks []string
+	waited, tries := 0, 0
+	w := leavingWrapper(&marks, &waited)
+	w.sleep = func(context.Context, time.Duration) bool {
+		waited++
+		if waited == 2 {
+			free = need
+		}
+		return true
+	}
+	w.fault = func(context.Context, string) string { return "" }
+	w.converter = func(context.Context, job) error {
+		if tries++; tries == 1 {
+			return tooFull{need: need, why: "the disk is too full"}
+		}
+		return refusal("converted again")
+	}
+	if code := w.create(with(starter, []string{file, "./run"})); code != 1 || tries != 2 || waited != 2 {
+		t.Errorf("%d, %d tries, waited %d", code, tries, waited)
+	}
+	if want := []string{fmt.Sprintf("%s %d", leavingID, need), "kept false"}; !slices.Equal(marks, want) {
+		t.Errorf("marks %q", marks)
+	}
+
+	// Room that always comes, and goes again
+	marks, waited, tries = nil, 0, 0
+	free = need
+	w = leavingWrapper(&marks, &waited)
+	w.converter = func(context.Context, job) error {
+		tries++
+		return tooFull{need: need, why: "the disk is too full"}
+	}
+	if code := w.create(with(starter, []string{file, "./run"})); code != 1 || tries != mostTries || waited != 1+1+2 {
+		t.Errorf("%d, %d tries, waited %d", code, tries, waited)
+	}
+	if n := len(marks); n != 2*mostTries || marks[n-1] != "kept true" || marks[n-3] != "kept false" {
+		t.Errorf("marks %q", marks)
+	}
+}
+
+// TestALeavingJobIsKnownByItsGlobalJobId: a job is recorded by the
+// GlobalJobId in the ad in its directory, which must be one and name the job
+// of its container; otherwise it is not recorded.
+func TestALeavingJobIsKnownByItsGlobalJobId(t *testing.T) {
+	j := job{name: "HTCJob4_0_slot1_1_PID12", sandbox: sandbox}
+	for ad, want := range map[string]string{
+		`GlobalJobId = "` + leavingID + `"`:                      leavingID,
+		"globaljobid=\"ap1#4.0#1\"\nOwner = \"u\"":               "ap1#4.0#1",
+		`GlobalJobId = "ap1#4.1#1766340000"`:                     "",
+		`GlobalJobId = "ap1#14.0#1766340000"`:                    "",
+		`GlobalJobId = "ap 1#4.0#1766340000"`:                    "",
+		`GlobalJobId = "ap1,x#4.0#1766340000"`:                   "",
+		`GlobalJobId = "ap1#4.0"`:                                "",
+		`GlobalJobId = strcat("ap1", "#4.0#1")`:                  "",
+		`GlobalJobId = "` + strings.Repeat("a", 300) + `#4.0#1"`: "",
+		`Other = 1`: "",
+	} {
+		w := testWrapper(settings, map[string]string{sandbox + "/.job.ad": ad + "\n"})
+		if got := w.globalJobIDOf(j); got != want {
+			t.Errorf("%s: %q", ad, got)
+		}
+	}
+	var marks []string
+	waited := 0
+	w := leavingWrapper(&marks, &waited)
+	w.jobAd = reading(nil)
+	w.leaveFor(j, 1)(true)
+	if marks != nil {
+		t.Errorf("marked %q", marks)
 	}
 }
 
@@ -696,44 +800,70 @@ func TestCheckConversion(t *testing.T) {
 	}
 }
 
-// TestNoRoom: a record of a conversion that the disk was too full for keeps
-// .sif jobs off for an hour, while the disk has less free than it needed,
-// and has its job evicted for five minutes; records of more than an hour
-// are removed when another is made.
-func TestNoRoom(t *testing.T) {
-	was := roomDir
-	roomDir = filepath.Join(t.TempDir(), ".sif-room")
-	t.Cleanup(func() { roomDir = was })
-	if full, jobs := NoRoom(0, time.Now()); full || jobs != nil {
+// TestLeaving: a job is leaving while it holds its record. A record of the
+// disk keeps .sif jobs off for five minutes, while the disk has less free
+// than it needed, and its job leaves while it holds the record and the disk
+// lacks the room. A record of a fault leaves while it is held. Records of
+// more than five minutes that nobody holds are removed when another is
+// made.
+func TestLeaving(t *testing.T) {
+	was := leavingDir
+	leavingDir = filepath.Join(t.TempDir(), ".leaving")
+	t.Cleanup(func() { leavingDir = was })
+	if full, jobs := Leaving(0, time.Now()); full || jobs != nil {
 		t.Errorf("no records: %v %q", full, jobs)
 	}
-	recordFull("HTCJob12_3_slot1_1_PID5", 100)
-	recordFull("HTCJob7_0__PID9", 300)
-	recordFull("self-test", 300)
+	doneA := markLeaving("ap1#12.3#1", 100)
+	doneB := markLeaving("ap2#7.0#2", 300)
+	doneC := markLeaving("ap1#9.0#3", 0)
 	now := time.Now()
-	for _, c := range []struct {
-		free int64
-		at   time.Time
-		full bool
-		jobs string
-	}{
-		{50, now, true, "12.3 7.0"},
-		{200, now, true, "7.0"},
-		{300, now, false, ""},
-		{50, now.Add(10 * time.Minute), true, ""},
-		{50, now.Add(2 * time.Hour), false, ""},
-	} {
-		full, jobs := NoRoom(c.free, c.at)
-		if full != c.full || strings.Join(jobs, " ") != c.jobs {
-			t.Errorf("%d free at %s: %v %q", c.free, c.at.Sub(now), full, jobs)
+	check := func(what string, free int64, at time.Time, full bool, jobs string) {
+		t.Helper()
+		gotFull, gotJobs := Leaving(free, at)
+		if gotFull != full || strings.Join(gotJobs, " ") != jobs {
+			t.Errorf("%s, %d free at %s: %v %q", what, free, at.Sub(now), gotFull, gotJobs)
 		}
 	}
-	old := filepath.Join(roomDir, "12.3")
-	if err := os.Chtimes(old, now.Add(-2*time.Hour), now.Add(-2*time.Hour)); err != nil {
+	check("held", 50, now, true, "ap1#12.3#1 ap1#9.0#3 ap2#7.0#2")
+	check("held", 200, now, true, "ap1#9.0#3 ap2#7.0#2")
+	check("held", 300, now, false, "ap1#9.0#3")
+	check("held", 50, now.Add(10*time.Minute), false, "ap1#12.3#1 ap1#9.0#3 ap2#7.0#2")
+	doneA(true)
+	doneB(false)
+	doneC(false)
+	check("let go", 50, now, true, "")
+	check("let go", 100, now, false, "")
+	check("let go", 50, now.Add(10*time.Minute), false, "")
+	if entries, _ := os.ReadDir(leavingDir); len(entries) != 1 || entries[0].Name() != "ap1#12.3#1" {
+		t.Errorf("left %v", entries)
+	}
+
+	// Only a GlobalJobId's record, of a regular file, counts.
+	for name, text := range map[string]string{"12.3": "room 100\n", "ap1#1.0#1.new": "room 100\n", "ap1#2.0#1": "room x\n",
+		"ap1#3.0#1": "100\n", "ap1#4.0#1": "room -5\n"} {
+		if err := os.WriteFile(filepath.Join(leavingDir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("ap1#12.3#1", filepath.Join(leavingDir, "ap1#5.0#1")); err != nil {
 		t.Fatal(err)
 	}
-	recordFull("HTCJob8_1_slot1_2_PID6", 100)
-	if entries, _ := os.ReadDir(roomDir); len(entries) != 2 {
-		t.Errorf("left %v", entries)
+	check("others", 100, now, false, "")
+
+	old := filepath.Join(leavingDir, "ap1#12.3#1")
+	if err := os.Chtimes(old, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	held := markLeaving("ap1#8.1#4", 100)
+	defer held(false)
+	if err := os.Chtimes(filepath.Join(leavingDir, "ap1#8.1#4"), now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	markLeaving("ap1#8.2#5", 100)(true)
+	if _, err := os.Lstat(old); err == nil {
+		t.Error("an old record was left")
+	}
+	if _, err := os.Lstat(filepath.Join(leavingDir, "ap1#8.1#4")); err != nil {
+		t.Errorf("a held record was removed: %v", err)
 	}
 }

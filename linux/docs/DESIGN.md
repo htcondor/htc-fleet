@@ -116,20 +116,32 @@ is converted if the file system of the job's directory, which also holds
 Docker's, has twice the image's SquashFS data and a GiB free, as `sif-image`
 checks. An object is downloaded if it has the object's size and twice three
 times that size and a GiB free, three times being what a gzip- or
-zstd-compressed image takes uncompressed. When there is not, `docker` writes
-the job's ID and the free space the job needs, with its image, to
-`/var/lib/htc-ep/execute/.sif-room` and waits 90 seconds for the startd to
-evict the job, then fails, and the job is held. `owner-probe` publishes
-`SIFDiskFull = True` while there is less free than any job written there in
-the last hour needs, and the IDs of those written in the last 5 minutes in
-`SIFNoRoomJobs`; the policy starts no `.sif` job while the disk is full, and
-evicts the jobs in `SIFNoRoomJobs`. The startd empties the directory when it
+zstd-compressed image takes uncompressed. When there is not, the job waits
+to be evicted, and runs elsewhere; it looks for room every 5 seconds, and
+converts its image after all if room comes, up to three times.
+
+A job whose container `docker` cannot create yet, because the disk is too
+full or the machine has a fault, would be held if `docker create` failed:
+the starter holds a job for that. So `docker` waits for the startd to evict
+it, and records the job, by its `GlobalJobId`, in
+`/var/lib/htc-ep/execute/.leaving`, with a lock on the record while it
+waits. `owner-probe` publishes the jobs whose records are locked in
+`LeavingJobs`, and `SIFDiskFull = True` while a record of the disk from the
+last 5 minutes needs more free than there is: long enough that the evicted
+job matches elsewhere. The policy starts no `.sif` job while the disk is
+full, and evicts a job in `LeavingJobs` at once, with `KILL` true,
+`WANT_VACATE` false and no retirement time: the starter cannot stop a `docker create`
+that is still running, so the job ends only when the startd kills the
+starter's process family. That takes up to 10 seconds for `owner-probe`, 5
+for the startd's `POLLING_INTERVAL` and 30 for `KILLING_TIMEOUT`; `docker`
+waits 2 minutes, then fails, and the job is held. A running job evicted over
+a fault keeps its minute to vacate. The startd empties the directory when it
 starts.
 
 A bad image, one of more than 4M inodes and one compressed with lzo or lzma
-is refused, and the job held. A conversion that runs out of memory or disk,
+is refused, and the job held. A conversion that runs out of memory,
 fails in Docker or takes more than an hour fails as well, unless the machine
-has a fault: then the job waits, as any job does, for the startd to evict it.
+has a fault: then the job waits, as above, for the startd to evict it.
 A `docker load` that stops reading the archive is a failure in Docker,
 whatever `sif-image` then says; `sif-image` exits with a status of its own
 when its output cannot be written.

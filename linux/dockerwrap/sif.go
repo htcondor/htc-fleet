@@ -58,9 +58,8 @@ import (
 //
 // A bad image is refused, which holds the job. Running out of memory,
 // Docker's failures and running out of time are failures; the job is held
-// unless the startd evicts it over a fault of the machine first. A disk too
-// full for the conversion is recorded, and the startd evicts the job; see
-// room.go.
+// unless the startd evicts it over a fault of the machine first. A job that
+// the disk is too full for waits to be evicted; see leaving.go.
 
 // Settings that tests change
 var (

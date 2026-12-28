@@ -228,7 +228,7 @@ as with Apptainer; `docker_override_entrypoint` runs the executable through
 Apptainer's action, as `apptainer exec` does. `container_target_dir` works
 with `.sif` images, as with Apptainer. A `.sif` job goes back to the queue if
 the machine's disk is too full to convert its image. While the disk has less
-free than that job needed, for up to an hour, no `.sif` job starts: the slot
+free than that job needed, for up to 5 minutes, no `.sif` job starts: the slot
 has `SIFDiskFull = True`. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
 `condor_ssh_to_job`, `condor_chirp`, jobs' own transfer plugins, and

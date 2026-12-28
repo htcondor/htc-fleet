@@ -93,9 +93,20 @@ type wrapper struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 	// converter makes the image of a .sif job; nil is convert.
 	converter func(ctx context.Context, j job) error
-	// full records that the disk is too full for the conversion of the
-	// image of the job in a container of this name; nil is recordFull.
-	full func(container string, need int64)
+	// mark records that the job of a GlobalJobId waits to be evicted, as
+	// markLeaving does; nil is markLeaving.
+	mark func(id string, need int64) func(keep bool)
+	// leaveWait, faultCheck and roomCheck are, if not 0, the waits of
+	// those names.
+	leaveWait, faultCheck, roomCheck time.Duration
+}
+
+// or is a wait, or its default if it is 0.
+func or(d, otherwise time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return otherwise
 }
 
 // Main runs a docker command for HTCondor, or refuses it.
@@ -170,26 +181,29 @@ func (w wrapper) create(args []string) int {
 		if convert == nil {
 			convert = w.convert
 		}
-		converting = convert(ctx, j)
-		if ctx.Err() != nil {
-			return 1
-		}
-		if _, ok := errors.AsType[refusal](converting); ok {
-			return report(converting)
-		}
-		if full, ok := errors.AsType[tooFull](converting); ok {
-			return w.leave(ctx, j, full)
+		for try := 1; ; try++ {
+			converting = convert(ctx, j)
+			if ctx.Err() != nil {
+				return 1
+			}
+			if _, ok := errors.AsType[refusal](converting); ok {
+				return report(converting)
+			}
+			full, ok := errors.AsType[tooFull](converting)
+			if !ok {
+				break
+			}
+			if !w.leave(ctx, j, full, try < mostTries) {
+				if ctx.Err() != nil {
+					return 1
+				}
+				return report(full)
+			}
 		}
 	}
-	// The startd evicts the job over the same fault, and then it runs
-	// elsewhere. Failing at once would put it on hold. A conversion that
-	// failed, not for its image, waits for that as well.
-	var fault string
-	for range 90 {
-		if fault = w.fault(ctx, w.setting["JOB_NETWORK"]); fault == "" || !w.sleep(ctx, time.Second) {
-			break
-		}
-	}
+	// A conversion that failed, not for its image, waits for a fault as
+	// well.
+	fault := w.waitOutFault(ctx, j)
 	if ctx.Err() != nil {
 		return 1
 	}
@@ -205,24 +219,49 @@ func (w wrapper) create(args []string) int {
 	return run(out[1:])
 }
 
+// mostTries is how many times a job converts its image while room comes
+// and goes.
+const mostTries = 3
+
 // leave records that the disk is too full for a job's conversion, and waits
 // for the startd to evict the job, as owner-probe then tells it to; the job
-// then runs elsewhere. It fails, which holds the job, if that does not come.
-func (w wrapper) leave(ctx context.Context, j job, full tooFull) int {
-	record := w.full
-	if record == nil {
-		record = recordFull
-	}
-	record(j.name, full.need)
-	for range 90 {
-		if !w.sleep(ctx, time.Second) {
+// then runs elsewhere. It reports whether the disk had room for the
+// conversion first, if told to look: the conversion is then tried again.
+func (w wrapper) leave(ctx context.Context, j job, full tooFull, look bool) bool {
+	done := w.leaveFor(j, max(full.need, 1))
+	step := or(w.roomCheck, roomCheck)
+	for waited := time.Duration(0); waited < or(w.leaveWait, leaveWait); waited += step {
+		if !w.sleep(ctx, step) {
 			break
 		}
+		if free := freeSpace(j.workdir); look && full.need > 0 && free >= full.need {
+			done(false)
+			return true
+		}
 	}
-	if ctx.Err() != nil {
-		return 1
+	done(true)
+	return false
+}
+
+// waitOutFault waits, while the machine has a fault, for the startd to
+// evict the job over it, as it does every job, and is the fault that is
+// left, or "". Failing at once would put the job on hold.
+func (w wrapper) waitOutFault(ctx context.Context, j job) string {
+	network := w.setting["JOB_NETWORK"]
+	fault := w.fault(ctx, network)
+	if fault == "" {
+		return ""
 	}
-	return report(full)
+	done := w.leaveFor(j, 0)
+	defer done(false)
+	step := or(w.faultCheck, faultCheck)
+	for waited := time.Duration(0); fault != "" && waited < or(w.leaveWait, leaveWait); waited += step {
+		if !w.sleep(ctx, step) {
+			break
+		}
+		fault = w.fault(ctx, network)
+	}
+	return fault
 }
 
 // redownload downloads a job's image again, as pull does, if it is gone:

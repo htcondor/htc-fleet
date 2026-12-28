@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -519,11 +520,11 @@ func TestOutput(t *testing.T) {
 	a := defaults()
 	s := away(map[string]value{"OwnerIdleSeconds": wholeValue(120), "HostUtcOffset": wholeValue(cst)})
 	leave, wait := a.reasons(t, s)
-	got := output(s, a.disk, sifRoom{full: true, jobs: []string{"12.0", "7.3"}}, a.decide(t, s), leave, wait, 1766340000.5)
+	got := output(s, a.disk, sifRoom{full: true, jobs: []string{"ap1#12.0#1", "ap2#7.3#2"}}, a.decide(t, s), leave, wait, 1766340000.5)
 	want := "OwnerPaused = False\nOwnerIdleSeconds = 120\nOwnerGpuProcs = 0\nOwnerLoad = 0.5\nHostMemAvailableMb = 5000\n" +
 		"OwnerOnBattery = undefined\nNetworkMetered = undefined\nHostUtcOffset = -21600\nOwnerGPUIdleSeconds = undefined\n" +
 		"GPUMeasurementOK = undefined\nOwnerFullScreen = undefined\nHostDiskFreeMb = 5000\n" +
-		"SIFDiskFull = True\nSIFNoRoomJobs = \"12.0 7.3\"\n" +
+		"SIFDiskFull = True\nLeavingJobs = \"ap1#12.0#1 ap2#7.3#2\"\n" +
 		"JobsMayStart = False\nJobsMustLeave = False\nOwnerBack = False\nJobsMustDie = False\n" +
 		"JobsReason = \"the owner was active 2 min ago\"\nJobsBlockedBy = \"owner\"\n" +
 		"JobsBlockedReason = \"the owner was active 2 min ago\"\nJobsDecidedAt = 1766340000\n"
@@ -576,6 +577,30 @@ func TestAnswer(t *testing.T) {
 	in.env["JOB_NETWORK"] = "bogus"
 	if _, d, _ := answer(in); !d.mustLeave || d.why != "this machine is not configured" {
 		t.Errorf("no network: %+v", d)
+	}
+}
+
+// TestJoinWithin: only whole words are joined, as many as fit, so that no
+// GlobalJobId in LeavingJobs is cut short.
+func TestJoinWithin(t *testing.T) {
+	for _, c := range []struct {
+		words []string
+		most  int
+		want  string
+	}{
+		{nil, 10, ""},
+		{[]string{"abc", "de"}, 6, "abc de"},
+		{[]string{"abc", "de"}, 5, "abc"},
+		{[]string{"abcdef", "de"}, 5, ""},
+		{[]string{"a", "b", "c"}, 3, "a b"},
+	} {
+		if got := joinWithin(c.words, c.most); got != c.want {
+			t.Errorf("%q in %d: %q", c.words, c.most, got)
+		}
+	}
+	long := strings.Repeat("x", 60) + "#1.0#1"
+	if got := joinWithin(slices.Repeat([]string{long}, 40), mostText); len(got) > mostText || len(got)%(len(long)+1) != len(long) {
+		t.Errorf("%d bytes", len(got))
 	}
 }
 
