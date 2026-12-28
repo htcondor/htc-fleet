@@ -22,9 +22,11 @@
 package pelicanplugin
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -121,15 +123,26 @@ func read(path string) string {
 	return string(text)
 }
 
-// answers is whether the cache takes connections.
+// answers is whether the cache takes requests: whether the door answers one
+// that it answers itself, rather than closing the connection, as it does
+// when it has no place for it.
 func answers() bool {
-	dialer := net.Dialer{Timeout: time.Second}
-	c, err := dialer.DialContext(context.Background(), "unix", cacheSocket)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	c, err := dialer.DialContext(ctx, "unix", cacheSocket)
 	if err != nil {
 		return false
 	}
-	_ = c.Close()
-	return true
+	defer func() { _ = c.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(deadline)
+	}
+	if _, err := io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		return false
+	}
+	line, err := bufio.NewReader(c).ReadString('\n')
+	return err == nil && strings.HasPrefix(line, "HTTP/1.1 ")
 }
 
 // wanted is whether these downloads may come from the cache.

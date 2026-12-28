@@ -479,24 +479,20 @@ func TestARequestThatPelicanMayNotHaveHadIsNotCounted(t *testing.T) {
 	}
 }
 
-func TestAtMost64ConnectionsAtOnce(t *testing.T) {
-	d := newDoorTest(t)
-	dial := func() net.Conn {
-		var dialer net.Dialer
-		c, err := dialer.DialContext(context.Background(), "unix", d.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-		return c
+func TestAtMostSoManyConnectionsAtOnce(t *testing.T) {
+	var users atomic.Uint32
+	d := newDoorTest(t, func(d *Door) { d.ln.peer = func(net.Conn) (uint32, bool) { return users.Add(1), true } })
+	dial := func() net.Conn { return dialDoor(t, d.path) }
+	closed := func(c net.Conn) bool {
+		n, err := c.Read(make([]byte, 1))
+		return n == 0 && errors.Is(err, io.EOF)
 	}
 	var held []net.Conn
 	for range connections {
 		held = append(held, dial())
 	}
-	if n, err := dial().Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("one too many: %d, %v", n, err)
+	if !closed(dial()) {
+		t.Fatal("one too many is not closed")
 	}
 	_ = held[0].Close()
 	for tries := 0; ; tries++ {
@@ -511,6 +507,53 @@ func TestAtMost64ConnectionsAtOnce(t *testing.T) {
 			t.Fatalf("once one is closed: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+
+	// One user, or users that are not known.
+	for _, known := range []bool{true, false} {
+		var user atomic.Uint32
+		user.Store(7)
+		d := newDoorTest(t, func(d *Door) {
+			d.ln.peer = func(net.Conn) (uint32, bool) { u := user.Load(); return u, known || u != 7 }
+		})
+		for range perClient {
+			dialDoor(t, d.path)
+		}
+		if !closed(dialDoor(t, d.path)) {
+			t.Errorf("known %v: one too many of one user is not closed", known)
+		}
+		user.Store(8)
+		c := dialDoor(t, d.path)
+		_, _ = io.WriteString(c, "HEAD /public/here HTTP/1.1\r\nHost: x\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "HEAD"})
+		if err != nil {
+			t.Errorf("known %v: another user: %v", known, err)
+			continue
+		}
+		_ = resp.Body.Close()
+	}
+}
+
+// dialDoor connects to the door.
+func dialDoor(t *testing.T, path string) net.Conn {
+	var dialer net.Dialer
+	c, err := dialer.DialContext(context.Background(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	return c
+}
+
+func TestTheDoorAnswersOptionsItself(t *testing.T) {
+	d := newDoorTest(t)
+	// The plugin asks so whether the door has a place for it.
+	if got := d.status("OPTIONS", "*"); got != 200 || len(d.pelican.Seen()) != 0 {
+		t.Errorf("%d; Pelican saw %v", got, d.pelican.Seen())
 	}
 }
 

@@ -39,7 +39,9 @@ import (
 
 const (
 	connections = 64
+	perClient   = 16               // connections of one user at once
 	idle        = 60 * time.Second // that a client or Pelican may take over the next bytes
+	header      = 10 * time.Second // that a client may take over its request
 	block       = 1 << 20
 	fills       = 256 // objects that Pelican may be filling at once
 	// Pelican stops filling an object 10 s after its last reader has gone
@@ -326,11 +328,22 @@ func ask(ctx context.Context, client *http.Client, method, p string, h http.Head
 	return resp.StatusCode, resp.ContentLength, nil
 }
 
-// limitListener closes at once each connection beyond so many.
+// limitListener closes at once each connection beyond so many, and beyond so
+// many of one user.
 type limitListener struct {
 	net.Listener
-	places chan struct{}
+	all, each int
+	// peer is the user at the other end of a connection, and whether it is
+	// known. Connections whose user is not known count as one user's.
+	peer func(net.Conn) (uint32, bool)
+
+	mu     sync.Mutex
+	open   int
+	byUser map[uint32]int
 }
+
+// unknownUser stands for the users that are not known.
+const unknownUser = ^uint32(0)
 
 func (l *limitListener) Accept() (net.Conn, error) {
 	for {
@@ -342,25 +355,42 @@ func (l *limitListener) Accept() (net.Conn, error) {
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		select {
-		case l.places <- struct{}{}:
-			return &placeConn{Conn: c, places: l.places}, nil
-		default:
-			_ = c.Close()
+		user, ok := l.peer(c)
+		if !ok {
+			user = unknownUser
 		}
+		l.mu.Lock()
+		if l.open < l.all && l.byUser[user] < l.each {
+			l.open++
+			l.byUser[user]++
+			l.mu.Unlock()
+			return &placeConn{Conn: c, l: l, user: user}, nil
+		}
+		l.mu.Unlock()
+		_ = c.Close()
+	}
+}
+
+func (l *limitListener) leave(user uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open--
+	if l.byUser[user]--; l.byUser[user] == 0 {
+		delete(l.byUser, user)
 	}
 }
 
 // placeConn gives back its place when it is closed.
 type placeConn struct {
 	net.Conn
-	places chan struct{}
-	once   sync.Once
+	l    *limitListener
+	user uint32
+	once sync.Once
 }
 
 func (c *placeConn) Close() error {
 	err := c.Conn.Close()
-	c.once.Do(func() { <-c.places })
+	c.once.Do(func() { c.l.leave(c.user) })
 	return err
 }
 
@@ -368,7 +398,7 @@ func (c *placeConn) Close() error {
 type Door struct {
 	room   Room
 	client *http.Client // of Pelican's own socket
-	ln     net.Listener
+	ln     *limitListener
 	srv    *http.Server
 }
 
@@ -389,7 +419,7 @@ func Listen(socket, pelican string) (*Door, error) {
 	}
 	d := &Door{
 		client: pelicanClient(pelican),
-		ln:     &limitListener{Listener: ln, places: make(chan struct{}, connections)},
+		ln:     &limitListener{Listener: ln, all: connections, each: perClient, peer: peerUser, byUser: map[uint32]int{}},
 	}
 	d.room.every, d.room.grace, d.room.linger = every, grace, linger
 	d.room.cached = func(p string) (bool, error) {
@@ -400,7 +430,7 @@ func Listen(socket, pelican string) (*Door, error) {
 	}
 	d.srv = &http.Server{
 		Handler:           d,
-		ReadHeaderTimeout: idle,
+		ReadHeaderTimeout: header,
 		MaxHeaderBytes:    1 << 16,
 	}
 	d.srv.SetKeepAlivesEnabled(false)

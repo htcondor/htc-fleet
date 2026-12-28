@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -27,7 +28,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestMain runs the test binary as a fake of HTCondor's plugin when it is
@@ -92,6 +95,7 @@ type setup struct {
 	t        *testing.T
 	tmp      string
 	listener net.Listener
+	refuse   atomic.Bool
 }
 
 func newSetup(t *testing.T) *setup {
@@ -115,7 +119,26 @@ func newSetup(t *testing.T) *setup {
 	}
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	t.Cleanup(func() { _ = l.Close() })
-	return &setup{t: t, tmp: tmp, listener: l}
+	s := &setup{t: t, tmp: tmp, listener: l}
+	go s.door()
+	return s
+}
+
+// door answers each request, unless refuse is set: then it closes each
+// connection at once.
+func (s *setup) door() {
+	for {
+		c, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		if !s.refuse.Load() {
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = bufio.NewReader(c).ReadString('\n')
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+		}
+		_ = c.Close()
+	}
 }
 
 // run runs the program in a process of its own: its exit code, the results,
@@ -224,6 +247,11 @@ func TestWhenThePluginRunsAsItWould(t *testing.T) {
 	_, _, calls := s.run([]string{"osdf:///a"}, nil, "PELICAN_CLIENT_PREFERREDCACHES=https://mine")
 	if got := cachedOf(calls); !slices.Equal(got, []string{"https://mine"}) {
 		t.Errorf("a job's own cache: %v", got)
+	}
+	s.refuse.Store(true)
+	_, _, calls = s.run([]string{"osdf:///a"}, nil)
+	if len(calls) != 1 || calls[0].cached != nil {
+		t.Errorf("the door has no place: %v", cachedOf(calls))
 	}
 	_ = s.listener.Close()
 	_, _, calls = s.run([]string{"osdf:///a"}, nil)
