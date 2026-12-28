@@ -47,6 +47,8 @@ type container struct {
 	master   *exec.Cmd
 	finished chan struct{} // closed when the master has exited
 	code     int           // its status then
+	testing  bool          // whether the self-test runs before the master
+	leave    bool          // whether to exit once that self-test has ended
 }
 
 func say(text string) { fmt.Println("ep: " + text) }
@@ -116,6 +118,12 @@ func status(cmd *exec.Cmd, err error) int {
 func (c *container) stopped() {
 	c.mu.Lock()
 	master := c.master
+	if master == nil && c.testing {
+		// The self-test removes what it made when it ends.
+		c.leave = true
+		c.mu.Unlock()
+		return
+	}
 	c.mu.Unlock()
 	if master == nil {
 		os.Exit(0)
@@ -379,8 +387,24 @@ func (c *container) awaitVPN() bool {
 	return true
 }
 
-// selfTest runs the self-test, which writes what it found for HTCondor.
+// selfTest runs the self-test, which writes what it found for HTCondor. If
+// the container was asked to stop while it ran, the container exits.
 func (c *container) selfTest() bool {
+	c.mu.Lock()
+	c.testing = c.master == nil
+	c.mu.Unlock()
+	passed := c.runSelfTest()
+	c.mu.Lock()
+	c.testing = false
+	leave := c.leave
+	c.mu.Unlock()
+	if leave {
+		os.Exit(0)
+	}
+	return passed
+}
+
+func (c *container) runSelfTest() bool {
 	out, err := os.Create(c.run + "/detected.new") //nolint:gosec // a fixed file
 	if err != nil {
 		warn(err)
