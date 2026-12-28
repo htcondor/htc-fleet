@@ -379,6 +379,25 @@ func TestTheOffset(t *testing.T) {
 	}
 }
 
+func TestATimeZoneOfVersion4(t *testing.T) {
+	zone, err := os.ReadFile(chicago(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zone) < 5 || zone[4] < '2' {
+		t.Skip("America/Chicago is of version 1")
+	}
+	zone[4] = '4'
+	path := filepath.Join(t.TempDir(), "localtime")
+	if err := os.WriteFile(path, zone, 0o600); err != nil { //nolint:gosec // a copy of a time zone
+		t.Fatal(err)
+	}
+	noon := time.Date(2026, 12, 21, 12, 0, 0, 0, time.FixedZone("", -6*3600))
+	if got, ok := utcOffset(float64(noon.Unix()), path); !ok || got != -6*3600 {
+		t.Errorf("%d, %v", got, ok)
+	}
+}
+
 func TestWhenTheClocksChange(t *testing.T) {
 	zone := chicago(t)
 	// The clocks go forward on Sunday 8 March 2026 at 2:00 and back on

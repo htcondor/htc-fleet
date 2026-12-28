@@ -114,13 +114,23 @@ func utcOffset(now float64, path string) (int, bool) {
 	if len(data) == 0 {
 		return 0, true
 	}
-	zone, err := time.LoadLocationFromTZData("", data)
+	zone, err := time.LoadLocationFromTZData("", asVersion3(data))
 	if err != nil || math.IsNaN(now) || math.IsInf(now, 0) {
 		return 0, false
 	}
 	sec := math.Floor(now)
 	_, offset := time.Unix(int64(sec), int64((now-sec)*1e9)).In(zone).Zone()
 	return offset, true
+}
+
+// asVersion3 is a TZif file of version 4 marked as version 3, which Go
+// reads; other files as they are. Version 4 differs only in its table of
+// leap seconds, which Go does not use.
+func asVersion3(data []byte) []byte {
+	if len(data) > 4 && string(data[:4]) == "TZif" && data[4] == '4' {
+		data[4] = '3'
+	}
+	return data
 }
 
 var memAvailable = regexp.MustCompile(`(?m)^MemAvailable:\s+(\d+) kB`)
