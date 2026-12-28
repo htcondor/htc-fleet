@@ -78,18 +78,51 @@ func TestContainersGoThroughTheirCommonCgroup(t *testing.T) {
 	was := jobs
 	jobs = filepath.Join(t.TempDir(), "htc-jobs.slice")
 	defer func() { jobs = was }()
-	if killContainers() {
-		t.Error("killed the containers of a cgroup that is not there")
+	if killed, err := killContainers(); killed || err != nil {
+		t.Errorf("killed the containers of a cgroup that is not there: %v", err)
 	}
 	if err := os.Mkdir(jobs, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !killContainers() {
-		t.Error("did not kill the containers")
+	write(t, filepath.Join(jobs, "cgroup.kill"), "")
+	if killed, err := killContainers(); !killed || err != nil {
+		t.Errorf("did not kill the containers: %v", err)
 	}
-	b, err := os.ReadFile(filepath.Join(jobs, "cgroup.kill"))
-	if err != nil || string(b) != "1" {
+	if b, err := os.ReadFile(filepath.Join(jobs, "cgroup.kill")); err != nil || string(b) != "1" {
 		t.Errorf("cgroup.kill = %q, %v", b, err)
+	}
+}
+
+func TestWithoutCgroupKillTheContainersGetNoMemory(t *testing.T) {
+	was := jobs
+	jobs = filepath.Join(t.TempDir(), "htc-jobs.slice")
+	defer func() { jobs = was }()
+	for _, name := range []string{"docker-a.scope", "docker-b.scope"} {
+		if err := os.MkdirAll(filepath.Join(jobs, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(jobs, name, "memory.max"), "max")
+	}
+	write(t, filepath.Join(jobs, "docker-a.scope", "memory.swap.max"), "max")
+	write(t, filepath.Join(jobs, "cgroup.procs"), "")
+	killed, err := killContainers()
+	if !killed || err == nil || !strings.Contains(err.Error(), "cgroup.kill") {
+		t.Errorf("%v, %v", killed, err)
+	}
+	for _, file := range []string{"docker-a.scope/memory.max", "docker-a.scope/memory.swap.max", "docker-b.scope/memory.max"} {
+		if b, err := os.ReadFile(filepath.Join(jobs, file)); err != nil || string(b) != "0" {
+			t.Errorf("%s = %q, %v", file, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(jobs, "docker-b.scope", "memory.swap.max")); !os.IsNotExist(err) {
+		t.Errorf("made memory.swap.max: %v", err)
+	}
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

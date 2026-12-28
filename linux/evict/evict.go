@@ -21,6 +21,7 @@
 package evict
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,11 +68,14 @@ func Main([]string) int {
 			// Again every second while memory is short, in case something
 			// has just started.
 			killed := killStarters()
-			contained := killContainers()
+			contained, err := killContainers()
 			if !low {
 				also := ""
 				if contained {
 					also = " and the jobs containers"
+				}
+				if err != nil {
+					also += fmt.Sprintf(" (%v)", err)
 				}
 				htcep.Log("MemoryLog", fmt.Sprintf("%d MB of memory left; killed %d processes%s", free, killed, also))
 			}
@@ -184,8 +188,54 @@ func killEach(pids []int) int {
 }
 
 // killContainers kills every job's container, and says whether there was
-// one to kill.
-func killContainers() bool {
-	// Without the cgroup, no job has a container.
-	return os.WriteFile(filepath.Join(jobs, "cgroup.kill"), []byte("1"), 0o666) == nil //nolint:gosec // a cgroup's file
+// one to kill, and what did not work.
+//
+// Before Linux 5.14 a cgroup has no cgroup.kill, and the containers'
+// processes are in PID namespaces whose numbers this container does not
+// see, so each container is given no memory instead: the kernel then kills
+// what is in it.
+func killContainers() (bool, error) {
+	if _, err := os.Stat(jobs); err != nil {
+		return false, nil // without the cgroup, no job has a container
+	}
+	kill := writeCgroup(filepath.Join(jobs, "cgroup.kill"), "1")
+	if kill == nil {
+		return true, nil
+	}
+	starved, err := starve(jobs)
+	return starved > 0, errors.Join(fmt.Errorf("cgroup.kill: %w; the containers were given no memory instead", kill), err)
+}
+
+// starve gives the cgroup of each container under a cgroup no memory, and
+// says how many it gave none.
+func starve(parent string) (int, error) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(parent, e.Name())
+		_ = writeCgroup(filepath.Join(dir, "memory.swap.max"), "0") // or it swaps rather than dies
+		if err := writeCgroup(filepath.Join(dir, "memory.max"), "0"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// writeCgroup writes to one of a cgroup's files, which it does not make.
+func writeCgroup(path, text string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0) //nolint:gosec // a cgroup's file
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Close())
 }
