@@ -268,7 +268,7 @@ func TestTheReport(t *testing.T) {
 	_, rest, _ := strings.Cut(string(b), "\n")
 	if !strings.HasPrefix(string(b), "Time = ") || rest != `BlockedNets = "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,`+
 		`172.16.0.0/12,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4"`+"\n"+
-		`Gateways = "203.0.113.253,203.0.113.254"`+"\n" {
+		`Gateways = "203.0.113.253,203.0.113.254"`+"\n"+`NameServers = ""`+"\n" {
 		t.Error(string(b))
 	}
 }
@@ -284,7 +284,7 @@ func TestWhatIsSaid(t *testing.T) {
 	p.apply()
 	p.listing = "loaded again"
 	p.apply()
-	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; tunnels tun0, wg0",
+	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; tunnels tun0, wg0; name servers none",
 		"a default route has no gateway, or goes through a tunnel or an unknown interface; jobs cannot use it"}) {
 		t.Error(said)
 	}

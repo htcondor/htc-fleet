@@ -316,8 +316,9 @@ func (g *Guard) apply() (ok bool) {
 		g.fail(err)
 		return false
 	}
-	news := fmt.Sprintf("blocking %s; gateways %s; tunnels %s", state.Blocked(),
-		or(firewall.Elements(state.Gateways), "none"), or(strings.Join(state.Tunnels, ", "), "none"))
+	news := fmt.Sprintf("blocking %s; gateways %s; tunnels %s; name servers %s", state.Blocked(),
+		or(firewall.Elements(state.Gateways), "none"), or(strings.Join(state.Tunnels, ", "), "none"),
+		or(firewall.Elements(state.NameServers()), "none"))
 	if g.news == nil || news != *g.news {
 		g.say(loaded + news)
 	}
@@ -373,8 +374,12 @@ func writeReport(state *firewall.State) error {
 	for i, g := range state.Gateways {
 		gateways[i] = g.String()
 	}
-	text := fmt.Sprintf("Time = %s\nBlockedNets = \"%s\"\nGateways = \"%s\"\n", htcep.FormatFloat(htcep.Uptime()), state.Blocked(),
-		strings.Join(gateways, ","))
+	servers := make([]string, 0, len(state.Resolvers))
+	for _, a := range state.NameServers() {
+		servers = append(servers, a.String())
+	}
+	text := fmt.Sprintf("Time = %s\nBlockedNets = \"%s\"\nGateways = \"%s\"\nNameServers = \"%s\"\n", htcep.FormatFloat(htcep.Uptime()),
+		state.Blocked(), strings.Join(gateways, ","), strings.Join(servers, ","))
 	paths := reports()
 	for i := len(paths) - 1; i >= 0; i-- {
 		path := paths[i]

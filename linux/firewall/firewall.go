@@ -267,6 +267,23 @@ func Rules(s *State, comment string) string {
 		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
 }
 
+// NameServers are the name servers that jobs may reach, as far as the routes
+// tell: with a way out, those that no route leads to through a tunnel. A
+// name server reached through a tunnel, such as a VPN's on a split tunnel
+// or Tailscale's 100.100.100.100, is not.
+func (s *State) NameServers() []netip.Addr {
+	if len(s.Nexthops) == 0 {
+		return nil
+	}
+	var out []netip.Addr
+	for _, r := range s.Resolvers {
+		if !within(r, s.Tunnelled) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // resolverHops are the ways to the name servers that the rules let DNS take,
 // as elements of the set resolvers: a name server, the interface of a way out
 // and the next hop there, which is either a gateway of Nexthops or the name

@@ -54,7 +54,9 @@ nor a tun or tap interface (as ZeroTier and OpenVPN use), WireGuard, or any
 other kind of tunnel. A gateway that only other routes name, such as a VPN's,
 leads nowhere, and where no default route has such a gateway, jobs reach
 nothing. IPsec by policy is not recognised: traffic it takes from the LAN's
-gateway is reached.
+gateway is reached. With `nat`, a machine takes no jobs while it has no way
+out, or while every name server it has is reached only through a tunnel, as
+Tailscale's or a split-tunnel VPN's are.
 
 ## Settings
 

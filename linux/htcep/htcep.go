@@ -494,6 +494,24 @@ func wayOutIn(report string, now float64) bool {
 	return m != nil && m[1] != "" && !coverIPv4(blocked)
 }
 
+var nameServersLine = regexp.MustCompile(`(?m)^NameServers = "([0-9.,]*)"$`)
+
+// NameServer is whether jobs and the execution point may reach a name
+// server, as the guard's report says: it names one. It is false if the guard
+// is not at work.
+func NameServer() bool {
+	report, _ := Read(Guard)
+	return nameServerIn(report, Uptime())
+}
+
+func nameServerIn(report string, now float64) bool {
+	if _, ok := blockedIn(report, now); !ok {
+		return false
+	}
+	m := nameServersLine.FindStringSubmatch(report)
+	return m != nil && m[1] != ""
+}
+
 // coverIPv4 is whether networks cover every IPv4 address.
 func coverIPv4(networks []netip.Prefix) bool {
 	type span struct{ first, last uint64 }
