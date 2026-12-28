@@ -15,6 +15,7 @@
 package firewall
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
@@ -117,15 +118,92 @@ func routesOf(family byte) ([]Route, error) {
 }
 
 // Ways are the routes that the kernel chooses, after its policy rules, for
-// what this machine sends to the internet: one for each of nets.Probes4,
-// each once. A probe that no route leads to, or that a route of another
-// kind than unicast refuses, adds none.
-func Ways() ([]Route, error) { return waysOf(nets.Probes4) }
-
-func waysOf(probes []netip.Addr) ([]Route, error) {
+// traffic to the internet from the bridges that the rules guard: one for each
+// of nets.Probes4, as Toward finds them. Each route is given once.
+func Ways(toward Toward) ([]Route, error) {
 	var out []Route
-	for _, p := range probes {
-		payload, err := ask("route to "+p.String(), rtmGetRoute, nets.RouteQuery(p), rtmNewRoute)
+	for _, p := range nets.Probes4 {
+		found, err := toward(p)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range found {
+			if !slices.ContainsFunc(out, r.Equal) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+// Toward gives the routes that the kernel chooses for the jobs' traffic to
+// an address, each once; none if no route leads there.
+type Toward func(netip.Addr) ([]Route, error)
+
+// Chooser is the kernel's Toward: for each bridge that the rules guard that
+// exists with an IPv4 network, it asks as for traffic that arrives on the
+// bridge from an address in its network, so that rules on the incoming
+// interface or the source apply. While no bridge does, it asks as for this
+// machine's own traffic.
+func Chooser(links map[int32]Link) (Toward, error) {
+	sources, err := bridgeSources(links)
+	if err != nil {
+		return nil, err
+	}
+	return func(dst netip.Addr) ([]Route, error) { return routesTo(dst, sources) }, nil
+}
+
+// source is where traffic from a bridge comes from: the bridge, by index,
+// and an address in its network.
+type source struct {
+	index int32
+	addr  netip.Addr
+}
+
+// bridgeSources are the bridges that the rules guard that exist with an IPv4
+// network, each with an address in that network other than its own.
+func bridgeSources(links map[int32]Link) ([]source, error) {
+	request := make([]byte, 8)
+	request[0] = afInet
+	found, err := dump("addresses", rtmGetAddr, request, rtmNewAddr, func(p []byte) bool { return len(p) > 0 && p[0] == afInet })
+	if err != nil {
+		return nil, err
+	}
+	bridges := append([]string{jobs}, eps...)
+	var out []source
+	for _, p := range found {
+		index, own, ok := ParseAddress(p)
+		if !ok || !slices.Contains(bridges, links[index].Name) || own.Bits() > 30 {
+			continue
+		}
+		a := own.Masked().Addr().Next()
+		if a == own.Addr() {
+			a = a.Next()
+		}
+		out = append(out, source{index, a})
+	}
+	slices.SortFunc(out, func(a, b source) int { return cmp.Compare(a.index, b.index) })
+	return out, nil
+}
+
+// routesTo are the routes that the kernel chooses for traffic to dst from
+// each of sources, or from this machine without any.
+func routesTo(dst netip.Addr, sources []source) ([]Route, error) {
+	type question struct {
+		what    string
+		request []byte
+	}
+	questions := []question{{"route to " + dst.String(), nets.RouteQuery(dst)}}
+	if len(sources) > 0 {
+		questions = nil
+	}
+	for _, s := range sources {
+		questions = append(questions, question{fmt.Sprintf("route to %s from %s on interface %d", dst, s.addr, s.index),
+			nets.ForwardQuery(dst, s.addr, s.index)})
+	}
+	var out []Route
+	for _, q := range questions {
+		payload, err := ask(q.what, rtmGetRoute, q.request, rtmNewRoute)
 		if err != nil {
 			return nil, err
 		}

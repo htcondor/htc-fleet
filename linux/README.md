@@ -45,8 +45,9 @@ the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
 broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
 `HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53 where
-they are on the machine itself, or reached through the way out that is
-described next. Jobs
+they are on the machine itself, or where the route that the kernel chooses
+for the jobs to them leads, not through a tunnel, to the name server itself
+or to a gateway of the way out that is described next. Jobs
 reach the internet only through a gateway of the route that the kernel
 chooses for it, after its policy rules (as for addresses such as 1.1.1.1),
 reached through network hardware or a bridge, bond, VLAN,

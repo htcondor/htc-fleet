@@ -72,3 +72,11 @@ func TestNoRoute(t *testing.T) {
 		t.Error("NoRoute")
 	}
 }
+
+func TestForwardQuery(t *testing.T) {
+	q := ForwardQuery(netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("172.30.0.2"), 9)
+	if len(q) != 36 || q[1] != 32 || q[2] != 32 || binary.NativeEndian.Uint16(q[22:]) != rtaSrc || !slices.Equal(q[24:28], []byte{172, 30, 0, 2}) ||
+		binary.NativeEndian.Uint16(q[30:]) != rtaIif || binary.NativeEndian.Uint32(q[32:]) != 9 {
+		t.Errorf("%v", q)
+	}
+}

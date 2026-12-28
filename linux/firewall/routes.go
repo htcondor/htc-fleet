@@ -47,6 +47,7 @@ const (
 	rtaMultipath  = 9
 	rtaTable      = 15
 	rtnUnicast    = 1
+	rtnLocal      = 2
 	rtScopeLink   = 253
 	iflaIfname    = 3
 	iflaLinkinfo  = 18
@@ -252,6 +253,37 @@ func Tunnel(links map[int32]Link, i int32) bool {
 	l, known := links[i]
 	ptp := l.Flags&iffPointToPnt != 0 && l.Flags&iffLoopback == 0
 	return !known || ptp || !nets.WayOutKind(l.Kind)
+}
+
+// ParseAddress reads an address from an RTM_NEWADDR message: the index of
+// its interface, and the address with the length of its network. It is false
+// for a message too short to say.
+func ParseAddress(payload []byte) (int32, netip.Prefix, bool) {
+	if len(payload) < 8 {
+		return 0, netip.Prefix{}, false
+	}
+	size := 16
+	if payload[0] == afInet {
+		size = 4
+	}
+	index := int32(binary.NativeEndian.Uint32(payload[4:])) // #nosec G115 -- an interface index
+	var address, local netip.Addr
+	for _, a := range Attributes(payload[8:]) {
+		switch v, ok := addressOf(a.Value, size); {
+		case !ok:
+		case a.Type == ifaAddress:
+			address = v
+		case a.Type == ifaLocal:
+			local = v
+		}
+	}
+	if local.IsValid() {
+		address = local
+	}
+	if !address.IsValid() || int(payload[1]) > address.BitLen() {
+		return 0, netip.Prefix{}, false
+	}
+	return index, netip.PrefixFrom(address, int(payload[1])), true
 }
 
 // ParsePeer reads the far end of a point-to-point address from an

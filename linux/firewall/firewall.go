@@ -103,23 +103,32 @@ func mustNetworks(texts ...string) []netip.Prefix {
 // State is what the rules are made from. Equal states make the same rules.
 type State struct {
 	Network
-	Pool       []netip.Addr
-	Resolvers  []netip.Addr
-	Allow      []netip.Prefix
-	Block      []netip.Prefix
-	BrokerPort int
+	Pool      []netip.Addr
+	Resolvers []netip.Addr
+	// ResolverHops are the ways to the name servers that the rules let DNS
+	// take, as ResolverHopsOf finds them.
+	ResolverHops []ResolverHop
+	// LocalResolvers are the name servers that are this machine itself.
+	LocalResolvers []netip.Addr
+	Allow          []netip.Prefix
+	Block          []netip.Prefix
+	BrokerPort     int
 	// Broker are the broker's addresses that the execution point may reach:
 	// its public ones, and those the owner allows.
 	Broker []netip.Addr
 }
 
 // NewState works out the rules' state from the pool's addresses, the
-// machine's routes, the routes the kernel chooses for the internet,
+// machine's routes, the routes the kernel chooses for the jobs' traffic,
 // interfaces and the far ends of its point-to-point addresses, the broker
 // and, in WSL, Windows' report; it reads the settings and the name servers.
 // Settings that cannot be read are an error.
-func NewState(pool []netip.Addr, routes, ways []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
+func NewState(pool []netip.Addr, routes []Route, toward Toward, links map[int32]Link, broker Broker, farEnds []netip.Addr,
 	windows *WindowsReport) (*State, error) {
+	ways, err := Ways(toward)
+	if err != nil {
+		return nil, err
+	}
 	s := &State{Network: NetworkState(routes, ways, links, farEnds)}
 	found := map[netip.Addr]bool{}
 	for _, a := range pool {
@@ -127,6 +136,16 @@ func NewState(pool []netip.Addr, routes, ways []Route, links map[int32]Link, bro
 	}
 	s.Pool = sortedAddrs(found)
 	s.Resolvers = Resolvers()
+	for _, r := range s.Resolvers {
+		found, err := toward(r)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(found, func(f Route) bool { return f.Kind == rtnLocal }) {
+			s.LocalResolvers = append(s.LocalResolvers, r)
+		}
+		s.ResolverHops = append(s.ResolverHops, s.ResolverHopsOf(r, found, links)...)
+	}
 	// Without the settings, the networks the owner blocks are not known.
 	conf, err := readSettings()
 	if err != nil {
@@ -236,7 +255,9 @@ func Rules(s *State, comment string) string {
 	resolvers, local := "", ""
 	if elements := s.resolverHops(); len(elements) > 0 {
 		resolvers = "elements = { " + strings.Join(elements, ", ") + " }"
-		local = "iifname { " + bridges + " } ip daddr { " + Elements(s.Resolvers) + " } meta l4proto { tcp, udp } th dport 53 accept\n        "
+	}
+	if len(s.Nexthops) > 0 && len(s.LocalResolvers) > 0 {
+		local = "iifname { " + bridges + " } ip daddr { " + Elements(s.LocalResolvers) + " } meta l4proto { tcp, udp } th dport 53 accept\n        "
 	}
 	// The pool and the broker may be on a network this machine is on, or in
 	// a private range.
@@ -268,46 +289,80 @@ func Rules(s *State, comment string) string {
 		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
 }
 
-// NameServers are the name servers that jobs may reach, as far as the routes
-// tell: with a way out, those that no route leads to through a tunnel. A
-// name server reached through a tunnel, such as a VPN's on a split tunnel
-// or Tailscale's 100.100.100.100, is not.
+// NameServers are the name servers that jobs may reach: with a way out,
+// those that ResolverHops lead to and those that are this machine. A name
+// server reached through a tunnel, such as a VPN's on a split tunnel or
+// Tailscale's 100.100.100.100, is not.
 func (s *State) NameServers() []netip.Addr {
 	if len(s.Nexthops) == 0 {
 		return nil
 	}
 	var out []netip.Addr
 	for _, r := range s.Resolvers {
-		if !within(r, s.Tunnelled) {
+		if slices.Contains(s.LocalResolvers, r) || slices.ContainsFunc(s.ResolverHops, func(h ResolverHop) bool { return h.Server == r }) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// resolverHops are the ways to the name servers that the rules let DNS take,
-// as elements of the set resolvers: a name server, the interface of a way out
-// and the next hop there, which is either a gateway of Nexthops or the name
-// server itself, on the network of that interface. A name server that the
-// routes lead to otherwise, such as through a VPN, is not reached. Without a
-// way out, there are none.
-func (s *State) resolverHops() []string {
-	var interfaces []string
-	for _, h := range s.Nexthops {
-		interfaces = append(interfaces, h.Interface)
-	}
-	slices.Sort(interfaces)
-	interfaces = slices.Compact(interfaces)
-	var out []string
-	for _, r := range s.Resolvers {
-		for _, i := range interfaces {
-			out = append(out, r.String()+` . "`+i+`" . `+r.String())
+// ResolverHop is a way to a name server: the interface and the next hop.
+type ResolverHop struct {
+	Server netip.Addr
+	Nexthop
+}
+
+// ResolverHopsOf are the ways to a name server that the rules let DNS take,
+// of the routes that the kernel chooses for the jobs' traffic to it: through
+// an interface that is not a tunnel and whose name the rules may hold, to a
+// gateway of Nexthops on that interface or to the name server itself. A
+// name server that the routes lead to otherwise, such as through a VPN, is
+// not reached.
+func (n *Network) ResolverHopsOf(server netip.Addr, found []Route, links map[int32]Link) []ResolverHop {
+	var out []ResolverHop
+	for _, r := range found {
+		if r.Kind != rtnUnicast {
+			continue
 		}
-		for _, h := range s.Nexthops {
-			if h.Gateway != r {
-				out = append(out, r.String()+` . "`+h.Interface+`" . `+h.Gateway.String())
+		for _, h := range r.Hops {
+			name := links[h.Index].Name
+			if Tunnel(links, h.Index) || !ifname.MatchString(name) {
+				continue
+			}
+			hop := Nexthop{name, server}
+			if h.Gateway.IsValid() {
+				hop.Gateway = h.Gateway
+				if !slices.Contains(n.Nexthops, hop) {
+					continue
+				}
+			}
+			if !slices.Contains(out, ResolverHop{server, hop}) {
+				out = append(out, ResolverHop{server, hop})
 			}
 		}
+	}
+	return out
+}
+
+// resolverHops are ResolverHops as elements of the set resolvers. Without a
+// way out, there are none.
+func (s *State) resolverHops() []string {
+	if len(s.Nexthops) == 0 {
+		return nil
+	}
+	hops := slices.Clone(s.ResolverHops)
+	slices.SortFunc(hops, func(a, b ResolverHop) int {
+		if c := a.Server.Compare(b.Server); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Interface, b.Interface); c != 0 {
+			return c
+		}
+		return a.Gateway.Compare(b.Gateway)
+	})
+	var out []string
+	for _, h := range slices.Compact(hops) {
+		out = append(out, h.Server.String()+` . "`+h.Interface+`" . `+h.Gateway.String())
 	}
 	return out
 }
@@ -330,8 +385,9 @@ table inet %s {
         type ifname . ipv4_addr
         %s
     }
-    # The ways to this machine's name servers: each, the interface of a way out, and
-    # the next hop, a gateway or the name server itself
+    # The ways to this machine's name servers: each, the interface of the route the
+    # kernel chooses for the jobs to it, and the next hop, a gateway or the name server
+    # itself
     set resolvers {
         type ipv4_addr . ifname . ipv4_addr
         %s
@@ -370,11 +426,11 @@ func Current(pool []netip.Addr, broker Broker) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	ways, err := Ways()
+	links, err := Links()
 	if err != nil {
 		return nil, err
 	}
-	links, err := Links()
+	toward, err := Chooser(links)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +442,7 @@ func Current(pool []netip.Addr, broker Broker) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewState(pool, routes, ways, links, broker, peers, windows)
+	return NewState(pool, routes, toward, links, broker, peers, windows)
 }
 
 // Nonce is a new nonce for the table's comment.

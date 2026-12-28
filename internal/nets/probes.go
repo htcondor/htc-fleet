@@ -47,14 +47,17 @@ const (
 	afInet       = 2
 	afInet6      = 10
 	rtaDst       = 1
+	rtaSrc       = 2
+	rtaIif       = 3
 	rtmFFibMatch = 0x2000 // RTM_F_FIB_MATCH
 )
 
-// noRoute are the errors with which the kernel answers RouteQuery when no
-// route leads to the address: none at all, one that refuses it
-// (unreachable, prohibit, blackhole), or a family that is turned off.
+// noRoute are the errors with which the kernel answers RouteQuery or
+// ForwardQuery when no route leads to the address: none at all, one that
+// refuses it (unreachable, prohibit, blackhole), a family that is turned off,
+// or an incoming interface that is gone.
 var noRoute = []syscall.Errno{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, syscall.EINVAL, syscall.ESRCH,
-	syscall.EAFNOSUPPORT}
+	syscall.EAFNOSUPPORT, syscall.ENODEV}
 
 // NoRoute is whether an answer to RouteQuery says that no route leads to the
 // address.
@@ -76,8 +79,25 @@ func RouteQuery(dst netip.Addr) []byte {
 	}
 	b := []byte{family, byte(dst.BitLen()), 0, 0, 0, 0, 0, 0} // #nosec G115 -- 32 or 128
 	b = binary.NativeEndian.AppendUint32(b, rtmFFibMatch)
-	value := dst.AsSlice()
-	b = binary.NativeEndian.AppendUint16(b, uint16(4+len(value))) // #nosec G115 -- 4 or 16 bytes
-	b = binary.NativeEndian.AppendUint16(b, rtaDst)
-	return append(b, value...)
+	return attribute(b, rtaDst, dst.AsSlice())
+}
+
+// ForwardQuery is RouteQuery for traffic that arrives on the interface iif
+// from src, to be forwarded, as "ip route get DST from SRC iif NAME" asks:
+// policy rules on the incoming interface or the source apply. src is of the
+// family of dst, and the kernel forwards on iif.
+func ForwardQuery(dst, src netip.Addr, iif int32) []byte {
+	b := RouteQuery(dst)
+	src = src.Unmap()
+	b[2] = byte(src.BitLen()) // #nosec G115 -- 32 or 128
+	b = attribute(b, rtaSrc, src.AsSlice())
+	return attribute(b, rtaIif, binary.NativeEndian.AppendUint32(nil, uint32(iif))) // #nosec G115 -- an interface index
+}
+
+// attribute appends a netlink attribute, padded to 4 bytes.
+func attribute(b []byte, kind uint16, value []byte) []byte {
+	b = binary.NativeEndian.AppendUint16(b, uint16(4+len(value))) // #nosec G115 -- a few bytes
+	b = binary.NativeEndian.AppendUint16(b, kind)
+	b = append(b, value...)
+	return append(b, make([]byte, (4-len(value)%4)%4)...)
 }

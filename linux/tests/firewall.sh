@@ -155,6 +155,16 @@ ip rule del pref 32000; ip route del default dev dummy0 table 51820
 ip rule del pref 33066; ip route del default via 203.0.113.254 table 2
 ip route add default via 203.0.113.254
 within 20 reaches 192.0.2.80 80 || fail "back to the main table's default route"
+echo "A policy rule for the jobs' bridge alone, ahead of the main table, which sends them to another router"
+ip route add default via 203.0.113.253 table 77
+ip rule add pref 32000 iif chtc-jobs0 lookup 77
+if within 50 grep -q '^Gateways = "203.0.113.253,203.0.113.254"$' /run/htc-ep/guard; then pass "the report names the jobs' gateway and the execution point's"
+else fail "the report names the jobs' gateway and the execution point's: $(cat /run/htc-ep/guard)"; fi
+try "job to the internet through the jobs' router" yes job 192.0.2.80 80
+try "execution point to the internet" yes ep 192.0.2.80 80
+ip rule del pref 32000; ip route del default via 203.0.113.253 table 77
+within 50 grep -q '^Gateways = "203.0.113.254"$' /run/htc-ep/guard || fail "back to the execution point's gateway alone: $(cat /run/htc-ep/guard)"
+checked || fail "the guard checks the table after the rule goes"
 
 echo "Rules that something else removes"
 comment=$(loaded)
@@ -208,6 +218,19 @@ configure 192.0.2.80 "" ""; /files/firewall
 # The desktop refuses whatever comes from the bridges but DNS to its name server.
 try "job to the desktop's name server, DNS" yes job 203.0.113.1 53
 try "job to the desktop's name server, anything else" no job 203.0.113.1 80
+echo "With a name server that a route of its own leads to through another interface, as on Docker Desktop's VM"
+ip netns add dns
+ip link add svc0 type veth peer name eth0 netns dns
+ip addr add 198.51.100.1/32 dev svc0; ip link set svc0 up
+ip -n dns addr add 198.51.100.53/32 dev eth0; ip -n dns link set eth0 up; ip -n dns link set lo up
+ip -n dns route add default dev eth0
+ip route add 198.51.100.53 dev svc0
+for p in 53 80; do ip netns exec dns nc -lk $p >/dev/null 2>&1 & done
+echo 'nameserver 198.51.100.53' > /run/systemd/resolve/resolv.conf
+configure 192.0.2.80 "" ""; /files/firewall
+try "job to the name server, DNS" yes job 198.51.100.53 53
+try "job to the name server, anything else" no job 198.51.100.53 80
+ip link del svc0
 echo "With allow_nets and block_nets"
 configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
 try "job to an allowed private network" yes job 10.1.2.3 80

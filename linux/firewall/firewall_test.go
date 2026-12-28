@@ -130,26 +130,31 @@ func route(opts ...opt) []byte {
 // state is NetworkState of routes, where the kernel chooses as kernelChooses
 // says.
 func state(routes []Route, links map[int32]Link, farEnds []netip.Addr) Network {
-	return NetworkState(routes, kernelChooses(routes), links, farEnds)
+	ways, err := Ways(kernelChooses(routes))
+	if err != nil {
+		panic(err)
+	}
+	return NetworkState(routes, ways, links, farEnds)
 }
 
-// kernelChooses are the routes that a kernel with no policy rules but the
-// main table's chooses for nets.Probes4: for each, the route of the main
-// table with the longest prefix that holds it, if it is a unicast route.
-func kernelChooses(routes []Route) []Route {
-	var out []Route
-	for _, p := range nets.Probes4 {
-		best := -1
-		for i, r := range routes {
-			if r.Table == 254 && r.Destination.Contains(p) && (best < 0 || r.Destination.Bits() > routes[best].Destination.Bits()) {
-				best = i
+// kernelChooses is the Toward of a kernel with no policy rules but the local
+// and main tables': for an address, the route of the first of them with the
+// longest prefix that holds it.
+func kernelChooses(routes []Route) Toward {
+	return func(a netip.Addr) ([]Route, error) {
+		for _, t := range []uint32{255, 254} {
+			best := -1
+			for i, r := range routes {
+				if r.Table == t && r.Destination.Contains(a) && (best < 0 || r.Destination.Bits() > routes[best].Destination.Bits()) {
+					best = i
+				}
+			}
+			if best >= 0 {
+				return []Route{routes[best]}, nil
 			}
 		}
-		if best >= 0 && routes[best].Kind == rtnUnicast && !slices.ContainsFunc(out, routes[best].Equal) {
-			out = append(out, routes[best])
-		}
+		return nil, nil
 	}
-	return out
 }
 
 func parse(t *testing.T, payloads ...[]byte) []Route {
@@ -423,38 +428,91 @@ func TestOnlyTheRoutesTheKernelChoosesLeadOut(t *testing.T) {
 	}
 }
 
+func TestTheBridgesAreAskedAbout(t *testing.T) {
+	address := func(i int32, bits byte, a string) []byte {
+		b := append([]byte{afInet, bits, 0, 0}, index(i)...)
+		return append(b, attribute(ifaLocal, packed(a))...)
+	}
+	if i, p, ok := ParseAddress(address(9, 24, "172.30.0.1")); !ok || i != 9 || p.String() != "172.30.0.1/24" {
+		t.Error(i, p, ok)
+	}
+	links := interfaces(map[int32]Link{9: {"chtc-jobs0", 0x1003, "bridge"}})
+	answering(t, slices.Concat(message(rtmNewAddr, address(9, 24, "172.30.0.1"), 0), message(rtmNewAddr, address(7, 24, "172.31.0.2"), 0),
+		message(rtmNewAddr, address(lan, 24, "203.0.113.1"), 0), message(rtmNewAddr, address(8, 32, "10.0.0.1"), 0), done()))
+	sources, err := bridgeSources(links)
+	if err != nil || !slices.Equal(sources, []source{{7, netip.MustParseAddr("172.31.0.1")}, {9, netip.MustParseAddr("172.30.0.2")}}) {
+		t.Errorf("%v, %v", sources, err)
+	}
+	// Each probe from each bridge, as forwarded traffic
+	sent := recording(t, message(rtmNewRoute, route(via("10.255.77.2"), table(77)), 0))
+	ways, err := routesTo(nets.Probes4[0], sources)
+	if err != nil || len(ways) != 1 || ways[0].Table != 77 {
+		t.Errorf("%+v, %v", ways, err)
+	}
+	if len(*sent) != 2 || !slices.Equal((*sent)[1][16:], nets.ForwardQuery(nets.Probes4[0], netip.MustParseAddr("172.30.0.2"), 9)) {
+		t.Errorf("%v", *sent)
+	}
+	// Without a bridge, as this machine's own traffic
+	*sent = nil
+	if _, err := routesTo(nets.Probes4[0], nil); err != nil || len(*sent) != 1 || !slices.Equal((*sent)[0][16:], nets.RouteQuery(nets.Probes4[0])) {
+		t.Errorf("%v, %v", *sent, err)
+	}
+}
+
+// ownTraffic asks the kernel as for this machine's own traffic.
+func ownTraffic(a netip.Addr) ([]Route, error) { return routesTo(a, nil) }
+
 func TestTheRoutesTheKernelChooses(t *testing.T) {
 	answer := message(rtmNewRoute, route(via("192.168.65.1"), table(2)), 0)
 	answering(t, answer)
-	ways, err := waysOf(nets.Probes4)
+	ways, err := Ways(ownTraffic)
 	if err != nil || len(ways) != 1 || ways[0].Table != 2 || !slices.Equal(texts(ways[0].Gateways()), []string{"192.168.65.1"}) {
 		t.Errorf("%+v, %v", ways, err)
 	}
 	// No route, or one that refuses
 	for _, code := range []syscall.Errno{syscall.ENETUNREACH, syscall.EACCES, syscall.EINVAL} {
 		answering(t, message(nlmsgError, binary.NativeEndian.AppendUint32(nil, uint32(-int32(code))), 0)) // #nosec G115 -- an errno
-		if ways, err := waysOf(nets.Probes4); err != nil || len(ways) != 0 {
+		if ways, err := Ways(ownTraffic); err != nil || len(ways) != 0 {
 			t.Errorf("%v: %+v, %v", code, ways, err)
 		}
 	}
 	answering(t, message(nlmsgError, binary.NativeEndian.AppendUint32(nil, uint32(0x100000000-1)), 0))
-	if _, err := waysOf(nets.Probes4); !errors.Is(err, syscall.EPERM) {
+	if _, err := Ways(ownTraffic); !errors.Is(err, syscall.EPERM) {
 		t.Error(err)
 	}
 }
 
-// fake answers every read with the same bytes.
-type fake struct{ answer []byte }
+// fake answers every read with the same bytes, and keeps what is sent if
+// sent is not nil.
+type fake struct {
+	answer []byte
+	sent   *[][]byte
+}
 
-func (f fake) Send([]byte) error          { return nil }
+func (f fake) Send(b []byte) error {
+	if f.sent != nil {
+		*f.sent = append(*f.sent, slices.Clone(b))
+	}
+	return nil
+}
 func (f fake) Recv(b []byte) (int, error) { return copy(b, f.answer), nil }
 func (f fake) Close() error               { return nil }
 
 func answering(t *testing.T, answer []byte) {
 	t.Helper()
 	before := dial
-	dial = func() (conn, error) { return fake{answer}, nil }
+	dial = func() (conn, error) { return fake{answer: answer}, nil }
 	t.Cleanup(func() { dial = before })
+}
+
+// recording is answering, and gives what is sent.
+func recording(t *testing.T, answer []byte) *[][]byte {
+	t.Helper()
+	before := dial
+	sent := &[][]byte{}
+	dial = func() (conn, error) { return fake{answer, sent}, nil }
+	t.Cleanup(func() { dial = before })
+	return sent
 }
 
 func done() []byte { return message(nlmsgDone, make([]byte, 4), 0) }
@@ -657,26 +715,29 @@ func TestTheExceptionsComeBeforeWhatIsRefused(t *testing.T) {
 
 func TestNameServersAreReachedOnlyOutOfAWayOut(t *testing.T) {
 	// One on the LAN, one that is the gateway, one through a VPN's tunnel,
-	// and one on the internet
+	// one on the internet, one that this machine is, and one that a route of
+	// its own leads to through another interface
 	l := scope(rtScopeLink)
 	vpnRoutes := [][]byte{route(dst("10.0.0.0", 8), l, oif(vpn))}
-	_, lines := rules(t, rulesCase{found: vpnRoutes, resolvers: []string{"203.0.113.53", "203.0.113.254", "10.8.0.53", "9.9.9.9"}})
-	want := `elements = { 9.9.9.9 . "lan0" . 9.9.9.9, 9.9.9.9 . "lan0" . 203.0.113.254, ` +
-		`10.8.0.53 . "lan0" . 10.8.0.53, 10.8.0.53 . "lan0" . 203.0.113.254, ` +
-		`203.0.113.53 . "lan0" . 203.0.113.53, 203.0.113.53 . "lan0" . 203.0.113.254, 203.0.113.254 . "lan0" . 203.0.113.254 }`
+	found := append(slices.Clone(vpnRoutes), route(dst("203.0.113.1", 32), table(255), kind(rtnLocal), scope(254)),
+		route(dst("192.168.65.7", 32), l, oif(11)))
+	s, lines := rules(t, rulesCase{found: found, links: map[int32]Link{11: {"services1", 0x2 | 0x1, "veth"}},
+		resolvers: []string{"203.0.113.53", "203.0.113.254", "10.8.0.53", "9.9.9.9", "203.0.113.1", "192.168.65.7"}})
+	want := `elements = { 9.9.9.9 . "lan0" . 203.0.113.254, 192.168.65.7 . "services1" . 192.168.65.7, ` +
+		`203.0.113.53 . "lan0" . 203.0.113.53, 203.0.113.254 . "lan0" . 203.0.113.254 }`
 	if !slices.Contains(lines, want) {
 		t.Error(lines)
 	}
-	local := `iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ip daddr { 9.9.9.9, 10.8.0.53, 203.0.113.53, 203.0.113.254 } ` +
-		`meta l4proto { tcp, udp } th dport 53 accept`
+	local := `iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ip daddr { 203.0.113.1 } meta l4proto { tcp, udp } th dport 53 accept`
 	if i := slices.Index(lines, local); i < 0 || lines[i+1] != `iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } reject` {
 		t.Error("a name server that is this machine itself")
 	}
 	for _, l := range lines {
-		if strings.Contains(l, "ip daddr {") && strings.Contains(l, "10.8.0.53") && l != local {
+		if strings.Contains(l, "10.8.0.53") {
 			t.Error("a name server through the tunnel:", l)
 		}
 	}
+	equal(t, texts(s.NameServers()), []string{"9.9.9.9", "192.168.65.7", "203.0.113.1", "203.0.113.53", "203.0.113.254"})
 	// Without a way out, as with a VPN that takes all traffic, no name
 	// server is reached.
 	_, lines = rules(t, rulesCase{found: [][]byte{vpnRoutes[0], route(l, oif(vpn))}, noDefault: true, resolvers: []string{"203.0.113.53", "10.8.0.53"}})
@@ -922,7 +983,7 @@ func TestTheBrokersNameAndPort(t *testing.T) {
 		t.Error(b)
 	}
 	settings(t, nil)
-	if _, err := NewState(nil, nil, nil, nil, Broker{Error: "the broker wss://x:99999 has no host or port"}, nil, nil); err == nil {
+	if _, err := NewState(nil, nil, kernelChooses(nil), nil, Broker{Error: "the broker wss://x:99999 has no host or port"}, nil, nil); err == nil {
 		t.Error("a broker that cannot be told")
 	}
 }
@@ -1062,16 +1123,43 @@ func TestWithoutAUsableDefaultRouteThereIsNoGateway(t *testing.T) {
 }
 
 func TestTheNameServersThatJobsReach(t *testing.T) {
-	s := &State{Resolvers: addrs("10.8.0.53", "100.100.100.100", "192.168.1.1", "9.9.9.9")}
-	s.Tunnelled = []netip.Prefix{netip.MustParsePrefix("10.8.0.0/24"), netip.MustParsePrefix("100.100.100.100/32")}
+	a := netip.MustParseAddr
+	s := &State{Resolvers: addrs("9.9.9.9", "10.8.0.53", "192.168.1.1", "192.168.1.2")}
+	s.ResolverHops = []ResolverHop{{a("9.9.9.9"), Nexthop{"lan0", a("192.168.1.254")}}, {a("192.168.1.1"), Nexthop{"lan0", a("192.168.1.1")}}}
+	s.LocalResolvers = addrs("192.168.1.2")
 	if got := s.NameServers(); got != nil {
 		t.Errorf("without a way out: %v", got)
 	}
-	s.Nexthops = []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}
-	equal(t, texts(s.NameServers()), []string{"192.168.1.1", "9.9.9.9"})
-	s.Resolvers = addrs("100.100.100.100")
-	if got := s.NameServers(); got != nil {
-		t.Errorf("only through a tunnel: %v", got)
+	s.Nexthops = []Nexthop{{"lan0", a("192.168.1.254")}}
+	equal(t, texts(s.NameServers()), []string{"9.9.9.9", "192.168.1.1", "192.168.1.2"})
+}
+
+func TestTheWaysToANameServerAreTheKernelsChoice(t *testing.T) {
+	links := interfaces(nil)
+	n := &Network{Nexthops: []Nexthop{{"lan0", netip.MustParseAddr("203.0.113.254")}}}
+	server := netip.MustParseAddr("198.51.100.53")
+	for name, c := range map[string]struct {
+		found []byte
+		want  []string
+	}{
+		"through a gateway that leads out":          {route(via("203.0.113.254")), []string{"lan0 203.0.113.254"}},
+		"on the network of an interface":            {route(dst("198.51.100.0", 24), scope(rtScopeLink)), []string{"lan0 198.51.100.53"}},
+		"through another gateway":                   {route(dst("198.51.100.0", 24), via("203.0.113.1")), nil},
+		"through a tunnel":                          {route(dst("198.51.100.0", 24), scope(rtScopeLink), oif(vpn)), nil},
+		"through an interface the rules can't name": {route(dst("198.51.100.0", 24), scope(rtScopeLink), oif(8)), nil},
+		"refused":           {route(dst("198.51.100.0", 24), kind(7)), nil},
+		"either way of two": {route(dst("198.51.100.0", 24), multipath(through("203.0.113.254"), hop{"", vpn})), []string{"lan0 203.0.113.254"}},
+	} {
+		var got []string
+		for _, h := range n.ResolverHopsOf(server, parse(t, c.found), links) {
+			if h.Server != server {
+				t.Error(name, h)
+			}
+			got = append(got, h.Interface+" "+h.Gateway.String())
+		}
+		if !slices.Equal(got, c.want) {
+			t.Error(name, got)
+		}
 	}
 }
 
@@ -1103,11 +1191,12 @@ table inet htc_ep {
         type ifname . ipv4_addr
         elements = { "lan0" . 203.0.113.254 }
     }
-    # The ways to this machine's name servers: each, the interface of a way out, and
-    # the next hop, a gateway or the name server itself
+    # The ways to this machine's name servers: each, the interface of the route the
+    # kernel chooses for the jobs to it, and the next hop, a gateway or the name server
+    # itself
     set resolvers {
         type ipv4_addr . ifname . ipv4_addr
-        elements = { 203.0.113.53 . "lan0" . 203.0.113.53, 203.0.113.53 . "lan0" . 203.0.113.254 }
+        elements = { 203.0.113.53 . "lan0" . 203.0.113.53 }
     }
     chain from_container {
         ct state established,related accept
@@ -1132,7 +1221,6 @@ table inet htc_ep {
     chain input {
         type filter hook input priority -10; policy accept;
         iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ct state established,related accept
-        iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53 accept
         iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } reject
     }
 }
