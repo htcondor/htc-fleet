@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -9,9 +10,11 @@ import (
 
 // SIGUSR1 asks for the goroutines, and the program goes on.
 func TestDumpOnUSR1(t *testing.T) {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGUSR1)
+	defer signal.Stop(c)
 	asked := make(chan string, 1)
-	stop := dumpOnUSR1(func(why string) { asked <- why })
-	defer stop()
+	go dumpOn(c, func(why string) { asked <- why })
 	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
 		t.Fatal(err)
 	}

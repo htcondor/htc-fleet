@@ -86,6 +86,10 @@ func run(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	if args[0] == "run" {
+		// Its default action would end the agent.
+		signal.Notify(usr1, syscall.SIGUSR1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -315,7 +319,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		<-hup
 		close(leave)
 	}()
-	defer dumpOnUSR1(a.DumpGoroutines)()
+	go dumpOn(usr1, a.DumpGoroutines)
 	// The agent asks for this when its engine is stuck, so that Run would not
 	// return. Containers keep running, and their streams are handed over.
 	go func() {
@@ -362,25 +366,15 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	}
 }
 
-// dumpOnUSR1 calls dump at each SIGUSR1, until the returned function is
-// called. SIGQUIT keeps Go's own meaning: the stacks to stderr, and an exit.
-func dumpOnUSR1(dump func(why string)) func() {
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, syscall.SIGUSR1)
-	done := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-c:
-				dump("SIGUSR1")
-			case <-done:
-				return
-			}
-		}
-	}()
-	return func() {
-		signal.Stop(c)
-		close(done)
+// usr1 has each SIGUSR1 to the agent, from its start to its exit, so that
+// the signal never ends it.
+var usr1 = make(chan os.Signal, 1)
+
+// dumpOn calls dump at each signal on c. SIGQUIT keeps Go's own meaning: the
+// stacks to stderr, and an exit.
+func dumpOn(c <-chan os.Signal, dump func(why string)) {
+	for range c {
+		dump("SIGUSR1")
 	}
 }
 
