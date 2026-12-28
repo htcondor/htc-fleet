@@ -178,8 +178,10 @@ func TestRegistriesNearTheOwnerAreRefused(t *testing.T) {
 	}
 	allowed := maps.Clone(settings)
 	allowed["ALLOW_NETS"] = "10.0.0.0/24"
-	if out := hookOut(t, dockerJob, run{address: "10.0.0.1", settings: allowed}); out["HookStatusCode"] != "" {
-		t.Errorf("allowed: %q", out)
+	for _, address := range []string{"10.0.0.1", "64:ff9b::a00:1", "::ffff:10.0.0.1"} {
+		if out := hookOut(t, dockerJob, run{address: address, settings: allowed}); out["HookStatusCode"] != "" {
+			t.Errorf("allowed %s: %q", address, out)
+		}
 	}
 }
 
@@ -202,7 +204,10 @@ func TestARegistryThatCannotBeLookedUpIsNotAllowed(t *testing.T) {
 
 func TestARegistryThatTheFirewallBlocksSendsTheJobBack(t *testing.T) {
 	// One in BLOCK_NETS, and one behind a VPN that takes all traffic
-	for _, r := range []run{{address: "26.7.8.9"}, {address: "93.184.216.34", blocked: "0.0.0.0/1,128.0.0.0/1"}} {
+	// Each also through NAT64, and mapped into IPv6
+	for _, r := range []run{{address: "26.7.8.9"}, {address: "93.184.216.34", blocked: "0.0.0.0/1,128.0.0.0/1"},
+		{address: "64:ff9b::1a07:809"}, {address: "::ffff:26.7.8.9"},
+		{address: "64:ff9b::5db8:d822", blocked: "0.0.0.0/1,128.0.0.0/1"}} {
 		if out := hookOut(t, dockerJob, r); out["HookStatusCode"] != "300" ||
 			out["HookStatusMessage"] != `"this machine's firewall blocks the container image's registry"` {
 			t.Errorf("%s: %q", r.address, out)

@@ -30,6 +30,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -239,17 +240,33 @@ func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error
 	}
 	for _, address := range found {
 		address = address.WithZone("")
-		if contains(allowed, address) {
+		if allowedAt(allowed, address) {
 			continue
 		}
 		if !global(address) {
 			return refusal{hold, "the container image is in a registry on a private or local network"}
 		}
-		if contains(blocked, address) {
+		if blockedAt(blocked, address) {
 			return refusal{requeue, "this machine's firewall blocks the container image's registry"}
 		}
 	}
 	return nil
+}
+
+// allowedAt is whether an address is in nets, or, for an address that
+// leads to IPv4, whether every IPv4 address it may lead to is.
+func allowedAt(nets []netip.Prefix, a netip.Addr) bool {
+	if contains(nets, a) {
+		return true
+	}
+	v4 := toIPv4(a)
+	return len(v4) > 0 && !slices.ContainsFunc(v4, func(v netip.Addr) bool { return !contains(nets, v) })
+}
+
+// blockedAt is whether an address, or any IPv4 address it may lead to, is in
+// nets.
+func blockedAt(nets []netip.Prefix, a netip.Addr) bool {
+	return contains(nets, a) || slices.ContainsFunc(toIPv4(a), func(v netip.Addr) bool { return contains(nets, v) })
 }
 
 func contains(nets []netip.Prefix, a netip.Addr) bool {
