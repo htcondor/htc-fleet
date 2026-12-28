@@ -122,7 +122,9 @@ func (g *gpuSampler) sample(now time.Time) {
 		g.listAdapters(now)
 	}
 	if g.off != "" {
+		// The gap is doubt: the idle clock starts again after it.
 		g.closeQuery()
+		g.meter.Observe(wsl.GPUObservation{Now: now, Problem: g.off})
 		g.logChange(now, g.off)
 		return
 	}
