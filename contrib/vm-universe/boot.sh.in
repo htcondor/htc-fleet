@@ -7,6 +7,17 @@ SERVICE=@SERVICE@
 HOURS=@HOURS@
 echo "fleet-vm boot $(date -u +%FT%TZ)"
 
+# A boot that fails powers the VM off half an hour later, so that the job
+# ends rather than holding its slot; with on_exit_remove = false it runs
+# again, on a fresh boot.
+failed() {
+	rc=$?
+	[ "$rc" -eq 0 ] && return
+	echo "fleet-vm: the boot failed (status $rc); powering off in 30 minutes" >&2
+	systemd-run --on-active=30min --unit=fleet-vm-failed systemctl poweroff || true
+}
+trap failed EXIT
+
 # The VM powers itself off at the end of its lifetime, even if what follows
 # fails. The job then ends, and a job with on_exit_remove = false runs again.
 if [ -n "$HOURS" ]; then
@@ -49,7 +60,9 @@ case " $ID ${ID_LIKE:-} " in
 esac
 systemctl enable --now docker
 
-retry sh -c "curl -fsSL --proto '=https' '$SERVICE/install.sh' | sh"
+# Downloaded first: in "curl | sh" a failed download looks like success.
+retry curl -fsSL --proto '=https' -o /run/fleet-vm/install.sh "$SERVICE/install.sh"
+retry sh /run/fleet-vm/install.sh
 # With the key approved, this returns at once. Otherwise it asks for a device
 # code, which nobody can see here, and tries again.
 retry timeout 600 /usr/local/sbin/htc-zygote enroll </dev/null

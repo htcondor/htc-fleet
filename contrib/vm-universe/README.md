@@ -100,3 +100,5 @@ Once it has joined, the machine's logs are on its page in htc-fleetd.
   next job starts clean.
 - With `-l`, the boot script starts a systemd timer that powers the VM off.
   The fleet's jobs on it are evicted and run again elsewhere.
+- If the boot script fails, it powers the VM off 30 minutes later, so the
+  job ends instead of holding its slot.
