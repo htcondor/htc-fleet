@@ -30,7 +30,7 @@ cleanup() {
     if [[ -n ${KEEP:-} ]]; then echo "kept: $work; image $image"; return; fi
     if [[ -n $image && -s $rendered ]]; then agent down "$rendered" || true; fi
     if [[ -n $image ]]; then
-        host "set +e; ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
+        host "set +e; ip rule del pref 32800 2>/dev/null; ip route flush table 77 2>/dev/null; ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
               rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/htc-zygote/docker /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
@@ -225,6 +225,11 @@ host "
     nsenter -t $(pid spark-cm) -n ip addr add $cm/32 dev lo
     wire spark-cm0 $(pid spark-cm) 10.255.77.1/30 10.255.77.2/30
     ip route replace $cm via 10.255.77.2
+    # The jobs' internet is the pool's: a policy rule for their bridge, which may not
+    # exist yet, after the main table and before the rules of the machine's own.
+    ip route replace default via 10.255.77.2 dev spark-cm0 table 77
+    ip rule del pref 32800 2>/dev/null || true
+    ip rule add pref 32800 iif chtc-jobs0 lookup 77
     wire spark-lan0 $(pid spark-lan) ${lan%.*}.1/24 $lan/24
     mkdir -p /host/run/htc-ep /host/run/htc-zygote/host /host/run/systemd/sessions
     printf 'UID=1000\nUSER=owner\nACTIVE=1\nSTATE=active\nTYPE=wayland\nCLASS=user\n' > /host/run/systemd/sessions/spark-test"
@@ -421,6 +426,13 @@ held() { # name, submit lines, reason
     job "$id" HoldReason | has "$3" || die "held for another reason"
     on_cm condor_rm "$id" >/dev/null
 }
+sent_back() { # name, submit lines, what the execution point says: the job goes back to the queue
+    local id; id=$(submit "$1" "$2")
+    wait_for "job $id ($1) to be sent back" 90 eval '[[ $(job "$id" NumShadowStarts) == [1-9]* && $(job "$id" JobStatus) == 1 ]]'
+    docker logs spark-ep 2>&1 | has "PREPARE_JOB .*: $3" || die "sent back for another reason"
+    ok "the execution point said: $3"
+    on_cm condor_rm "$id" >/dev/null
+}
 sh_job="executable = /bin/sh
 transfer_executable = false
 $runs"
@@ -432,9 +444,10 @@ held expression "universe = docker
 docker_image = alpine
 +DockerImage = strcat(\"al\", \"pine\")
 $sh_job" 'not the name of an image'
-held near "universe = docker
+# A registry at a public address on the machine's own network may be reached from another
+sent_back near "universe = docker
 docker_image = $lan:80/x/y:1
-$sh_job" 'private or local network'
+$sh_job" "this machine's firewall blocks the container image's registry"
 held realm "universe = docker
 docker_image = $cm:5001/x/y:1
 $sh_job" 'Cannot pull image'
