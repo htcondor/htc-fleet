@@ -36,26 +36,34 @@ import (
 // jobs is the cgroup of every job's container.
 var jobs = "/host/cgroup/htc-jobs.slice"
 
-// daemons are what keeps running, as the kernel shortens their names. The
-// startd must tell the job's access point that the job is gone, or it waits
-// out a lease of 40 minutes. A program here run as "htc-ep NAME", not by its
-// link, is named htc-ep.
+// daemons are what keeps running, as the kernel shortens their names: the
+// daemons, and the execution point's own programs and the HTCondor tools
+// they run. The startd must tell the job's access point that the job is
+// gone, or it waits out a lease of 40 minutes. A program here run as
+// "htc-ep NAME", not by its link, is named htc-ep.
 var daemons = map[string]bool{
 	"ep": true, "evict": true, "logs": true, "vpn-check": true, "htc-ep": true, "sleep": true, "condor_master": true,
 	"condor_procd": true, "condor_shared_p": true, "condor_startd": true, "htc-ccb": true,
+	"owner-probe": true, "cache-reserve": true, "report": true, "self-test": true,
+	"condor_config_v": true, "condor_drain": true, "condor_status": true,
 }
 
 // defaultFloor is the MB of free memory below which jobs are killed, unless
-// HTC_EP_KILL_FREE_MEMORY says otherwise.
+// HTC_EP_KILL_FREE_MEMORY says otherwise. Without that setting, the floor is
+// at most a 32nd of the machine's memory, as on WSL.
 const defaultFloor = 6144
+
+// mostFloor is the largest part of the machine's memory that the floor may
+// be: above it, jobs would be killed while much of the memory is free.
+const mostFloor = 4
 
 // Main looks at free memory every second, and kills the jobs while there is
 // too little.
 func Main([]string) int {
 	low := false
 	for {
-		free, ok := memAvailableMB()
-		if ok && free < floorMB() {
+		free, total, ok := memoryMB()
+		if ok && free < floorOf(htcep.SavedLimits(), total) {
 			// Again every second while memory is short, in case something
 			// has just started.
 			killed := killStarters()
@@ -75,33 +83,37 @@ func Main([]string) int {
 	}
 }
 
-// memAvailableMB is MemAvailable, in MB.
-func memAvailableMB() (int64, bool) {
+// memoryMB is MemAvailable and MemTotal, in MB.
+func memoryMB() (free, total int64, ok bool) {
 	text, _ := htcep.Read("/proc/meminfo")
 	return memIn(text)
 }
 
-// memIn is MemAvailable in a copy of /proc/meminfo, in MB.
-func memIn(text string) (int64, bool) {
+// memIn is MemAvailable and MemTotal in a copy of /proc/meminfo, in MB.
+func memIn(text string) (free, total int64, ok bool) {
+	found := map[string]int64{}
 	for line := range strings.Lines(text) {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemAvailable:" {
+		if f := strings.Fields(line); len(f) >= 2 && (f[0] == "MemAvailable:" || f[0] == "MemTotal:") {
 			kb, err := strconv.ParseInt(f[1], 10, 64)
-			return kb / 1024, err == nil
+			if err != nil {
+				return 0, 0, false
+			}
+			found[f[0]] = kb / 1024
 		}
 	}
-	return 0, false
+	free, ok1 := found["MemAvailable:"]
+	total, ok2 := found["MemTotal:"]
+	return free, total, ok1 && ok2
 }
 
-// floorMB is the MB of free memory below which jobs are killed, from what ep
-// kept of the settings: evict runs nothing to find it.
-func floorMB() int64 { return floorOf(htcep.SavedLimits()) }
-
-// floorOf is the floor that limits give.
-func floorOf(limits map[string]string) int64 {
-	if n, err := strconv.ParseInt(strings.TrimSpace(limits["KILL_FREE_MB"]), 10, 64); err == nil {
-		return n
+// floorOf is the floor that the limits that ep kept give, on a machine with
+// total MB of memory: evict runs nothing to find it.
+func floorOf(limits map[string]string, total int64) int64 {
+	floor, err := strconv.ParseInt(strings.TrimSpace(limits["KILL_FREE_MB"]), 10, 64)
+	if err != nil {
+		floor = min(defaultFloor, total/32)
 	}
-	return defaultFloor
+	return min(floor, total/mostFloor)
 }
 
 // victim is a process to kill, and whether it is not a starter.

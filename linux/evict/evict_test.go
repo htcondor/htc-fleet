@@ -94,28 +94,63 @@ func TestContainersGoThroughTheirCommonCgroup(t *testing.T) {
 }
 
 func TestUnreadableLimitsMeanTheDefault(t *testing.T) {
+	const large = 131072
 	for _, c := range []struct {
 		limits map[string]string
+		total  int64
 		want   int64
 	}{
-		{map[string]string{}, 6144},
-		{map[string]string{"KILL_FREE_MB": "x"}, 6144},
-		{map[string]string{"KILL_FREE_MB": "700"}, 700},
-		{map[string]string{"KILL_FREE_MB": " 900 "}, 900},
+		{map[string]string{}, large, 4096},
+		{map[string]string{"KILL_FREE_MB": "x"}, 262144, 6144},
+		{map[string]string{"KILL_FREE_MB": "700"}, large, 700},
+		{map[string]string{"KILL_FREE_MB": " 900 "}, large, 900},
+		{map[string]string{"KILL_FREE_MB": "6144"}, large, 6144},
 	} {
-		if got := floorOf(c.limits); got != c.want {
-			t.Errorf("floorOf(%v) = %d, want %d", c.limits, got, c.want)
+		if got := floorOf(c.limits, c.total); got != c.want {
+			t.Errorf("floorOf(%v, %d) = %d, want %d", c.limits, c.total, got, c.want)
 		}
 	}
 }
 
+func TestTheFloorFitsASmallMachine(t *testing.T) {
+	// A virtual machine of 8 GB whose limits could not be read, or were
+	// set too high for it.
+	if got := floorOf(map[string]string{}, 8192); got != 256 {
+		t.Errorf("unread: %d, want 256", got)
+	}
+	if got := floorOf(map[string]string{"KILL_FREE_MB": "6144"}, 8192); got != 2048 {
+		t.Errorf("set: %d, want 2048", got)
+	}
+}
+
+func TestTheHelpersOfTheExecutionPointAreSpared(t *testing.T) {
+	names := map[int]string{2: "condor_config_v", 3: "owner-probe", 4: "cache-reserve", 5: "report", 6: "docker",
+		7: "condor_drain"}
+	var comms []string
+	for pid := range names {
+		comms = append(comms, fmt.Sprintf("/proc/%d/comm", pid))
+	}
+	got := victims(comms, func(path string) string {
+		pid, _ := strconv.Atoi(strings.Split(path, "/")[2])
+		return names[pid] + "\n"
+	}, 99)
+	if !slices.Equal(got, []int{6}) {
+		t.Errorf("victims %v, want [6]", got)
+	}
+}
+
 func TestFreeMemory(t *testing.T) {
-	for text, want := range map[string]int64{"MemTotal: 9 kB\nMemAvailable:   20480 kB\n": 20, "MemAvailable: 5\n": 0} {
-		if got, ok := memIn(text); !ok || got != want {
-			t.Errorf("%q: %d, %v", text, got, ok)
+	for text, want := range map[string][2]int64{
+		"MemTotal: 9216 kB\nMemAvailable:   20480 kB\n": {20, 9},
+		"MemAvailable: 5\nMemTotal: 1048576 kB\n":       {0, 1024},
+	} {
+		if free, total, ok := memIn(text); !ok || free != want[0] || total != want[1] {
+			t.Errorf("%q: %d, %d, %v", text, free, total, ok)
 		}
 	}
-	if _, ok := memIn("MemTotal: 9 kB\n"); ok {
-		t.Error("known")
+	for _, text := range []string{"MemTotal: 9 kB\n", "MemAvailable: 9 kB\n", "MemTotal: x kB\nMemAvailable: 9 kB\n"} {
+		if _, _, ok := memIn(text); ok {
+			t.Errorf("%q: known", text)
+		}
 	}
 }
