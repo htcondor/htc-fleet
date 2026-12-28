@@ -5,7 +5,6 @@ package setup
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -62,6 +61,16 @@ const (
 	methodGetItemObject        = 15 // IShellView
 )
 
+// coInitialize makes the thread a single-threaded apartment. Each success,
+// S_FALSE among them, needs a CoUninitialize.
+func coInitialize() error {
+	err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED)
+	if errors.Is(err, syscall.Errno(1)) { // S_FALSE: it was already
+		return nil
+	}
+	return err
+}
+
 func mustGUID(s string) windows.GUID {
 	g, err := windows.GUIDFromString(s)
 	if err != nil {
@@ -107,6 +116,11 @@ func shellExecute(address string) error {
 // comObject is a COM interface pointer.
 type comObject struct{ vtbl *[32]uintptr }
 
+// call calls the method in the slot, with the object first. Like
+// syscall.SyscallN, it moves what its arguments point to off the stack, for
+// as long as the call lasts.
+//
+//go:uintptrescapes
 func (o *comObject) call(method int, args ...uintptr) int32 {
 	r, _, _ := syscall.SyscallN(o.vtbl[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	return int32(r) //nolint:gosec // an HRESULT
@@ -164,7 +178,7 @@ func bstr(s string) (*variant, error) {
 func desktopShellExecute(address string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+	if err := coInitialize(); err != nil {
 		return fmt.Errorf("CoInitializeEx: %w", err)
 	}
 	defer windows.CoUninitialize()
@@ -252,12 +266,15 @@ func invoke(o *comObject, name string, flags uint16, args []variant, result *var
 		localeUserDefault, uintptr(unsafe.Pointer(&id))); hr < 0 {
 		return fmt.Errorf("%s: HRESULT %#x", name, uint32(hr)) //nolint:gosec // an HRESULT
 	}
+	// DISPPARAMS. Its args is a pointer, so that the arguments move off the
+	// stack with it.
 	params := struct {
-		args, named   uintptr
+		args          *variant
+		named         *int32
 		nArgs, nNamed uint32
 	}{}
 	if len(args) > 0 {
-		params.args, params.nArgs = uintptr(unsafe.Pointer(&args[0])), uint32(len(args)) //nolint:gosec // five at most
+		params.args, params.nArgs = &args[0], uint32(len(args)) //nolint:gosec // five at most
 	}
 	hr := o.call(methodInvoke, uintptr(id), uintptr(unsafe.Pointer(&iidNull)), localeUserDefault, uintptr(flags), //nolint:gosec // a DISPID
 		uintptr(unsafe.Pointer(&params)), uintptr(unsafe.Pointer(result)), 0, 0)
@@ -305,7 +322,11 @@ func shellTokenOpen(address string) error {
 	if err != nil {
 		return err
 	}
-	app := filepath.Join(os.Getenv("SystemRoot"), "System32", "rundll32.exe")
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	app := filepath.Join(system, "rundll32.exe")
 	app16, err := windows.UTF16PtrFromString(app)
 	if err != nil {
 		return err

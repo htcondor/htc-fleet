@@ -108,7 +108,8 @@ func setUp() bool {
 // returns its exit code and the last line that it printed.
 func powerShell(script string, out io.Writer) (int, string, error) {
 	ps := filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`)
-	cmd := exec.CommandContext(context.Background(), ps, "-NoProfile", //nolint:gosec // Windows' own PowerShell "-NonInteractive", "-ExecutionPolicy", "Bypass",
+	cmd := exec.CommandContext(context.Background(), ps, //nolint:gosec // Windows' own PowerShell
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-Command", "& ([scriptblock]::Create([Console]::In.ReadToEnd()))")
 	cmd.Stdin = strings.NewReader(script)
 	// A console of its own, without a window: htc-wsl may have none.
@@ -174,14 +175,15 @@ func messageBox(text string) {
 // install.ps1 does, and if the PC is not enrolled, starts enrolling it and
 // opens the page where the person at the screen enters the code. It writes
 // what happens as text; with -window, which the setup program gives when it
-// runs it at its end as an administrator, it shows a window instead.
+// runs it at its end as an administrator, or with nowhere to write, it shows
+// a window instead.
 func Connect(args []string) int {
 	fs := flag.NewFlagSet("htc-wsl connect", flag.ContinueOnError)
 	window := fs.Bool("window", false, "show a window rather than text")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
 	}
-	if *window {
+	if *window || !canWrite() {
 		return connectWindow()
 	}
 	defer pause()
@@ -345,6 +347,16 @@ func connectWindow() int {
 	case <-time.After(5 * time.Second):
 		return 1
 	}
+}
+
+// canWrite reports whether text has anywhere to go: a console, or a standard
+// output that the process was given.
+func canWrite() bool {
+	if h, _, _ := procGetConsoleWindow.Call(); h != 0 {
+		return true
+	}
+	h, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
+	return err == nil && h != 0
 }
 
 // detachConsole lets go of a console that Windows made for this process

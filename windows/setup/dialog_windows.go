@@ -89,7 +89,7 @@ var (
 func (d *dialog) show() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err == nil {
+	if coInitialize() == nil {
 		defer windows.CoUninitialize()
 	}
 	if procSetThreadDpiAwarenessContext.Find() == nil {
@@ -218,7 +218,7 @@ func taskDialogCallback(hwnd, msg, wparam, _, _ uintptr) uintptr {
 		return 0
 	}
 	d.hwnd = hwnd
-	switch msg {
+	switch uint32(msg) { //nolint:gosec // a notification
 	case tdnCreated, tdnNavigated:
 		if d.shown.progress {
 			d.send(tdmSetProgressBarMarquee, 1, 0)

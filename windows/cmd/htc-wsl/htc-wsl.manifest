@@ -17,7 +17,7 @@
   <!-- From Windows 11 24H2, Windows gives htc-wsl no console of its own: run
        from a terminal, it writes there; the setup program starts it with
        none. -->
-  <application>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
     </windowsSettings>
