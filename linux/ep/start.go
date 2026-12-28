@@ -272,14 +272,22 @@ func (e *ep) start() int {
 		}
 	}
 
+	return c.finish(2 * time.Second)
+}
+
+// finish waits for the master to exit, and is the container's status: the
+// master's, unless it exited unseen before the execution point was ready.
+// It waits linger more for the last lines of the logs.
+func (c *container) finish(linger time.Duration) int {
 	c.mu.Lock()
 	finished := c.finished
 	c.mu.Unlock()
 	select {
 	case <-finished:
-		// It exited unseen.
-		fmt.Fprintln(os.Stderr, "ep: condor_master exited before the execution point was ready")
-		return 1
+		if !c.stopping.Load() {
+			fmt.Fprintln(os.Stderr, "ep: condor_master exited before the execution point was ready")
+			return 1
+		}
 	default:
 	}
 	<-finished
@@ -287,7 +295,7 @@ func (e *ep) start() int {
 	code := c.code
 	c.mu.Unlock()
 	say(fmt.Sprintf("condor_master exited with %d", code))
-	time.Sleep(2 * time.Second) // for the last lines of the logs
+	time.Sleep(linger)
 	return code
 }
 

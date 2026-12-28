@@ -218,3 +218,15 @@ func TestAReloadThatCannotReadTheConfigurationFails(t *testing.T) {
 		t.Errorf("exit %d", code)
 	}
 }
+
+func TestAMasterStoppedBeforeTheStartdEndsWithItsStatus(t *testing.T) {
+	for _, stopping := range []bool{true, false} {
+		c := &container{ep: testEP(t), begun: time.Now(), stop: make(chan struct{}), finished: make(chan struct{}), code: 143}
+		close(c.finished)
+		c.stopping.Store(stopping)
+		want := map[bool]int{true: 143, false: 1}[stopping]
+		if code := c.finish(0); code != want {
+			t.Errorf("stopping %v: exit %d, want %d", stopping, code, want)
+		}
+	}
+}
