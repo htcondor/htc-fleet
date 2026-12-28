@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/htcondor/htc-fleet/api"
@@ -72,7 +73,8 @@ func TestStaffRequests(t *testing.T) {
 }
 
 // A restart that staff ask for while the engine is stuck ends the program
-// without the engine.
+// without the engine. The next start does not count toward the trial of a
+// release in progress.
 func TestStaffRestartOfAStuckEngine(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)
@@ -81,6 +83,10 @@ func TestStaffRestartOfAStuckEngine(t *testing.T) {
 		w.docker.networksHang = hang
 		w.docker.mu.Unlock()
 		time.Sleep(time.Minute)
+		// Stuck, so the engine cannot end the trial.
+		if err := w.agent.store.update(func(s *State) { s.Trial = &Trial{Key: planKey(s.Desired)} }); err != nil {
+			t.Fatal(err)
+		}
 		w.fleet.Want(api.Desired{Release: w.signed(sample("1")), RestartHTCZygote: "r1"})
 		asked := time.Now()
 		var x Exit
@@ -97,13 +103,22 @@ func TestStaffRestartOfAStuckEngine(t *testing.T) {
 			t.Error("the end is noted as clean before the program exits")
 		}
 		w.recorded("agent.restarted agent staff asked")
+		if tr := w.agent.store.get().Trial; tr == nil || tr.Excused != 1 {
+			t.Errorf("trial %+v", tr)
+		}
 		w.agent.EndsCleanly()
+		if r, _ := readRuns(w.cfg); r.Running != nil {
+			t.Error("the end is not noted as clean")
+		}
 		w.docker.mu.Lock()
 		w.docker.networksHang = nil
 		w.docker.mu.Unlock()
 		close(hang)
-		if r, _ := readRuns(w.cfg); r.Running != nil {
-			t.Error("the end is not noted as clean")
+		w.kill()
+		w.start(0)
+		synctest.Wait()
+		if tr := w.agent.store.get().Trial; tr == nil || tr.Excused != 0 || tr.Starts != 0 {
+			t.Errorf("trial after the restart %+v", tr)
 		}
 	})
 }

@@ -47,8 +47,10 @@ func (a *Agent) restartStuck(why string) {
 	go func() {
 		defer close(done)
 		a.trail.record(auditAgentRestarted, audit.AppEvent{Subject: "agent", Reason: why})
-		if err := a.store.update(excuseStart); err != nil {
-			a.log.Error("could not save that the next start is a restart", "error", err)
+		if a.excuse() {
+			if err := a.store.update(excuseStart); err != nil {
+				a.log.Error("could not save that the next start is a restart", "error", err)
+			}
 		}
 		a.flush(ctx)
 	}()
@@ -59,12 +61,17 @@ func (a *Agent) restartStuck(why string) {
 	a.exit(Exit{Code: ExitStuck, Why: why})
 }
 
+// excuse reports whether this run is yet to excuse the next start, and from
+// now on, that it has: a run ends once.
+func (a *Agent) excuse() bool { return !a.excused.Swap(true) }
+
 // EndsCleanly notes that this run of the agent ends cleanly, as the program
 // is about to exit after the agent asked it to through Exits.
 func (a *Agent) EndsCleanly() { a.ended() }
 
 // excuseStart has the next start not count toward the trial of a release: a
-// restart of the agent by itself says nothing about the release.
+// restart of the agent, by itself or as staff asked, says nothing about the
+// release.
 func excuseStart(s *State) {
 	if s.Trial != nil {
 		t := *s.Trial
@@ -172,10 +179,21 @@ func (a *Agent) carryOut(d *api.Desired) {
 	}
 	if id := d.RestartHTCZygote; id != "" && id != done.RestartHTCZygote {
 		// Noted first, so that the next run does not restart again; if that
-		// cannot be noted, it does not restart at all.
-		if !a.doneWith(func(r *api.RequestsDone) { r.RestartHTCZygote = id }) {
+		// cannot be noted, it does not restart at all. The next start does
+		// not count toward the trial of a release: staff may well restart a
+		// new release that is stuck.
+		excuse := a.excuse()
+		if err := a.store.update(func(s *State) {
+			s.Requests.RestartHTCZygote = id
+			if excuse {
+				excuseStart(s)
+			}
+		}); err != nil {
+			a.excused.Store(!excuse)
+			a.log.Error("could not save that a request of staff is done", "error", err)
 			return
 		}
+		notify(a.changed)
 		why := "staff asked to restart htc-zygote, request " + id
 		a.log.Info("restarting htc-zygote, as staff asked; containers keep running", "request", id)
 		a.trail.record(auditAgentRestarted, audit.AppEvent{Subject: "agent", Reason: "staff asked", Details: map[string]any{"Request": id}})

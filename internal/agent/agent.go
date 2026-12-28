@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,11 +58,14 @@ type Agent struct {
 	restarting  chan struct{}
 	restartOnce sync.Once
 	restartWhy  string
-	kick        chan struct{} // makes the sync loop try now
-	changed     chan struct{} // the status is worth reporting
-	problems    chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
-	enrolled    sync.Mutex    // held during an interactive enrollment
-	panics      panics.Limiter
+	// excused is set once this run has excused the next start from the trial
+	// of a release.
+	excused  atomic.Bool
+	kick     chan struct{} // makes the sync loop try now
+	changed  chan struct{} // the status is worth reporting
+	problems chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
+	enrolled sync.Mutex    // held during an interactive enrollment
+	panics   panics.Limiter
 
 	mu      sync.Mutex
 	last    report
