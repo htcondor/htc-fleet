@@ -252,9 +252,9 @@ func TestConversionMemoryIsTheJobsAtMost(t *testing.T) {
 		runs   int
 		says   string
 	}{
-		{"enough", memory, 2, ""},
-		{"too little for the image", memory - 1, 1, fmt.Sprintf("takes %d MiB of memory, for its %d files", (memory+1<<20-1)>>20, info.Inodes)},
-		{"too little for any", least - 1<<20, 0, "takes at least 256 MiB"},
+		{"enough", memory - least, 2, ""},
+		{"less than the converter's own", 1 << 20, 2, ""},
+		{"too little for the image", memory - least - 1, 1, fmt.Sprintf("takes %d MiB of the job's memory, for its %d files", (memory-least+1<<20-1)>>20, info.Inodes)},
 	} {
 		f := newFake(t)
 		if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {

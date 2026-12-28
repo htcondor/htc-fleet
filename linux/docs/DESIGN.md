@@ -80,7 +80,8 @@ named by its content, so a later job with the same image starts from it.
 without a network, within the job's CPU set or CPU shares, or two CPUs if
 the starter gives neither, and with memory for the number of inodes in the
 image's superblock: 256 MiB and 1 KiB for each, `GOMEMLIMIT` just below it.
-That memory may be no more than the job's: an image that needs more is
+The 256 MiB is the machine's, as the starter's memory is; the 1 KiB for each
+inode may be no more than the job's memory: an image that needs more is
 refused, and the message says how much it needs. An image of more than 4M
 inodes is refused. A file system may have at most 8 MiB in one directory
 listing and 256 MiB of paths; names in a directory must be sorted and listed

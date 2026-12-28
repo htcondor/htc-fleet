@@ -135,9 +135,6 @@ func (w wrapper) convert(ctx context.Context, j job) error {
 			return err
 		}
 	}
-	if least, _ := sif2oci.Memory(0); j.memory > 0 && j.memory < least {
-		return refusef("converting a .sif image takes at least %d MiB of memory, and the job has %d MiB", least>>20, j.memory>>20)
-	}
 	began := time.Now()
 	limited, cancel := context.WithTimeout(ctx, convertTime)
 	defer cancel()
@@ -289,16 +286,19 @@ func (w wrapper) memoryFor(ctx context.Context, j job, file string) (int64, erro
 	return memoryOf(info, j.memory)
 }
 
-// memoryOf is the memory to convert an image in, which may be no more than
-// the job's, limit, if it is not 0.
+// memoryOf is the memory to convert an image in. The converter's own part,
+// sif2oci.Memory(0), is the machine's, as the starter's memory is; the part
+// for the image's files and directories may be no more than the job's
+// memory, limit, if it is not 0.
 func memoryOf(info sif2oci.Info, limit int64) (int64, error) {
 	memory, err := sif2oci.Memory(info.Inodes)
 	if err != nil {
 		return 0, refusal(err.Error())
 	}
-	if limit > 0 && memory > limit {
-		need := (memory + 1<<20 - 1) >> 20
-		return 0, refusef("converting the .sif image takes %d MiB of memory, for its %d files and directories, and the job has %d MiB: "+
+	base, _ := sif2oci.Memory(0)
+	if limit > 0 && memory-base > limit {
+		need := (memory - base + 1<<20 - 1) >> 20
+		return 0, refusef("converting the .sif image takes %d MiB of the job's memory, for its %d files and directories, and the job has %d MiB: "+
 			"request_memory must be at least %d MiB", need, info.Inodes, limit>>20, need)
 	}
 	return memory, nil
