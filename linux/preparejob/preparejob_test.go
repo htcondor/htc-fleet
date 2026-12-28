@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -199,6 +200,29 @@ func TestARegistryThatCannotBeLookedUpIsNotAllowed(t *testing.T) {
 		if out := hookOut(t, dockerJob, c.r); out["HookStatusCode"] != c.want {
 			t.Errorf("%v: %q", c.r.failure, out)
 		}
+	}
+}
+
+func TestARegistryThatCannotBeLookedUpForLongHoldsTheJob(t *testing.T) {
+	failing := run{failure: &net.DNSError{Err: "i/o timeout", Name: "x", IsTimeout: true, IsTemporary: true}}
+	for _, c := range []struct {
+		shadows, starts string
+		want            string
+	}{
+		{"4", "0", "300"},
+		{"5", "0", "1"},
+		{"9", "3", "1"},
+		{"7", "3", "300"}, // it has run, and been sent back only four times since
+	} {
+		lines := append(slices.Clone(dockerJob), "NumShadowStarts = "+c.shadows, "NumJobStarts = "+c.starts)
+		out := hookOut(t, lines, failing)
+		if out["HookStatusCode"] != c.want {
+			t.Errorf("%s shadows, %s starts: %q", c.shadows, c.starts, out)
+		}
+	}
+	lines := append(slices.Clone(dockerJob), "NumShadowStarts = 9")
+	if out := hookOut(t, lines, run{address: "93.184.216.34"}); out["HookStatusCode"] != "" {
+		t.Errorf("a registry that is found: %q", out)
 	}
 }
 

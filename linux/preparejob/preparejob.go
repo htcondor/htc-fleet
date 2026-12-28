@@ -46,6 +46,10 @@ const (
 	requeue = 300
 )
 
+// mostTries is how many times a job may be sent to a machine without
+// starting before a registry that cannot be looked up holds it.
+const mostTries = 5
+
 // A refusal is why a job may not run here, and what becomes of it.
 type refusal struct {
 	code int
@@ -228,12 +232,17 @@ func inetAton(s string) (netip.Addr, bool) {
 // such as on its own networks or behind its VPN, may be reached from another
 // machine, and the job is sent back. A name that does not exist holds the
 // job, as the download would, and any other failure of the lookup sends it
-// back to run, here or elsewhere.
-func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error {
+// back to run, here or elsewhere, until the job has been sent to machines
+// mostTries times without starting; then it is held.
+func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix, tries int) error {
 	host, port := htcep.Registry(image)
 	found, err := h.lookup(host, port)
 	if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
 		return refusal{hold, "the container image's registry has no address"}
+	}
+	if (err != nil || len(found) == 0) && tries >= mostTries {
+		return refusal{hold, "the container image's registry could not be looked up, here or on " +
+			strconv.Itoa(tries-1) + " earlier tries"}
 	}
 	if err != nil || len(found) == 0 {
 		return refusal{requeue, "the container image's registry could not be looked up"}
@@ -276,6 +285,14 @@ func contains(nets []netip.Prefix, a netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// tries is how many times the job has been sent to a machine without
+// starting there, this time included.
+func tries(ad map[string]string) int {
+	shadows, _ := strconv.Atoi(ad["numshadowstarts"])
+	starts, _ := strconv.Atoi(ad["numjobstarts"])
+	return shadows - starts
 }
 
 func (h hook) decide(ad map[string]string) ([]attribute, error) {
@@ -336,7 +353,7 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := h.checkRegistry(image, blocked, allowed); err != nil {
+		if err := h.checkRegistry(image, blocked, allowed, tries(ad)); err != nil {
 			return nil, err
 		}
 		entrypoint, err := flag(ad, "DockerOverrideEntrypoint")
