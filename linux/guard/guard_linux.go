@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/htcondor/htc-fleet/linux/firewall"
 )
 
 // From linux/rtnetlink.h and linux/netfilter/nfnetlink.h
@@ -97,14 +99,16 @@ func subscribe(protocol int, groups uint32) (int, error) {
 }
 
 // listener is a guard with the sockets it hears: the routes', nftables' if
-// they can be followed, and one end of a pair that wakes it.
+// they can be followed, and one end of a pair that wakes it; and, in WSL,
+// what it hears of Windows' report.
 type listener struct {
 	*Guard
 	routes, tables, waker, wake int
+	windows                     int // an inotify descriptor, or -1
 }
 
 func listen() (kernel, error) {
-	l := &listener{tables: -1}
+	l := &listener{tables: -1, windows: -1}
 	var err error
 	if l.routes, err = subscribe(unix.NETLINK_ROUTE, rtmgrpLink|rtmgrpIPv4Ifaddr|rtmgrpIPv4Route); err != nil {
 		return nil, err
@@ -121,7 +125,30 @@ func listen() (kernel, error) {
 		return nil, err
 	}
 	l.waker, l.wake = pair[0], pair[1]
+	// In WSL, Windows' report changes without a notification from the
+	// kernel; its directory is watched, so that a new report is read at once
+	// rather than at the next check.
+	if fi, err := os.Stat(firewall.Windows); err == nil && fi.IsDir() {
+		if l.windows, err = watch(firewall.Windows); err != nil {
+			say(fmt.Sprintf("Windows' report cannot be followed, so it is read every %d s: %s", int(check.Seconds()), err))
+		}
+	}
 	return l, nil
+}
+
+// watch is an inotify descriptor that hears of files written, renamed or
+// removed in a directory.
+func watch(dir string) (int, error) {
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		return -1, err
+	}
+	const events = unix.IN_CLOSE_WRITE | unix.IN_MOVED_TO | unix.IN_MOVED_FROM | unix.IN_DELETE | unix.IN_CREATE
+	if _, err := unix.InotifyAddWatch(fd, dir, events); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
 }
 
 func (l *listener) poke(what byte) {
@@ -133,6 +160,9 @@ func (l *listener) run(g *Guard) error {
 	sockets := []int{l.routes}
 	if l.tables >= 0 {
 		sockets = append(sockets, l.tables)
+	}
+	if l.windows >= 0 {
+		sockets = append(sockets, l.windows)
 	}
 	sockets = append(sockets, l.waker)
 	start := time.Now()
@@ -205,7 +235,13 @@ func (l *listener) drain(s int) (map[string]bool, error) {
 	out := map[string]bool{}
 	buf := make([]byte, 1<<20)
 	for {
-		n, _, err := unix.Recvfrom(s, buf, 0)
+		var n int
+		var err error
+		if s == l.windows {
+			n, err = unix.Read(s, buf)
+		} else {
+			n, _, err = unix.Recvfrom(s, buf, 0)
+		}
 		switch {
 		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
 			return out, nil
@@ -221,7 +257,7 @@ func (l *listener) drain(s int) (map[string]bool, error) {
 			return nil, err
 		}
 		switch s {
-		case l.routes:
+		case l.routes, l.windows:
 			out["routes"] = true
 		case l.tables:
 			if l.transactions.Read(buf[:n]) {

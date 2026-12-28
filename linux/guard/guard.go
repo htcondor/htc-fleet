@@ -27,9 +27,11 @@
 //   - nftables' own notifications, so that rules that something else removes
 //     or changes are loaded again at once. The guard's own loads are told
 //     apart by the comment on the table, which is new each time.
+//   - in WSL, Windows' report of its networks, through inotify on its
+//     directory, so that a new report is read at once.
 //   - every few seconds, the pool's and the broker's addresses, the name
-//     servers and, in WSL, Windows' report of its networks, which can change
-//     without a notification.
+//     servers and, in WSL, whether Windows' report has gone stale, which can
+//     change without a notification.
 //
 // Each time, it compares the table as the kernel lists it with what it
 // loaded, and loads the rules again if they differ; the report is written
@@ -37,7 +39,9 @@
 // lock.
 //
 // A guard that is stopped leaves its report to go stale, which takes 15
-// seconds; one that fails withdraws it at once.
+// seconds; one that fails withdraws it at once. A pass that fails also
+// withdraws it, and loads rules that let the jobs and the execution point
+// start nothing but connections to the pool, until a pass succeeds.
 package guard
 
 import (
@@ -334,11 +338,33 @@ func or(s, otherwise string) string {
 	return s
 }
 
-// fail withdraws the report: until a pass succeeds, no job may run.
+// fail withdraws the report, and loads rules that let nothing out but
+// connections to the pool: until a pass succeeds, no job may run, and the
+// rules loaded before, which may no longer fit this machine's networks, do
+// not stay.
 func (g *Guard) fail(err error) {
 	g.state, g.listing, g.news = nil, nil, nil
 	withdraw()
 	g.complain("failed", "the rules could not be loaded; no job may run: "+err.Error(), quiet)
+	if err := g.close(); err != nil {
+		g.complain("closed", "nor could rules that let nothing out be loaded: "+err.Error(), quiet)
+	}
+}
+
+// close loads rules that let nothing out but connections to the pool.
+func (g *Guard) close() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	g.mu.Lock()
+	pool := slices.Clone(g.pool)
+	g.mu.Unlock()
+	nonce := firewall.Nonce()
+	g.transactions.Add(firewall.Comment + " " + nonce)
+	_, err = g.load(firewall.Closed(pool), nonce)
+	return err
 }
 
 // writeReport writes the report, the cache's copy first.

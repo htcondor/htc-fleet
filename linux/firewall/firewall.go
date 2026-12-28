@@ -157,6 +157,14 @@ func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Br
 	return s, nil
 }
 
+// Closed is the state of rules that let the jobs and the execution point
+// start nothing but connections to the pool: no gateway leads out, and no
+// name server, allowed network or broker is reached. They are loaded in place
+// of rules that cannot be worked out or loaded.
+func Closed(pool []netip.Addr) *State {
+	return &State{Pool: slices.Clone(pool)}
+}
+
 func within(a netip.Addr, nets []netip.Prefix) bool {
 	return slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(a) })
 }
@@ -331,16 +339,21 @@ func Main(args []string) int {
 		fmt.Fprintf(os.Stderr, "usage: %s [--print | --blocked]\n", name())
 		return 1
 	}
-	state, err := Current(Lookup(PoolName()), BrokerState())
-	if err == nil {
-		switch {
-		case len(args) == 0:
-			_, err = Load(state, Nonce())
-		case args[0] == "--blocked":
-			fmt.Println(state.Blocked())
-		default:
-			fmt.Print(Rules(state, Comment))
+	pool := Lookup(PoolName())
+	state, err := Current(pool, BrokerState())
+	switch {
+	case err != nil && len(args) == 0:
+		// Rules that let nothing out, in place of those loaded before
+		if _, closeErr := Load(Closed(pool), Nonce()); closeErr != nil {
+			err = fmt.Errorf("%w; nor could rules that let nothing out be loaded: %w", err, closeErr)
 		}
+	case err != nil:
+	case len(args) == 0:
+		_, err = Load(state, Nonce())
+	case args[0] == "--blocked":
+		fmt.Println(state.Blocked())
+	default:
+		fmt.Print(Rules(state, Comment))
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "firewall: %v\n", err)
