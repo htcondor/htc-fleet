@@ -23,14 +23,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/squashfs"
@@ -246,13 +249,21 @@ func checkEntries(t *testing.T, byName map[string]layerEntry, res Result) {
 }
 
 // TestApptainerEntrypoint: with Apptainer's action and a shell, the image
-// starts the job through the action.
+// starts the job through the start script and the action; without a place
+// for the script, through the action alone; without a shell, not at all.
 func TestApptainerEntrypoint(t *testing.T) {
-	p := &plan{has: map[string]bool{".singularity.d/actions/exec": true, "bin/sh": true}}
+	p := &plan{}
+	p.note(".singularity.d", &entry{}, squashfs.Dir)
+	p.note(execAction[1:], &entry{}, squashfs.File)
+	p.note("usr/bin/sh", &entry{}, squashfs.File)
+	if !slices.Equal(p.entrypoint(), []string{startScript, execAction}) {
+		t.Error(p.entrypoint())
+	}
+	p.note(startDir, &entry{}, squashfs.File)
 	if !slices.Equal(p.entrypoint(), []string{execAction}) {
 		t.Error(p.entrypoint())
 	}
-	delete(p.has, "bin/sh")
+	delete(p.seen, "usr/bin/sh")
 	if p.entrypoint() != nil {
 		t.Error("an entrypoint without a shell")
 	}
@@ -368,33 +379,31 @@ func mustOpen(t *testing.T, image []byte) *squashfs.Reader {
 	return fs
 }
 
-// TestDamagedImage: a damaged image is an error, never a panic or a layer
-// that claims to be whole.
-func TestDamagedImage(t *testing.T) {
-	image := sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00")
-	for i := 0; i < len(image); i += 13 {
-		d := bytes.Clone(image)
-		d[i] ^= 0x5a
-		_, _ = Write(io.Discard, bytes.NewReader(d), int64(len(d)), Image{}, Options{Workers: 2})
-	}
-}
 
-// TestRoom: the layer's size is known before anything is written, and a
-// disk without room for it stops the conversion there.
+// TestRoom: the least the layer can be is known before the file system is
+// listed, and its size before anything is written; a disk without room
+// stops the conversion at either.
 func TestRoom(t *testing.T) {
 	image := sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00")
-	var told int64
-	var out bytes.Buffer
-	res, err := Write(&out, bytes.NewReader(image), int64(len(image)), Image{}, Options{Room: func(n int64) error {
-		told = n
-		return ErrNoRoom
-	}})
-	if !errors.Is(err, ErrNoRoom) || out.Len() != 0 || told == 0 {
-		t.Fatalf("%v, %d bytes written, told %d", err, out.Len(), told)
+	for refuse := range 3 {
+		var told []int64
+		var out bytes.Buffer
+		res, err := Write(&out, bytes.NewReader(image), int64(len(image)), Image{}, Options{Room: func(n int64) error {
+			told = append(told, n)
+			if len(told) == refuse {
+				return ErrNoRoom
+			}
+			return nil
+		}})
+		switch {
+		case refuse > 0 && (!errors.Is(err, ErrNoRoom) || out.Len() != 0 || len(told) != refuse):
+			t.Errorf("refused at call %d: %v, %d bytes written, told %v", refuse, err, out.Len(), told)
+		case refuse == 0 && (err != nil || len(told) != 2 || told[0] <= 0 || told[0] > told[1] || res.LayerSize != told[1]):
+			t.Errorf("%v, told %v, layer %d", err, told, res.LayerSize)
+		}
 	}
-	res, err = Write(io.Discard, bytes.NewReader(image), int64(len(image)), Image{}, Options{Room: Room(t.TempDir())})
-	if err != nil || res.LayerSize != told {
-		t.Errorf("%v, %d, not %d", err, res.LayerSize, told)
+	if _, err := Write(io.Discard, bytes.NewReader(image), int64(len(image)), Image{}, Options{Room: Room(t.TempDir())}); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -541,5 +550,316 @@ func TestFetch(t *testing.T) {
 	if s.SHA256 != "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" || s.MD5 != "b1946ac92492d2347c6235b4d2611184" ||
 		!s.Matches("crc32c-"+s.CRC32C) || !s.Matches("md5-b1946ac92492d2347c6235b4d2611184") || s.Matches("crc32c-00000000") || s.Size != 6 {
 		t.Errorf("%+v", s)
+	}
+}
+
+// TestPathBytes: an image whose paths take more than maxPathBytes is
+// refused while it is listed.
+func TestPathBytes(t *testing.T) {
+	fs := mustOpen(t, fixture(t, "gzip.sqfs"))
+	defer func(n int) { maxPathBytes = n }(maxPathBytes)
+	maxPathBytes = 100
+	if _, err := walk(fs); err == nil || !strings.Contains(err.Error(), "paths take more than") {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestOverlappingBlocks: files may share whole blocks, as mksquashfs shares
+// those of files with the same content, but not parts of blocks.
+func TestOverlappingBlocks(t *testing.T) {
+	file := func(blocks ...squashfs.Block) *entry {
+		return &entry{in: squashfs.Inode{Type: squashfs.File, Blocks: blocks}}
+	}
+	b := func(at int64, n uint32) squashfs.Block { return squashfs.Block{Offset: at, Stored: n} }
+	frag := b(500, 50)
+	withFrag := file(b(100, 100))
+	withFrag.in.Fragment = &frag
+	for _, c := range []struct {
+		name  string
+		files []*entry
+		ok    bool
+	}{
+		{"apart", []*entry{file(b(100, 100), b(200, 100)), file(b(300, 10))}, true},
+		{"shared", []*entry{file(b(100, 100), b(200, 100)), file(b(100, 100), b(200, 100)), file(b(200, 100))}, true},
+		{"sparse", []*entry{file(b(100, 100), squashfs.Block{Sparse: true}), file(squashfs.Block{Sparse: true})}, true},
+		{"fragment", []*entry{withFrag, withFrag, file(b(400, 100))}, true},
+		{"into the next", []*entry{file(b(100, 100)), file(b(150, 100))}, false},
+		{"same start, other size", []*entry{file(b(100, 100)), file(b(100, 50))}, false},
+		{"into a fragment", []*entry{withFrag, file(b(520, 10))}, false},
+	} {
+		if err := checkBlocks(c.files); (err == nil) != c.ok || err != nil && !errors.Is(err, squashfs.ErrFormat) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// TestFewFragmentsKept: with one fragment block kept at a time, the layer is
+// the same.
+func TestFewFragmentsKept(t *testing.T) {
+	image := sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00")
+	want, _ := convert(t, image, Options{Workers: 4})
+	defer func(n int) { maxResident = n }(maxResident)
+	maxResident = 1
+	got, _ := convert(t, image, Options{Workers: 4})
+	if !bytes.Equal(got, want) {
+		t.Error("the layer differs")
+	}
+	f := &fragments{byAt: map[int64]*fragment{1: {data: []byte("a"), left: 1}, 2: {data: []byte("b"), left: 1}}}
+	f.keep(1)
+	f.keep(2)
+	if f.byAt[1].data != nil || f.byAt[2].data == nil || len(f.resident) != 1 {
+		t.Errorf("kept %v", f.resident)
+	}
+}
+
+// TestPunchUnsupported: a file system that cannot give up a file's blocks
+// leaves the file whole and the conversion goes on; another error stops it.
+func TestPunchUnsupported(t *testing.T) {
+	image := sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00")
+	want, _ := convert(t, image, Options{})
+	for _, e := range []error{syscall.EOPNOTSUPP, syscall.EINVAL, errors.ErrUnsupported, syscall.EIO} {
+		calls := 0
+		var out bytes.Buffer
+		res, err := Write(&out, bytes.NewReader(image), int64(len(image)), Image{Tags: []string{"chtc-job/" + LocalName(strings.Repeat("a", 64))}, Labels: map[string]string{"k": "v"}},
+			Options{Punch: func(int64, int64) error { calls++; return e }, page: 1})
+		if errors.Is(e, syscall.EIO) {
+			if !errors.Is(err, syscall.EIO) {
+				t.Errorf("EIO: %v", err)
+			}
+			continue
+		}
+		if err != nil || !bytes.Equal(out.Bytes(), want) || !errors.Is(res.PunchStopped, e) || res.Punched != 0 || calls != 1 {
+			t.Errorf("%v: %v, stopped %v, %d punched, %d calls", e, err, res.PunchStopped, res.Punched, calls)
+		}
+	}
+}
+
+// TestDamagedImage: a damaged image is an error, never a panic or a layer
+// that claims to be whole: what is written without an error is an archive
+// whose layer has the diff id its configuration names, every entry of it
+// whole.
+func TestDamagedImage(t *testing.T) {
+	for _, name := range []string{"gzip.sqfs", "apptainer.sqfs"} {
+		image := sif(fixture(t, name), fsSquash, "02\x00")
+		whole := 0
+		for i := 0; i < len(image); i += 13 {
+			d := bytes.Clone(image)
+			d[i] ^= 0x5a
+			var out bytes.Buffer
+			res, err := Write(&out, bytes.NewReader(d), int64(len(d)), Image{}, Options{Workers: 2})
+			if err != nil {
+				continue
+			}
+			whole++
+			if why := claimsWhole(out.Bytes(), res); why != "" {
+				t.Errorf("%s, byte %d changed: %s", name, i, why)
+			}
+		}
+		if whole == 0 {
+			t.Errorf("%s: no change left a convertible image", name)
+		}
+	}
+}
+
+// claimsWhole is why an archive is not what it says it is, or "".
+func claimsWhole(archive []byte, res Result) string {
+	tr := tar.NewReader(bytes.NewReader(archive))
+	var config imageConfig
+	var diffID string
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err.Error()
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return err.Error()
+		}
+		switch h.Name {
+		case "layer.tar":
+			if int64(len(data)) != res.LayerSize {
+				return fmt.Sprintf("a layer of %d bytes, not %d", len(data), res.LayerSize)
+			}
+			sum := sha256.Sum256(data)
+			diffID = "sha256:" + hex.EncodeToString(sum[:])
+			lr := tar.NewReader(bytes.NewReader(data))
+			for {
+				lh, err := lr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					return "the layer: " + err.Error()
+				}
+				if n, err := io.Copy(io.Discard, lr); err != nil || n != lh.Size { //nolint:gosec // an archive the test wrote
+					return fmt.Sprintf("%s: %d bytes of %d, %v", lh.Name, n, lh.Size, err)
+				}
+			}
+		case "config.json":
+			if err := json.Unmarshal(data, &config); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	if diffID == "" || diffID != res.DiffID || !slices.Equal(config.RootFS.DiffIDs, []string{diffID}) {
+		return fmt.Sprintf("diff id %s, result %s, config %v", diffID, res.DiffID, config.RootFS.DiffIDs)
+	}
+	return ""
+}
+
+// TestPasswdAndGroup: an image with Apptainer's action starts through the
+// start script, whose /etc/passwd and /etc/group any user may write: the
+// image's own, or empty ones where it has none.
+func TestPasswdAndGroup(t *testing.T) {
+	image := sif(fixture(t, "apptainer.sqfs"), fsSquash, "02\x00")
+	archive, res := convert(t, image, Options{})
+	layer, config, _, _ := unpack(t, archive)
+	if !slices.Equal(config.Config.Entrypoint, []string{startScript, execAction}) {
+		t.Errorf("entrypoint %v", config.Config.Entrypoint)
+	}
+	byName := map[string]layerEntry{}
+	for _, e := range layer {
+		if _, ok := byName[e.h.Name]; ok {
+			t.Errorf("%s is in the layer twice", e.h.Name)
+		}
+		byName[e.h.Name] = e
+	}
+	if e := byName["etc/passwd"]; e.h == nil || e.h.Mode != 0o666 || string(e.data) != "root:x:0:0:root:/root:/bin/sh\n" {
+		t.Errorf("etc/passwd: %+v", e)
+	}
+	if e := byName["etc/group"]; e.h == nil || e.h.Mode != 0o666 || len(e.data) != 0 {
+		t.Errorf("etc/group: %+v", e)
+	}
+	if e := byName[startDir+"/"]; e.h == nil || e.h.Typeflag != tar.TypeDir {
+		t.Error("no directory for the start script")
+	}
+	if e := byName[startScript[1:]]; e.h == nil || e.h.Mode != 0o755 || string(e.data) != startText {
+		t.Errorf("the start script: %+v", e.h)
+	}
+	if res.Files != len(layer) {
+		t.Errorf("%d files said, %d in the layer", res.Files, len(layer))
+	}
+	// Without Apptainer's action, nothing is added or changed.
+	archive, _ = convert(t, sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00"), Options{})
+	layer, _, _, _ = unpack(t, archive)
+	for _, e := range layer {
+		if strings.HasPrefix(e.h.Name, "etc") || strings.HasPrefix(e.h.Name, ".singularity.d") {
+			t.Errorf("%s was added", e.h.Name)
+		}
+	}
+}
+
+// TestStartScript: the start script adds the job's user and group once,
+// named as the job's ad says, and runs its arguments.
+func TestStartScript(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no shell")
+	}
+	for _, c := range []struct {
+		name, passwd, group, owner, wantPasswd, wantGroup string
+	}{
+		{"added", "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\n", `Owner = "alice"`,
+			"root:x:0:0:root:/root:/bin/sh\nalice:x:1900000001:1900000002:alice:/home/job:/bin/sh\n", "root:x:0:\nalice:x:1900000002:\n"},
+		{"there already", "u:x:1900000001:5::/:/bin/sh\n", "g:x:1900000002:\n", `Owner = "alice"`,
+			"u:x:1900000001:5::/:/bin/sh\n", "g:x:1900000002:\n"},
+		{"no newline at the end", "root:x:0:0:root:/root:/bin/sh", "", `Owner = "a b"`,
+			"root:x:0:0:root:/root:/bin/sh\njob:x:1900000001:1900000002:job:/home/job:/bin/sh\n", "job:x:1900000002:\n"},
+		{"no ad", "", "", "",
+			"job:x:1900000001:1900000002:job:/home/job:/bin/sh\n", "job:x:1900000002:\n"},
+	} {
+		dir := t.TempDir()
+		write := func(name, text string) string {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+		status := write("status", "Name:\tsh\nUid:\t1900000001\t1900000001\t1900000001\t1900000001\nGid:\t1900000002\t1900000002\t1900000002\t1900000002\n")
+		passwd, group := write("passwd", c.passwd), write("group", c.group)
+		script := strings.NewReplacer("/proc/self/status", status, "/etc/passwd", passwd, "/etc/group", group).Replace(startText)
+		env := []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/job"}
+		if c.owner != "" {
+			env = append(env, "_CONDOR_JOB_AD="+write("job.ad", "ClusterId = 1\n"+c.owner+"\nProcId = 0\n"))
+		}
+		cmd := exec.CommandContext(context.Background(), sh, "-c", script, "start", "echo", "ran") //nolint:gosec // a test
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != "ran\n" {
+			t.Errorf("%s: %q %v", c.name, out, err)
+		}
+		if got, _ := os.ReadFile(passwd); string(got) != c.wantPasswd { //nolint:gosec // a test's file
+			t.Errorf("%s: passwd %q", c.name, got)
+		}
+		if got, _ := os.ReadFile(group); string(got) != c.wantGroup { //nolint:gosec // a test's file
+			t.Errorf("%s: group %q", c.name, got)
+		}
+	}
+}
+
+// TestInspect: the superblock says how many inodes an image has, and that
+// decides the memory it is converted in.
+func TestInspect(t *testing.T) {
+	image := sif(fixture(t, "zstd.sqfs"), fsSquash, "02\x00")
+	info, err := Inspect(bytes.NewReader(image), int64(len(image)))
+	if err != nil || info.Inodes != 18 || info.Compression != "zstd" {
+		t.Errorf("%+v %v", info, err)
+	}
+	enc := sif(fixture(t, "zstd.sqfs"), fsEncryptedSquash, "02\x00")
+	if _, err := Inspect(bytes.NewReader(enc), int64(len(enc))); !errors.Is(err, ErrEncrypted) {
+		t.Errorf("encrypted: %v", err)
+	}
+	if m, err := Memory(18); err != nil || m != memoryBase+18*memoryPerInode {
+		t.Errorf("%d %v", m, err)
+	}
+	if m, err := Memory(MaxInodes); err != nil || m != MaxMemory {
+		t.Errorf("%d %v", m, err)
+	}
+	if _, err := Memory(MaxInodes + 1); err == nil {
+		t.Error("an image with more inodes than may be converted")
+	}
+}
+
+// TestSIFImageCommand: sif-image checks the file's SHA-256 and writes the
+// archive with every name given; --inspect says what the superblock says.
+func TestSIFImageCommand(t *testing.T) {
+	image := sif(fixture(t, "gzip.sqfs"), fsSquash, "02\x00")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.sif"), image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	sum := sha256.Sum256(image)
+	hexSum := hex.EncodeToString(sum[:])
+	var out, errs bytes.Buffer
+	if err := run([]string{"--inspect", "--", "a.sif"}, &out, &errs); err != nil {
+		t.Fatal(err)
+	}
+	var info Info
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || info.Inodes != 18 {
+		t.Errorf("%s %v", out.String(), err)
+	}
+	out.Reset()
+	if err := run([]string{"--sha256", hexSum, "--tag", "x/one:1", "--tag", "x/two:2", "--", "a.sif"}, &out, &errs); err != nil {
+		t.Fatal(err)
+	}
+	_, _, manifest, _ := unpack(t, out.Bytes())
+	if len(manifest) != 1 || !slices.Equal(manifest[0].RepoTags, []string{"x/one:1", "x/two:2"}) {
+		t.Errorf("%+v", manifest)
+	}
+	for _, args := range [][]string{
+		{"--sha256", strings.Repeat("0", 64), "--tag", "x/one:1", "--", "a.sif"},
+		{"--sha256", hexSum, "--", "a.sif"},
+		{"--sha256", hexSum, "--tag", "x/one:1", "--", "../a.sif"},
+		{"--inspect", "--", "none.sif"},
+	} {
+		out.Reset()
+		if err := run(args, &out, &errs); err == nil || out.Len() != 0 {
+			t.Errorf("%v: %v, %d bytes", args, err, out.Len())
+		}
 	}
 }
