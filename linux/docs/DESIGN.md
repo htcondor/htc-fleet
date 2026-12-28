@@ -169,7 +169,12 @@ converted, without loading it, and `HasSIF` is `True` only if that works.
 **The GPU** goes to the job through `--gpus all`, so that it gets the driver's
 libraries as well as the devices. On a machine without a GPU, the containers
 start without one, nobody counts as using it, and the machine takes
-interruptible jobs that request no GPU.
+interruptible jobs that request no GPU. In WSL, a job gets the GPU that
+Windows lends only if HTCondor assigned it and `HTC_EP_SHARE_GPU` shares it;
+NVIDIA's hook adds `/dev/dxg` and the libraries from `/usr/lib/wsl/lib`. The
+wrapper sets no `LD_LIBRARY_PATH`, so an image's own, a converted `.sif`
+image's from its `/.singularity.d/env`, comes first. `self-test`'s container
+also looks for `nvidia-smi` in `/usr/lib/wsl/lib`.
 
 ## The owner's activity
 

@@ -488,6 +488,51 @@ func TestInWSLOnlyAJobWithTheGPUGetsIt(t *testing.T) {
 	}
 }
 
+// In WSL a converted .sif image's job gets the GPU as any other job does,
+// where run-sif gave Apptainer --nv. The wrapper sets no LD_LIBRARY_PATH: the
+// image's own, from its /.singularity.d/env, comes before the libraries that
+// NVIDIA's hook adds from /usr/lib/wsl/lib, and a job's own stays. The
+// conversion never gets the GPU.
+func TestInWSLASIFJobWithTheGPUGetsIt(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	var without []string
+	for i := 0; i < len(starter); i++ {
+		if starter[i] == "--device" {
+			i++
+			continue
+		}
+		without = append(without, starter[i])
+	}
+	jobs := []string{"-e", "LD_LIBRARY_PATH=/opt/lib"}
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{{starter, true}, {without, false}} {
+		got := wslCreate(t, with(c.args, jobs, []string{file, "./run"}), true, true)
+		if slices.Contains(got, "--gpus") != c.want || !slices.Contains(got, "chtc-job/"+file) {
+			t.Errorf("assigned %v: %q", c.want, got)
+		}
+		var paths []string
+		for _, o := range got {
+			if strings.Contains(o, "LD_LIBRARY_PATH") {
+				paths = append(paths, o)
+			}
+		}
+		if !slices.Equal(paths, []string{"--env=LD_LIBRARY_PATH=/opt/lib"}) {
+			t.Errorf("assigned %v: library paths %q", c.want, paths)
+		}
+	}
+	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
+	w.gpuShared = func() bool { return true }
+	for _, device := range []string{"/dev/dxg", "/dev/nvidiactl"} {
+		w.exists = func(p string) bool { return p == device }
+		if got := w.confinementWithoutGPU(); slices.Contains(got, "--gpus") {
+			t.Errorf("%s: the conversion has the GPU: %q", device, got)
+		}
+	}
+}
+
 func TestHowAContainerEnded(t *testing.T) {
 	s := state{StartedAt: "2026-12-16T17:53:31.5Z", FinishedAt: "2026-12-16T17:54:33.1Z", ExitCode: 3}
 	oom, running, stopped := s, s, s
