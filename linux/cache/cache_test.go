@@ -20,10 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -71,7 +74,7 @@ func newPelican(t *testing.T, path string) *pelican {
 		t.Fatal(err)
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
-	p := &pelican{have: map[string]int64{"/public/here": 5, "/public/cut": 10}, offered: map[string]int64{"/public/small": 5, "/public/large": 300 * mb}}
+	p := &pelican{have: map[string]int64{"/public/here": 5, "/public/cut": 10}, offered: map[string]int64{"/public/small": 5, "/public/large": 300 * mb, "/public/slow": 5}}
 	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: time.Minute}
 	go func() { _ = p.srv.Serve(ln) }()
 	t.Cleanup(func() { _ = p.srv.Close() })
@@ -104,6 +107,8 @@ func (p *pelican) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case r.Method != http.MethodGet:
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	case r.URL.Path == "/public/slow":
+		w.WriteHeader(http.StatusGatewayTimeout) // as when X-Pelican-Timeout ends first
 	case r.URL.Path == "/public/cut":
 		w.Header().Set("Content-Length", "10")
 		_, _ = io.WriteString(w, "hel")
@@ -123,7 +128,8 @@ type doorTest struct {
 	door    *Door
 }
 
-func newDoorTest(t *testing.T) *doorTest {
+// newDoorTest opens a door, changed first by these.
+func newDoorTest(t *testing.T, change ...func(*Door)) *doorTest {
 	dir := shortDir(t)
 	p := newPelican(t, filepath.Join(dir, "pelican"))
 	d, err := Listen(filepath.Join(dir, "door"), filepath.Join(dir, "pelican"))
@@ -131,6 +137,9 @@ func newDoorTest(t *testing.T) *doorTest {
 		t.Fatal(err)
 	}
 	d.room.setSize(1000 * mb)
+	for _, c := range change {
+		c(d)
+	}
 	go d.Serve()
 	t.Cleanup(func() { _ = d.Close() })
 	return &doorTest{t: t, path: filepath.Join(dir, "door"), pelican: p, door: d}
@@ -299,54 +308,174 @@ func TestWhatIsNotWorthAPlaceIsNotDownloaded(t *testing.T) {
 	}
 }
 
+// taken is what the door counts as on its way.
+func (d *doorTest) taken() int64 {
+	d.door.room.mu.Lock()
+	defer d.door.room.mu.Unlock()
+	return d.door.room.taken
+}
+
+// eventually waits until a condition holds.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for range 500 {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("not %s", what)
+}
+
 func TestRoomForWhatIsOnItsWay(t *testing.T) {
 	d := newDoorTest(t)
 	var room Room
 	room.setSize(1000)
-	for _, n := range []int64{250, 250} {
-		if err := room.take(n); err != nil {
+	var fills []*fill
+	for _, p := range []string{"/a", "/b"} {
+		f, err := room.take(p, 250)
+		if err != nil {
 			t.Fatal(err)
 		}
+		fills = append(fills, f)
 	}
 	var no *refused
-	if err := room.take(1); !errors.As(err, &no) || no.status != 503 {
+	if _, err := room.take("/c", 1); !errors.As(err, &no) || no.status != 503 {
 		t.Errorf("one more: %v", err)
 	}
-	room.giveBack(250)
-	if err := room.take(1); err != nil {
+	if _, err := room.take("/a", 250); err != nil {
+		t.Errorf("the same object again: %v", err)
+	}
+	room.end(fills[1], whole)
+	if _, err := room.take("/c", 1); err != nil {
 		t.Error(err)
 	}
 	if got := d.status("GET", "/public/small"); got != 200 {
 		t.Errorf("a small object: %d", got)
 	}
-	d.door.room.mu.Lock()
-	defer d.door.room.mu.Unlock()
-	if d.door.room.taken != 0 {
-		t.Errorf("%d bytes are still taken", d.door.room.taken)
+	if got := d.taken(); got != 0 {
+		t.Errorf("%d bytes are still taken", got)
 	}
 }
 
-func TestADownloadWhoseClientWentAwayCountsUntilItIsCached(t *testing.T) {
-	room := Room{size: 1000, taken: 200}
-	answers := []bool{false, false, true}
-	var waited []time.Duration
-	room.giveBackOnceCached(200, func() (bool, error) {
-		ok := answers[0]
-		answers = answers[1:]
-		return ok, nil
-	}, func(d time.Duration) { waited = append(waited, d) }, linger/5)
-	if room.taken != 0 || len(waited) != 3 {
-		t.Errorf("%d taken after %d waits", room.taken, len(waited))
+func TestAtMostSoManyObjectsAreCounted(t *testing.T) {
+	var room Room
+	room.setSize(1 << 40)
+	for i := range fills {
+		if _, err := room.take(fmt.Sprintf("/%d", i), 1); err != nil {
+			t.Fatal(err)
+		}
 	}
-	room.taken = 200
-	room.giveBackOnceCached(200, func() (bool, error) { return false, errors.New("gone") }, func(time.Duration) {}, linger/5)
-	if room.taken != 0 {
-		t.Errorf("Pelican gone: %d taken", room.taken)
+	var no *refused
+	if _, err := room.take("/more", 1); !errors.As(err, &no) || no.status != 503 {
+		t.Errorf("one more: %v", err)
 	}
-	room.taken = 200
-	room.giveBackOnceCached(200, func() (bool, error) { return false, nil }, func(time.Duration) {}, 20/5)
-	if room.taken != 0 {
-		t.Errorf("after the time to linger: %d taken", room.taken)
+}
+
+func TestAnObjectIsCountedUntilPelicanHasStoppedFillingIt(t *testing.T) {
+	newRoom := func(cached func(string) (bool, error)) *Room {
+		r := &Room{every: 5 * time.Millisecond, grace: 100 * time.Millisecond, linger: time.Hour, cached: cached}
+		r.setSize(1000)
+		return r
+	}
+	taken := func(r *Room) int64 {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.taken
+	}
+	never := func(string) (bool, error) { return false, nil }
+
+	r := newRoom(never)
+	f, _ := r.take("/a", 200)
+	r.end(f, notSent)
+	if got := taken(r); got != 0 {
+		t.Errorf("a request that Pelican did not get: %d taken", got)
+	}
+
+	f, _ = r.take("/a", 200)
+	r.end(f, readerGone)
+	if got := taken(r); got != 200 {
+		t.Errorf("Pelican's reader has just gone: %d taken", got)
+	}
+	eventually(t, "given back after Pelican has stopped", func() bool { return taken(r) == 0 })
+
+	var have atomic.Bool
+	r = newRoom(func(string) (bool, error) { return have.Load(), nil })
+	f, _ = r.take("/a", 200)
+	g, _ := r.take("/a", 200)
+	r.end(f, unknown)
+	r.end(g, readerGone)
+	time.Sleep(200 * time.Millisecond)
+	if got := taken(r); got != 200 {
+		t.Errorf("Pelican may still be filling it: %d taken", got)
+	}
+	have.Store(true)
+	eventually(t, "given back once Pelican has it", func() bool { return taken(r) == 0 })
+
+	r = newRoom(func(string) (bool, error) { return false, errors.New("no answer") })
+	f, _ = r.take("/a", 200)
+	r.end(f, unknown)
+	time.Sleep(50 * time.Millisecond)
+	if got := taken(r); got != 200 {
+		t.Errorf("Pelican does not answer: %d taken", got)
+	}
+	r.setSize(1000)
+	if got := taken(r); got != 0 {
+		t.Errorf("Pelican started again: %d taken", got)
+	}
+
+	r = newRoom(never)
+	f, _ = r.take("/a", 200)
+	r.setSize(1000)
+	r.end(f, unknown)
+	if got := taken(r); got != 0 {
+		t.Errorf("for a Pelican that has ended: %d taken", got)
+	}
+}
+
+func TestA504IsNotTheWhole(t *testing.T) {
+	d := newDoorTest(t, func(d *Door) { d.room.every = 10 * time.Millisecond })
+	for range 3 {
+		if got := d.status("GET", "/public/slow", "X-Pelican-Timeout: 1ms"); got != 504 {
+			t.Fatalf("%d", got)
+		}
+	}
+	if got := d.taken(); got != 5 {
+		t.Errorf("after 504s: %d taken", got)
+	}
+	d.pelican.mu.Lock()
+	d.pelican.have["/public/slow"] = 5
+	d.pelican.mu.Unlock()
+	eventually(t, "given back once Pelican has it", func() bool { return d.taken() == 0 })
+}
+
+// failing is Pelican's socket, where a GET fails after the connection is
+// made, and the request written, or not.
+type failing struct {
+	http.RoundTripper
+	written bool
+}
+
+func (f failing) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet {
+		return f.RoundTripper.RoundTrip(req)
+	}
+	if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && f.written {
+		trace.GotConn(httptrace.GotConnInfo{})
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+	}
+	return nil, errors.New("gone")
+}
+
+func TestARequestThatPelicanMayNotHaveHadIsNotCounted(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		d := newDoorTest(t, func(d *Door) { d.client = &http.Client{Transport: failing{d.client.Transport, written}} })
+		if got := d.status("GET", "/public/small"); got != 503 {
+			t.Errorf("%d", got)
+		}
+		if got, want := d.taken(), map[bool]int64{false: 0, true: 5}[written]; got != want {
+			t.Errorf("written %v: %d taken, want %d", written, got, want)
+		}
 	}
 }
 
