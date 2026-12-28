@@ -13,7 +13,9 @@ import (
 )
 
 // processLister lists Windows' processes with their token's user, which it
-// keeps for each process it has seen.
+// keeps for each process it has seen. It asks again next time for a process
+// whose user it could not read: vmwp.exe may not be open to it yet as it
+// starts.
 type processLister struct {
 	users map[processKey]string
 }
@@ -41,7 +43,10 @@ func (l *processLister) list() ([]wsl.Process, error) {
 		if !ok {
 			user = processUser(p.PID)
 		}
-		seen[key], p.User = user, user
+		if user != "" {
+			seen[key] = user
+		}
+		p.User = user
 		out = append(out, p)
 	}
 	l.users = seen
