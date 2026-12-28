@@ -20,6 +20,51 @@ type Session struct {
 	// Arrived is when the service last saw the session log on, unlock or
 	// connect, which counts as input.
 	Arrived time.Time
+	// FullScreen: the helper last said that the session shows a program full
+	// screen, a full-screen Direct3D program or a presentation.
+	// FullScreenKnown: it has said whether it does.
+	FullScreen, FullScreenKnown bool
+}
+
+// HelperReport is what a session's helper tells the service.
+type HelperReport struct {
+	Idle time.Duration // since the session's last input
+	// FullScreen and FullScreenKnown, as in Session.
+	FullScreen, FullScreenKnown bool
+}
+
+// The values of SHQueryUserNotificationState's QUERY_USER_NOTIFICATION_STATE
+// that mean a program shows full screen: a full-screen program or
+// presentation settings, a full-screen Direct3D program, presentation mode.
+const (
+	qunsBusy                 = 2
+	qunsRunningD3DFullScreen = 3
+	qunsPresentationMode     = 4
+)
+
+// FullScreenState says whether a QUERY_USER_NOTIFICATION_STATE means that
+// the session shows a program full screen.
+func FullScreenState(state uint32) bool {
+	return state == qunsBusy || state == qunsRunningD3DFullScreen || state == qunsPresentationMode
+}
+
+// FullScreen says whether a session in use shows a program full screen. A
+// session in use whose helper has not said is a problem: whether it does
+// cannot be told.
+func FullScreen(sessions []Session) (bool, string) {
+	on, problem := false, ""
+	for _, s := range sessions {
+		switch {
+		case s.Locked || s.Disconnected:
+		case !s.FullScreenKnown:
+			if problem == "" {
+				problem = "the session of " + name(s) + " does not say whether it shows a program full screen"
+			}
+		case s.FullScreen:
+			on = true
+		}
+	}
+	return on, problem
 }
 
 // Owner is who is using the PC, as the link writes it to /run/htc-wsl/owner.
@@ -32,6 +77,7 @@ type Owner struct {
 	Metered     bool    // the network is metered: no job starts
 	Sessions    int
 	Reason      string // why the owner counts as here, for the log; empty if away
+	GPU         GPU    // the owner's use of the GPU
 }
 
 // Silent is how long a session's helper may go without a report before the
@@ -160,5 +206,6 @@ func (o Owner) Report() *Report {
 	r.Set("OwnerOnBattery", titleBool(o.OnBattery))
 	r.Set("NetworkMetered", titleBool(o.Metered))
 	r.Set("Sessions", strconv.Itoa(o.Sessions))
+	o.GPU.add(r)
 	return r
 }

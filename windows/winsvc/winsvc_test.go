@@ -61,12 +61,100 @@ func TestReadMachine(t *testing.T) {
 
 func TestLoadMeter(t *testing.T) {
 	var m loadMeter
-	if l := m.measure(time.Now()); l != -1 {
+	self := wsl.OurVM{PIDs: map[uint32]bool{uint32(os.Getpid()): true}} //nolint:gosec // a PID
+	if l := m.measure(time.Now(), self); l != -1 {
 		t.Errorf("the first measure = %v", l)
 	}
 	time.Sleep(200 * time.Millisecond) // processor time has to pass
-	if l := m.measure(time.Now()); l < 0 {
+	if l := m.measure(time.Now(), self); l < 0 {
 		t.Errorf("load = %v", l)
+	}
+	time.Sleep(200 * time.Millisecond) // Windows' clock moves in ticks
+	if l := m.measure(time.Now(), wsl.OurVM{Problem: "unknown"}); l < 0 {
+		t.Errorf("load without the machine = %v", l)
+	}
+}
+
+// The runner has no htc-fleet machine: its processes are listed, with users,
+// and the machine is not found.
+func TestFindVM(t *testing.T) {
+	var l processLister
+	procs, err := l.list()
+	if err != nil || len(procs) < 10 {
+		t.Fatalf("%d processes: %v", len(procs), err)
+	}
+	users := 0
+	for _, p := range procs {
+		if p.User != "" {
+			users++
+		}
+	}
+	if users == 0 {
+		t.Error("no process's user was read")
+	}
+	_, vm := (&vmFinder{p: Paths{WSL: t.TempDir()}}).find()
+	if vm.Problem == "" {
+		t.Errorf("found a machine: %+v", vm)
+	}
+}
+
+// PDH against a counter every machine has, then the GPU's, which the runner,
+// without a GPU, may lack.
+func TestPDH(t *testing.T) {
+	q, err := openPDH(`\Processor(_Total)\% Processor Time`, `\Process(*)\% Processor Time`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	for range 2 {
+		if err := q.collect(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	total, _, err := q.values(0)
+	if err != nil || len(total) != 1 || total[0].Instance != "_Total" {
+		t.Errorf("%+v %v", total, err)
+	}
+	if procs, _, err := q.values(1); err != nil || len(procs) < 10 {
+		t.Errorf("%d processes: %v", len(procs), err)
+	}
+	if _, err := openPDH(`\No Such Object(*)\Nothing`); err == nil {
+		t.Error("opened a counter that is not there")
+	}
+	g, err := openPDH(gpuCounters...)
+	if err != nil {
+		t.Logf("the GPU's counters: %v", err)
+		return
+	}
+	defer g.close()
+	_ = g.collect()
+	time.Sleep(200 * time.Millisecond)
+	_ = g.collect()
+	engines, bad, err := g.values(0)
+	t.Logf("GPU engines: %d, %d without a value: %v", len(engines), bad, err)
+}
+
+// The runner has no NVIDIA GPU: none is lent, and no job gets one.
+func TestGPUSampler(t *testing.T) {
+	adapters, err := gpuAdapters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("adapters: %+v", adapters)
+	g := &gpuSampler{log: t.Logf, vm: &vmFinder{p: Paths{WSL: t.TempDir()}}, tracker: newTracker()}
+	if r := g.report(false, time.Now()); r.OK || r.Lent || !strings.Contains(r.Reason, "ZYGOTE_WSL_GPU") {
+		t.Errorf("off: %+v", r)
+	}
+	g.report(true, time.Now())
+	time.Sleep(3 * time.Second)
+	r := g.report(true, time.Now())
+	g.halt()
+	if r.OK || r.Lent || r.Reason != wsl.NoGPU {
+		t.Errorf("on: %+v", r)
+	}
+	if r := g.report(false, time.Now()); r.OK {
+		t.Errorf("off again: %+v", r)
 	}
 }
 

@@ -127,11 +127,11 @@ func TestFilesReportCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, zygote, got, err := ParseFiles(r)
-	if err != nil || string(got) != string(ca) || len(zygote) != 2 || zygote[0] != files[0] {
+	if err != nil || string(got) != string(ca) || len(zygote) != 3 || zygote[0] != files[0] {
 		t.Fatalf("%v %q", err, zygote)
 	}
-	if zygote[1][0] != "20-windows-90-ca.conf" || !strings.HasSuffix(zygote[1][1], "\nAUTH_SSL_CLIENT_CAFILE = /etc/htc-zygote/windows-ca.pem\n") {
-		t.Errorf("%q", zygote[1])
+	if zygote[2][0] != "20-windows-90-ca.conf" || !strings.HasSuffix(zygote[2][1], "\nAUTH_SSL_CLIENT_CAFILE = /etc/htc-zygote/windows-ca.pem\n") {
+		t.Errorf("%q", zygote[2])
 	}
 	if len(files) != 1 {
 		t.Error("FilesReport changed its argument")

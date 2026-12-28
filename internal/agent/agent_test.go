@@ -118,6 +118,47 @@ func TestHostHasGPU(t *testing.T) {
 	}
 }
 
+// In WSL, a GPU that Windows lends shows in /usr/lib/wsl/lib, which htc-zygote
+// sees, and Docker gives it to containers through NVIDIA's hook.
+func TestHostHasGPUInWSL(t *testing.T) {
+	root := t.TempDir()
+	file := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// WSL's kernel always has the device, and the libraries of another
+	// vendor's GPU do not count.
+	file("sys/class/misc/dxg/dev")
+	file("usr/lib/wsl/lib/libd3d12.so")
+	file("usr/lib/wsl/lib/libdxcore.so")
+	file(wslGPUHook)
+	if gpusUnder(root) {
+		t.Error("a GPU without NVIDIA's library from Windows")
+	}
+	file("usr/lib/wsl/lib/libcuda.so.1")
+	if !gpusUnder(root) {
+		t.Error("no GPU where Windows lends one")
+	}
+	if err := os.Remove(filepath.Join(root, wslGPUHook)); err != nil {
+		t.Fatal(err)
+	}
+	if gpusUnder(root) {
+		t.Error("a GPU that Docker cannot give without NVIDIA's hook")
+	}
+	file(wslGPUHook)
+	if err := os.RemoveAll(filepath.Join(root, "sys")); err != nil {
+		t.Fatal(err)
+	}
+	if gpusUnder(root) {
+		t.Error("a GPU in WSL without WSL's kernel")
+	}
+}
+
 func TestRunsARelease(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

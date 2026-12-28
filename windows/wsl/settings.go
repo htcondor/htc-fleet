@@ -43,11 +43,12 @@ const (
 	KnobMemoryReclaim       = "ZYGOTE_WSL_MEMORY_RECLAIM"
 	KnobVMIdleTimeout       = "ZYGOTE_WSL_VM_IDLE_TIMEOUT"
 	KnobInstanceIdleTimeout = "ZYGOTE_WSL_INSTANCE_IDLE_TIMEOUT"
+	KnobGPU                 = "ZYGOTE_WSL_GPU"
 )
 
 // Knobs are htc-wsl's settings, in the order that status lists them.
 var Knobs = []string{KnobURL, KnobCAFile, KnobWhileLoggedIn, KnobOnBattery, KnobKeepAwake, KnobUsersMayPause, KnobSelfUpdate,
-	KnobMemoryMB, KnobProcessors, KnobSwapMB, KnobDiskGB, KnobMemoryReclaim, KnobVMIdleTimeout, KnobInstanceIdleTimeout}
+	KnobMemoryMB, KnobProcessors, KnobSwapMB, KnobDiskGB, KnobMemoryReclaim, KnobVMIdleTimeout, KnobInstanceIdleTimeout, KnobGPU}
 
 // Defaults are the values of the settings when the files do not give one.
 // An empty MEMORY_MB is half the PC's memory, and an empty PROCESSORS all
@@ -67,6 +68,7 @@ var Defaults = map[string]string{
 	KnobMemoryReclaim:       "dropCache",
 	KnobVMIdleTimeout:       "60000",
 	KnobInstanceIdleTimeout: "-1",
+	KnobGPU:                 "True",
 }
 
 // Settings are htc-wsl's settings, read and checked.
@@ -88,6 +90,8 @@ type Settings struct {
 	MemoryReclaim       string
 	VMIdleTimeout       int
 	InstanceIdleTimeout int
+	// GPU lets the virtual machine have the PC's GPUs.
+	GPU bool
 
 	// Files are the files read, in order. Origins says for each setting
 	// that a file gives where it was set.
@@ -344,6 +348,7 @@ func fromConf(cc *condorconfig.Config, files []string) (*Settings, error) {
 	boolean(KnobKeepAwake, &s.KeepAwake)
 	boolean(KnobUsersMayPause, &s.UsersMayPause)
 	boolean(KnobSelfUpdate, &s.SelfUpdate)
+	boolean(KnobGPU, &s.GPU)
 	number(KnobMemoryMB, &s.MemoryMB, 1024, 1<<24, true)
 	number(KnobProcessors, &s.Processors, 1, 1024, true)
 	number(KnobSwapMB, &s.SwapMB, 0, 1<<24, false)
@@ -397,6 +402,7 @@ func (s *Settings) Text() string {
 		KnobMemoryReclaim:       s.MemoryReclaim,
 		KnobVMIdleTimeout:       strconv.Itoa(s.VMIdleTimeout),
 		KnobInstanceIdleTimeout: strconv.Itoa(s.InstanceIdleTimeout),
+		KnobGPU:                 titleBool(s.GPU),
 	}
 	var b strings.Builder
 	for _, k := range Knobs {

@@ -81,15 +81,15 @@ def apparmor():
     return [] if name in ("", "unconfined", "docker-default") else ["--security-opt", f"apparmor={name}"]
 
 
-def confinement(for_apptainer):
-    """The options that hold every job's container."""
+def confinement(for_apptainer, assigned=False):
+    """The options that hold every job's container. assigned: HTCondor gave the job the GPU."""
     out = ["--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
            "--label=org.htcondorproject=True", "--label=" + LABEL, "--pull=never", "--restart=no", "--ipc=private",
            "--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000",
            "--cgroup-parent=" + (cs.read(cs.LOCAL + "/cgroup-parent") or "").strip()]
     if for_apptainer:
         out += ["--security-opt", f"seccomp={cs.LIB}/seccomp.json", "--device=/dev/fuse", *apparmor()]
-    return out + cs.gpu_args()
+    return out + cs.gpu_args(assigned)
 
 
 def create_command(args, setting):
@@ -114,7 +114,9 @@ def create_command(args, setting):
         refuse(f"docker create --workdir {workdir} is not allowed")
     memory = one(options, "--memory", r"\d+m")
 
-    out = [DOCKER, "create", *confinement(image == setting["IMAGE"]),
+    # The starter passes the NVIDIA driver's devices to a job that has the GPU.
+    assigned = "/dev/nvidiactl" in options.get("--device", [])
+    out = [DOCKER, "create", *confinement(image == setting["IMAGE"], assigned),
            f"--name={one(options, '--name', CONTAINER.pattern)}",
            f"--network={network}",
            f"--memory={memory}", f"--memory-swap={memory}",

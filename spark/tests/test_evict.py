@@ -35,6 +35,14 @@ class Kill(unittest.TestCase):
                 evict.cs.save_limits()
                 self.assertEqual(evict.floor_mb(), want)
 
+    def test_whether_the_gpu_is_shared_is_kept(self):
+        """The docker wrapper and owner-probe read HTC_EP_SHARE_GPU as the container started."""
+        for limits, want in (({}, False), ({"SHARE_GPU": "false"}, False), ({"SHARE_GPU": "true"}, True)):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(evict.cs, "LIMITS", d + "/limits"), \
+                    mock.patch.object(evict.cs, "settings", return_value=limits):
+                evict.cs.save_limits()
+                self.assertEqual(evict.cs.gpu_shared(), want, limits)
+
     def test_the_limits_are_read_without_htcondor(self):
         """evict looks every second, so it reads what ep kept and runs nothing."""
         with tempfile.TemporaryDirectory() as d, mock.patch.object(evict.cs, "LIMITS", d + "/limits"):

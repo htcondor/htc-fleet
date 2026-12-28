@@ -6,6 +6,10 @@ owner, unseen, memory, disk, load, metered, schedule, fault, vpn and draining.
 JobsBlockedReason says why for the categories that decide the machine's state for
 htc-zygote: a problem first, then draining, then the lending hours, then the owner.
 
+In WSL, where HTC_EP_SHARE_GPU shares the GPU that Windows lends, GpuJobsMayStart and
+GpuJobsMustLeave say the same for jobs with the GPU alone, from Windows' report of the
+owner's use of it, and GpuJobsReason why. What cannot be seen counts as the owner using it.
+
 A report that is missing or old makes its values unknown, which counts as the owner
 being here. A network that is not known to be metered counts as not metered.
 """
@@ -19,7 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import htc_ep as cs  # noqa: E402  pylint: disable=wrong-import-position
 
 FROM_WATCH = ("OwnerPaused", "OwnerIdleSeconds", "OwnerGpuProcs", "OwnerLoad", "HostMemAvailableMb",
-              "OwnerOnBattery", "NetworkMetered", "HostUtcOffset")
+              "OwnerOnBattery", "NetworkMetered", "HostUtcOffset", "OwnerGPUIdleSeconds", "GPUMeasurementOK",
+              "OwnerFullScreen")
 # From STARTD_CRON_OWNER_ENV, with LENDING_HOURS, which may be missing or empty
 LIMITS = ("IDLE_SECONDS", "OWNER_DISK_MB", "START_FREE_MB", "EVICT_FREE_MB", "HURRY_FREE_MB")
 BUSY = 2.0  # OwnerLoad above which no job starts
@@ -35,7 +40,8 @@ def disk_free_mb():
 
 
 def seen_by_watch():
-    """What the watcher reports, with None for what is not known."""
+    """What the watcher reports, with None for what is not known. GPUMeasurementReason, text,
+    is apart: it goes into GpuJobsReason."""
     owner = cs.read(os.path.join(cs.SHARED, "owner"))
     lines = dict(line.split(" = ", 1) for line in owner.splitlines() if " = " in line) if cs.fresh(owner) else {}
     values = {}
@@ -47,6 +53,8 @@ def seen_by_watch():
             values[name] = int(text)
         else:
             values[name] = float(text) if re.fullmatch(r"\d+\.\d+", text) else None
+    reason = lines.get("GPUMeasurementReason", "").strip()
+    values["GPUMeasurementReason"] = reason if reason not in ("", "undefined") else None
     return values
 
 
@@ -121,6 +129,35 @@ def reasons(seen, disk, fault, draining, limits, connected=True, now=None):
     return leave, wait
 
 
+def gpu_jobs(seen, limits, broken=None):
+    """For the GPU that Windows lends: whether a job with it may start, whether one must
+    leave, and why. A job starts once the owner has left the GPU alone for StartIdleTime with
+    nothing full screen, and leaves within a minute of the owner using it. The owner's use of
+    it that cannot be seen counts as use. broken: why the self-test dropped the GPU."""
+    if broken:
+        return False, True, broken
+    try:
+        wait = int(limits["IDLE_SECONDS"])
+    except (KeyError, ValueError):
+        return False, True, "this machine is not configured"
+    idle, full = seen.get("OwnerGPUIdleSeconds"), seen.get("OwnerFullScreen")
+    if seen.get("GPUMeasurementOK") is not True or idle is None or full is None:
+        why = seen.get("GPUMeasurementReason") if seen.get("GPUMeasurementOK") is False else None
+        return False, True, "the owner's use of the GPU cannot be seen" + (f": {why}" if why else "")
+    if idle < 60:
+        return False, True, f"the owner used the GPU {idle} s ago"
+    if full:
+        return False, False, "a program is full screen on Windows"
+    if idle < wait:
+        return False, False, f"the owner used the GPU {idle // 60} min ago"
+    return True, False, f"the owner has not used the GPU for {idle // 60} min"
+
+
+def classad_string(text):
+    """Text as a ClassAd string."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def owner_back(leave):
     """Whether the owner is here, or cannot be seen, so that jobs must leave for them:
     the slot is then in HTCondor's Owner state, as on a Mac."""
@@ -164,10 +201,16 @@ def main():
     categories = blocked_by(leave, wait)
     first = "; ".join(text for _, text in cs.first_blocked(leave + wait))
     for name, value in seen.items():
-        print(f"{name} = {'undefined' if value is None else value}")
+        if name != "GPUMeasurementReason":
+            print(f"{name} = {'undefined' if value is None else value}")
     print(f"HostDiskFreeMb = {disk}\nJobsMayStart = {may_start}\nJobsMustLeave = {must_leave}\nOwnerBack = {owner_back(leave)}\n"
           f"JobsMustDie = {must_die}\nJobsReason = \"{why}\"\nJobsBlockedBy = \"{', '.join(categories)}\"\n"
-          f"JobsBlockedReason = \"{first}\"\n-")
+          f"JobsBlockedReason = \"{first}\"")
+    if cs.wsl_gpu() and cs.gpu_shared():
+        gpu_start, gpu_leave, gpu_why = gpu_jobs(seen, os.environ, (cs.read(cs.GPU_BROKEN) or "").strip())
+        print(f"GpuJobsMayStart = {gpu_start}\nGpuJobsMustLeave = {gpu_leave}\n"
+              f"GpuJobsReason = {classad_string(gpu_why)}")
+    print("-")
 
     state = "jobs may start" if may_start else "jobs must leave" if must_leave else "no job may start"
     last = (cs.read(cs.LOGS + "/PolicyLog") or "").splitlines()[-1:]

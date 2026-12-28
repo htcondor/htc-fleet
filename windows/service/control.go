@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 
 // What the people who use htc-wsl send the service, over its pipe.
 const (
-	KindInput   = "input"   // a session's helper: IdleMs
+	KindInput   = "input"   // a session's helper: IdleMs, and FullScreen if it can tell
 	KindControl = "control" // htc-wsl's commands: Command
 )
 
@@ -85,7 +86,11 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 			if err != nil {
 				return fmt.Errorf("an input report with IdleMs = %q", v)
 			}
-			s.P.Input(c.Session, time.Duration(ms)*time.Millisecond)
+			in := wsl.HelperReport{Idle: time.Duration(ms) * time.Millisecond}
+			if v, ok := r.Get("FullScreen"); ok {
+				in.FullScreen, in.FullScreenKnown = v == "True", v == "True" || v == "False"
+			}
+			s.P.Input(c.Session, in)
 		case KindControl:
 			name, _ := r.Get("Command")
 			if !busy.CompareAndSwap(false, true) {
@@ -205,10 +210,32 @@ func (s *Service) status() []string {
 	default:
 		out = append(out, "Owner: here ("+s.reason+")")
 	}
+	if s.known {
+		out = append(out, gpuStatus(s.gpu)...)
+	}
 	if s.vmStale || s.state.known && !s.state.wslConfCurrent {
 		out = append(out, "Restart: waiting for jobs to finish, for new settings")
 	}
 	return out
+}
+
+// gpuStatus is the owner's use of the GPU, for "htc-wsl status".
+func gpuStatus(g wsl.GPU) []string {
+	switch {
+	case !g.Lent:
+		return []string{"GPU: not lent (" + g.Reason + ")"}
+	case !g.OK:
+		return []string{"GPU: lent; whether the owner uses it cannot be told (" + g.Reason + ")"}
+	}
+	out := []string{fmt.Sprintf("GPU: lent; the owner last used it %s ago", time.Duration(g.IdleSeconds)*time.Second)}
+	if g.FullScreen {
+		out = append(out, "  A program is full screen")
+	}
+	return append(out,
+		fmt.Sprintf("  Owner's load: %.2f over a minute, %.2f at most (%s); video %.2f", g.Load, g.LoadPeak,
+			cmp.Or(g.Engine, "no engine"), g.VideoLoad),
+		fmt.Sprintf("  Memory: the owner's %d MB, the jobs' %d MB, of %d MB", g.MemoryMB, g.FleetMemoryMB, g.TotalMemoryMB),
+		fmt.Sprintf("  Jobs' load: %.2f", g.FleetLoad))
 }
 
 var urlRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
