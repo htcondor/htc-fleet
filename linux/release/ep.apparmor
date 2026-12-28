@@ -1,6 +1,5 @@
-# Docker's default profile, plus what Apptainer needs to build a container without
-# privileges: user namespaces and mounts inside them. The execution point runs under it,
-# and gives it to the containers of jobs that bring a .sif image.
+# Docker's default profile, for the execution point; its signals and ptrace go to its own
+# processes.
 #include <tunables/global>
 
 profile htc-ep flags=(attach_disconnected,mediate_deleted) {
@@ -9,10 +8,6 @@ profile htc-ep flags=(attach_disconnected,mediate_deleted) {
   network,
   capability,
   file,
-  userns,
-  mount,
-  umount,
-  pivot_root,
 
   signal (receive) peer=unconfined,
   # runc and crun have profiles of their own on some systems, such as Ubuntu 26.04;

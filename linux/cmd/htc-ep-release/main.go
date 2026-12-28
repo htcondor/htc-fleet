@@ -18,7 +18,6 @@
 //	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--vpn] [--wsl] OUTDIR
 //	htc-ep-release render --mac --version 1.2 --epoch 3 OUTDIR
 //	htc-ep-release diff OLD NEW
-//	htc-ep-release seccomp DOCKER-PROFILE
 //
 // render writes a finished release directory. --source names the release's
 // source and --files the image's files; they are linux/release and
@@ -27,9 +26,6 @@
 // diff shows in Markdown what changes between two releases, for the person
 // who approves the new one. Each is a release directory or a signed release.
 // OLD may be "none", for the first release. Signatures are not checked.
-//
-// seccomp prints Docker's default seccomp profile, given as a file, plus the
-// calls Apptainer makes to set up a job unprivileged: linux/files/seccomp.json.
 package main
 
 import (
@@ -45,7 +41,6 @@ import (
 const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--vpn] [--wsl] [--mac]
                               [--source DIR] [--files DIR] OUTDIR
        htc-ep-release diff OLD NEW
-       htc-ep-release seccomp DOCKER-PROFILE
 `
 
 func say(w io.Writer, a ...any)                 { _, _ = fmt.Fprint(w, a...) }
@@ -70,23 +65,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return diff(args[1], args[2], stdout, stderr)
-	case "seccomp":
-		if len(args) != 2 {
-			say(stderr, usage)
-			return 2
-		}
-		data, err := os.ReadFile(args[1]) //nolint:gosec // the profile that the user names
-		if err == nil {
-			data, err = releases.Seccomp(data)
-		}
-		if err == nil {
-			_, err = stdout.Write(data)
-		}
-		if err != nil {
-			sayln(stderr, "htc-ep-release seccomp:", err)
-			return 1
-		}
-		return 0
 	}
 	say(stderr, usage)
 	return 2

@@ -21,10 +21,10 @@ func TestWithoutUserns(t *testing.T) {
 	}
 	ep := string(data)
 	out := withoutUserns(ep)
-	if !strings.Contains(ep, "\n  userns,\n") || strings.Contains(out, "\n  userns,\n") {
-		t.Errorf("ep.apparmor keeps its userns rule, or had none:\n%s", out)
+	if strings.Contains(out, "\n  userns,\n") {
+		t.Errorf("ep.apparmor keeps its userns rule:\n%s", out)
 	}
-	if strings.Count(ep, "\n")-strings.Count(out, "\n") != 1 {
+	if strings.Count(ep, "\n")-strings.Count(out, "\n") != strings.Count(ep, "\n  userns,\n") {
 		t.Errorf("withoutUserns dropped more than the rule from ep.apparmor")
 	}
 }

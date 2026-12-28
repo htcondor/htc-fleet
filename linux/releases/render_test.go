@@ -237,7 +237,7 @@ func wrapperHas(t *testing.T, text string) bool {
 func TestWhatJobsContainersMayHave(t *testing.T) {
 	gpuArgs := strings.Fields(readFile(t, "../files/gpu-args"))
 	for _, flags := range variants {
-		out, rel := write(t, testImages[0], flags...)
+		_, rel := write(t, testImages[0], flags...)
 		ep := component(rel, "ep")
 		jobs := obj(ep["docker_jobs"])
 		for _, text := range []string{`"` + ep["job_label"].(string) + `"`, strconv.Itoa(int(jobs["min_uid"].(float64))), `"chtc-job/"`, `"htcondor.org/"`} { //nolint:forcetypeassert // as the release has them
@@ -266,13 +266,10 @@ func TestWhatJobsContainersMayHave(t *testing.T) {
 		if !sources["/run/htc-ep-cache"] {
 			t.Errorf("%v: the cache's directory is writable", flags)
 		}
-		eq(t, jobs["devices"], []string{"/dev/fuse"}, flags)
-		if !truth(jobs["apparmor"]) {
-			t.Errorf("%v: no AppArmor for jobs", flags)
-		}
-		eq(t, jobs["seccomp"], "@seccomp.json", flags)
-		if readFile(t, filepath.Join(out, "seccomp.json")) != readFile(t, "../files/seccomp.json") {
-			t.Errorf("%v: not the profile that the wrapper names", flags)
+		for _, k := range []string{"devices", "apparmor", "seccomp"} {
+			if _, ok := jobs[k]; ok {
+				t.Errorf("%v: jobs have %s", flags, k)
+			}
 		}
 		if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
 			t.Errorf("%v: no GPUs", flags)

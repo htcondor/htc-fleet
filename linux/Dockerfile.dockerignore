@@ -25,5 +25,4 @@
 linux/tests
 linux/files/*
 !linux/files/gpu-args
-!linux/files/seccomp.json
 **/node_modules
