@@ -159,12 +159,35 @@ func inspectImage(path string, stdout io.Writer) error {
 	return merr
 }
 
+// notTheImage says if output is the image itself.
+func notTheImage(output string, image os.FileInfo) error {
+	if st, err := os.Stat(output); err == nil && os.SameFile(st, image) {
+		return fmt.Errorf("%s is the image to convert", output)
+	}
+	return nil
+}
+
+// special is whether output is there and is not a regular file, as a FIFO,
+// a device or a link such as /dev/stdout is: it is written to directly.
+func special(output string) bool {
+	st, err := os.Lstat(output)
+	return err == nil && !st.Mode().IsRegular()
+}
+
+// openSpecial opens an output that special says is written to directly.
+func openSpecial(output string, image os.FileInfo) (*os.File, error) {
+	if err := notTheImage(output, image); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(output, os.O_WRONLY|os.O_TRUNC, 0) //nolint:gosec // the file its user names
+}
+
 // create makes a new file in the directory of output, to be renamed to
 // output once the archive is whole, so that a failed conversion leaves a
 // file that was there as it was. output may not be the image itself.
 func create(output string, image os.FileInfo) (*os.File, error) {
-	if st, err := os.Stat(output); err == nil && os.SameFile(st, image) {
-		return nil, fmt.Errorf("%s is the image to convert", output)
+	if err := notTheImage(output, image); err != nil {
+		return nil, err
 	}
 	out, err := os.CreateTemp(filepath.Dir(output), "."+filepath.Base(output)+".*")
 	if err != nil {
@@ -193,7 +216,18 @@ func convert(path string, names tags, output string, punch bool, stdout, stderr 
 		opts.Punch = sif2oci.Punch(f)
 	}
 	dest := stdout
-	if output != "" {
+	if output != "" && special(output) {
+		var out *os.File
+		if out, err = openSpecial(output, before); err != nil {
+			return err
+		}
+		defer func() {
+			if cerr := out.Close(); err == nil {
+				err = cerr
+			}
+		}()
+		dest = out
+	} else if output != "" {
 		var out *os.File
 		if out, err = create(output, before); err != nil {
 			return err

@@ -31,8 +31,9 @@ sif2oci --inspect IMAGE.sif
   given more than once. Without one, `docker load` loads the image by its ID.
 - `-o FILE`: write the archive to `FILE` instead of standard output. It is
   written to a new file in `FILE`'s directory, which replaces `FILE` once the
-  archive is whole; a failed conversion leaves `FILE` as it was. `FILE` may
-  not be the image.
+  archive is whole; a failed conversion leaves `FILE` as it was. A `FILE`
+  that is there and is not a regular file, such as a FIFO or `/dev/stdout`,
+  is written to directly. `FILE` may not be the image.
 - `--punch`: on Linux, free the blocks of the `.sif` file as they are
   converted, for a disk that cannot hold both. The file keeps its size but
   is left as zeros, so it is no longer an image. On a file system that
