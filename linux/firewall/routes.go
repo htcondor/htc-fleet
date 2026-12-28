@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the
@@ -239,19 +241,13 @@ func ParseLink(payload []byte) (int32, Link) {
 	return index, l
 }
 
-// wayOutKinds are the kinds of interface that a gateway may be reached
-// through: network hardware, and what joins it to the machine's networks
-// without a tunnel. Every other kind, such as tun (which tap interfaces are
-// too, as ZeroTier's and OpenVPN's), wireguard, gre or vxlan, and any kind
-// not known here, is a tunnel.
-var wayOutKinds = []string{"", "bridge", "bond", "team", "vlan", "macvlan", "ipvlan", "veth"}
-
 // Tunnel is whether jobs may not leave through an interface: one that is
-// point-to-point, of a kind that is not in wayOutKinds, or not in links.
+// point-to-point, of a kind that nets.WayOutKind refuses, such as tun (tap
+// interfaces too), wireguard, gre or vxlan, or not in links.
 func Tunnel(links map[int32]Link, i int32) bool {
 	l, known := links[i]
 	ptp := l.Flags&iffPointToPnt != 0 && l.Flags&iffLoopback == 0
-	return !known || ptp || !slices.Contains(wayOutKinds, l.Kind)
+	return !known || ptp || !nets.WayOutKind(l.Kind)
 }
 
 // ParsePeer reads the far end of a point-to-point address from an
