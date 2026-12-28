@@ -22,8 +22,8 @@ policy, `bin_t`, and systemd runs the agent as `unconfined_service_t`; a
 package's `/usr/sbin/htc-zygote` is `bin_t` too. Earlier versions of the
 installer put the program in `/usr/local/lib/htc-zygote`, which the policy
 labels `lib_t`. systemd then runs the agent as `init_t`, which may connect
-neither to Docker nor to the service. Running the installer again moves the
-program.
+neither to Docker nor to the service, and `status` and `enroll` say so. Running
+the installer again moves the program.
 
 ### From a package
 

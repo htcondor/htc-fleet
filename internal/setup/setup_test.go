@@ -513,3 +513,25 @@ func TestLegacy(t *testing.T) {
 		t.Error("on a Mac")
 	}
 }
+
+func TestSELinuxProblem(t *testing.T) {
+	for name, c := range map[string]struct {
+		self, label, service string
+		want                 []string
+	}{
+		"legacy":  {legacyBinary, "lib_t", "https://fleet.example.org/", []string{"runs as init_t", legacyBinary + " is labelled lib_t", "curl -fsSL https://fleet.example.org/install.sh | sh"}},
+		"local":   {localBinary, "lib_t", "https://fleet.example.org", []string{"sudo restorecon -Rv " + localDir + " && sudo systemctl restart htc-zygote.service"}},
+		"package": {PackagedBinary, "", "https://fleet.example.org", []string{"labelled nothing", "sudo restorecon -v " + PackagedBinary}},
+		"bin_t":   {localBinary, "bin_t", "", []string{"To fix it, sudo systemctl restart htc-zygote.service"}},
+		"usr_t":   {localBinary, "usr_t", "", []string{"To fix it, sudo systemctl restart htc-zygote.service"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := selinuxProblem(c.self, c.label, c.service)
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("no %q in %q", w, got)
+				}
+			}
+		})
+	}
+}

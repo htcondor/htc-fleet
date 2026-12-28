@@ -22,6 +22,7 @@ import (
 	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
 	"github.com/htcondor/htc-fleet/internal/docker"
 	"github.com/htcondor/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/selinux"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -354,7 +355,7 @@ func (e *engine) watch(ctx context.Context) {
 			return
 		}
 		e.panics.Log(e.log, err)
-		e.log.Warn("lost the connection to Docker", "error", err)
+		e.log.Warn("lost the connection to Docker", "error", selinux.Explain(err))
 		e.do(ctx, e.forgetDocker)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
@@ -588,7 +589,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	e.keepToken(ctx, &d, look)
 	boxes, nets, err := e.observe(ctx)
 	if err != nil {
-		r.docker = err.Error()
+		r.docker = selinux.Explain(err).Error()
 		r.status.Components = e.statuses(&d, look, r.docker)
 		r.activity = e.activity(&s, &r, look)
 		return 5 * time.Second, r

@@ -287,8 +287,10 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 			return fmt.Errorf("this version does not work here: %w", err)
 		}
 	}
-	if notice := setup.Stale(); notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
-		a.SetNotice(refresh(ctx, a.Log(), notice, func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) }, setup.Stale))
+	notice := setup.Stale()
+	if notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
+		notice = refresh(ctx, a.Log(), notice, func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) }, setup.Stale)
+		a.SetNotice(notice)
 	}
 	// From where an earlier version put it, the program moved; systemd runs it
 	// from its new place, in its own domain under SELinux.
@@ -296,6 +298,9 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	if moved {
 		a.Log().Info("starting again from where the program now is; containers keep running")
 		a.StartAgain()
+	} else if problem := setup.SELinuxProblem(self, cfg.Service); problem != "" {
+		a.Log().Error(problem)
+		a.SetNotice(strings.TrimPrefix(notice+"; "+problem, "; "))
 	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
@@ -754,6 +759,14 @@ func waiting(o *agent.Overview, n int64, what string) string {
 }
 
 func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// What keeps the agent from reaching the service, as SELinux may, first.
+	if resp, err := ask(ctx, cfg, http.MethodGet, "/status"); err == nil {
+		var o agent.Overview
+		if json.NewDecoder(resp.Body).Decode(&o) == nil && o.Status.InstallProblem != "" {
+			fmt.Fprintln(os.Stderr, "htc-zygote: installation:", o.Status.InstallProblem)
+		}
+		_ = resp.Body.Close()
+	}
 	resp, err := ask(ctx, cfg, http.MethodPost, "/enroll")
 	if err != nil {
 		return err

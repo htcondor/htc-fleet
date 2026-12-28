@@ -2,6 +2,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	_ "embed" // for the units
 	"errors"
@@ -642,4 +643,33 @@ func restorecon(ctx context.Context, paths ...string) error {
 		return fmt.Errorf("restorecon: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// SELinuxProblem says why the agent, which is the program self, cannot work
+// if SELinux confines it to init_t, and how to fix it. It is empty otherwise.
+// systemd leaves a program in init_t unless it is labelled bin_t or usr_t:
+// lib_t, below /usr/local/lib, is not.
+func SELinuxProblem(self, service string) string {
+	if !selinux.Enforcing() || selinux.Domain() != "init_t" {
+		return ""
+	}
+	return selinuxProblem(self, selinux.FileType(self), service)
+}
+
+func selinuxProblem(self, label, service string) string {
+	relabel := "sudo restorecon -v " + self
+	if self == localBinary {
+		relabel = "sudo restorecon -Rv " + localDir
+	}
+	fix := relabel + " && sudo systemctl restart " + serviceUnit
+	switch {
+	case label == "bin_t" || label == "usr_t":
+		fix = "sudo systemctl restart " + serviceUnit
+	case inLegacy(self) && service != "":
+		fix = "run the installer again: curl -fsSL " + strings.TrimRight(service, "/") + "/install.sh | sh"
+	case inLegacy(self):
+		fix = "run the installer again"
+	}
+	return fmt.Sprintf("SELinux is enforcing and htc-zygote runs as init_t, which cannot reach Docker or the service, as %s is labelled %s. To fix it, %s",
+		self, cmp.Or(label, "nothing"), fix)
 }
