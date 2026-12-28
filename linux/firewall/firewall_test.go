@@ -508,16 +508,27 @@ type rulesCase struct {
 	farEnds []string
 	links   map[int32]Link
 	conf    map[string]string
+	// resolvers are the name servers, 203.0.113.53 if there are none
+	resolvers []string
+	// noDefault leaves out the LAN's default route
+	noDefault bool
 }
 
 func (c rulesCase) state(t *testing.T) (*State, []string, error) {
 	t.Helper()
-	settings(t, c.conf, "203.0.113.53")
+	resolvers := c.resolvers
+	if resolvers == nil {
+		resolvers = []string{"203.0.113.53"}
+	}
+	settings(t, c.conf, resolvers...)
 	pool := c.pool
 	if pool == nil {
 		pool = addrs("203.0.113.50")
 	}
-	found := append([][]byte{route(via("203.0.113.254")), route(dst("203.0.113.0", 24), scope(253))}, c.found...)
+	found := append([][]byte{route(dst("203.0.113.0", 24), scope(253))}, c.found...)
+	if !c.noDefault {
+		found = append(found, route(via("203.0.113.254")))
+	}
 	s, err := NewState(pool, parse(t, found...), interfaces(c.links), c.broker, addrs(c.farEnds...), nil)
 	if err != nil {
 		return nil, nil, err
@@ -556,7 +567,7 @@ func TestTheExceptionsComeBeforeWhatIsRefused(t *testing.T) {
 	_, lines := rules(t, rulesCase{conf: map[string]string{"ALLOW_NETS": "10.1.2.0/24"}})
 	c := chain(lines)
 	var order []int
-	for _, text := range []string{"ct state established", "fib daddr type", "ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53",
+	for _, text := range []string{"ct state established", "fib daddr type", "meta l4proto { tcp, udp } th dport 53 ip daddr . oifname . rt ip nexthop @resolvers accept",
 		`iifname { "htc-ep0", "chtc-ep0" } ip daddr { 203.0.113.50 } tcp dport 9618 accept`,
 		"ip daddr { 10.1.2.0/24 } accept", "ip daddr @blocked reject", "oifname . ip daddr @gateways reject",
 		"tcp dport 25 reject", "oifname . rt ip nexthop @gateways accept", "reject with icmpx admin-prohibited"} {
@@ -567,6 +578,38 @@ func TestTheExceptionsComeBeforeWhatIsRefused(t *testing.T) {
 	}
 	if c[order[len(order)-1]+1] != "}" {
 		t.Error("nothing gets past the last reject")
+	}
+}
+
+func TestNameServersAreReachedOnlyOutOfAWayOut(t *testing.T) {
+	// One on the LAN, one that is the gateway, one through a VPN's tunnel,
+	// and one on the internet
+	l := scope(rtScopeLink)
+	vpnRoutes := [][]byte{route(dst("10.0.0.0", 8), l, oif(vpn))}
+	_, lines := rules(t, rulesCase{found: vpnRoutes, resolvers: []string{"203.0.113.53", "203.0.113.254", "10.8.0.53", "9.9.9.9"}})
+	want := `elements = { 9.9.9.9 . "lan0" . 9.9.9.9, 9.9.9.9 . "lan0" . 203.0.113.254, ` +
+		`10.8.0.53 . "lan0" . 10.8.0.53, 10.8.0.53 . "lan0" . 203.0.113.254, ` +
+		`203.0.113.53 . "lan0" . 203.0.113.53, 203.0.113.53 . "lan0" . 203.0.113.254, 203.0.113.254 . "lan0" . 203.0.113.254 }`
+	if !slices.Contains(lines, want) {
+		t.Error(lines)
+	}
+	local := `iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ip daddr { 9.9.9.9, 10.8.0.53, 203.0.113.53, 203.0.113.254 } ` +
+		`meta l4proto { tcp, udp } th dport 53 accept`
+	if i := slices.Index(lines, local); i < 0 || lines[i+1] != `iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } reject` {
+		t.Error("a name server that is this machine itself")
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "ip daddr {") && strings.Contains(l, "10.8.0.53") && l != local {
+			t.Error("a name server through the tunnel:", l)
+		}
+	}
+	// Without a way out, as with a VPN that takes all traffic, no name
+	// server is reached.
+	full := append(vpnRoutes, route(l, oif(vpn)))
+	_, lines = rules(t, rulesCase{found: full, noDefault: true, resolvers: []string{"203.0.113.53", "10.8.0.53"}})
+	text := strings.Join(lines, "\n")
+	if strings.Contains(text, " . \"") || strings.Contains(text, "dport 53 accept") {
+		t.Error(text)
 	}
 }
 
@@ -957,13 +1000,19 @@ table inet htc_ep {
         type ifname . ipv4_addr
         elements = { "lan0" . 203.0.113.254 }
     }
+    # The ways to this machine's name servers: each, the interface of a way out, and
+    # the next hop, a gateway or the name server itself
+    set resolvers {
+        type ipv4_addr . ifname . ipv4_addr
+        elements = { 203.0.113.53 . "lan0" . 203.0.113.53, 203.0.113.53 . "lan0" . 203.0.113.254 }
+    }
     chain from_container {
         ct state established,related accept
         # This machine, and the ports that it publishes for containers
         fib daddr type { local, broadcast, multicast } reject with icmpx admin-prohibited
         ct status dnat reject with icmpx admin-prohibited
         meta nfproto ipv6 drop
-        ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53 accept
+        meta l4proto { tcp, udp } th dport 53 ip daddr . oifname . rt ip nexthop @resolvers accept
         iifname { "htc-ep0", "chtc-ep0" } ip daddr { 203.0.113.50 } tcp dport 9618 accept
         ip daddr @blocked reject with icmp admin-prohibited
         oifname . ip daddr @gateways reject with icmp admin-prohibited
@@ -980,6 +1029,7 @@ table inet htc_ep {
     chain input {
         type filter hook input priority -10; policy accept;
         iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ct state established,related accept
+        iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53 accept
         iifname { "htc-ep0", "chtc-ep0", "chtc-jobs0" } reject
     }
 }

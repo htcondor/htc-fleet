@@ -23,7 +23,9 @@
 // exceptions: the pool on port 9618 at any address, unless HTCondor reaches it
 // through the broker; the broker on its port at its public addresses, or at
 // those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers
-// on port 53.
+// on port 53, but only those on the machine itself, on the network of a way
+// out, or reached through one of its gateways: not one behind a VPN, and none
+// when there is no way out.
 //
 // The rules decide each packet as it comes, without a list of this machine's
 // networks: a packet from the jobs or the execution point is let out only if
@@ -223,11 +225,13 @@ func Rules(s *State, comment string) string {
 	}
 	ep := strings.Join(quoted, ", ")
 	bridges := ep + `, "` + jobs + `"`
-	var exceptions []string
 	// Docker looks names up at this machine's own resolvers, which may be
-	// local.
-	if len(s.Resolvers) > 0 {
-		exceptions = append(exceptions, "ip daddr { "+Elements(s.Resolvers)+" } meta l4proto { tcp, udp } th dport 53 accept")
+	// on its networks, or the machine itself.
+	exceptions := []string{"meta l4proto { tcp, udp } th dport 53 ip daddr . oifname . rt ip nexthop @resolvers accept"}
+	resolvers, local := "", ""
+	if elements := s.resolverHops(); len(elements) > 0 {
+		resolvers = "elements = { " + strings.Join(elements, ", ") + " }"
+		local = "iifname { " + bridges + " } ip daddr { " + Elements(s.Resolvers) + " } meta l4proto { tcp, udp } th dport 53 accept\n        "
 	}
 	// The pool and the broker may be on a network this machine is on, or in
 	// a private range.
@@ -255,8 +259,35 @@ func Rules(s *State, comment string) string {
 	// Earlier releases loaded these rules as the table chtc_spark, which the
 	// first two lines remove: left in place, its old settings would still
 	// apply to the jobs' network.
-	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways,
-		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, bridges)
+	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways, resolvers,
+		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
+}
+
+// resolverHops are the ways to the name servers that the rules let DNS take,
+// as elements of the set resolvers: a name server, the interface of a way out
+// and the next hop there, which is either a gateway of Nexthops or the name
+// server itself, on the network of that interface. A name server that the
+// routes lead to otherwise, such as through a VPN, is not reached. Without a
+// way out, there are none.
+func (s *State) resolverHops() []string {
+	var interfaces []string
+	for _, h := range s.Nexthops {
+		interfaces = append(interfaces, h.Interface)
+	}
+	slices.Sort(interfaces)
+	interfaces = slices.Compact(interfaces)
+	var out []string
+	for _, r := range s.Resolvers {
+		for _, i := range interfaces {
+			out = append(out, r.String()+` . "`+i+`" . `+r.String())
+		}
+		for _, h := range s.Nexthops {
+			if h.Gateway != r {
+				out = append(out, r.String()+` . "`+h.Interface+`" . `+h.Gateway.String())
+			}
+		}
+	}
+	return out
 }
 
 const rulesText = `table inet chtc_spark {}
@@ -275,6 +306,12 @@ table inet %s {
     # interface they lead out of
     set gateways {
         type ifname . ipv4_addr
+        %s
+    }
+    # The ways to this machine's name servers: each, the interface of a way out, and
+    # the next hop, a gateway or the name server itself
+    set resolvers {
+        type ipv4_addr . ifname . ipv4_addr
         %s
     }
     chain from_container {
@@ -299,7 +336,7 @@ table inet %s {
     chain input {
         type filter hook input priority -10; policy accept;
         iifname { %s } ct state established,related accept
-        iifname { %s } reject
+        %siifname { %s } reject
     }
 }
 `

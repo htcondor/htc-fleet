@@ -189,8 +189,8 @@ try "job to the name server, anything else" no job 203.0.113.50 80
 echo "With a name server on the desktop itself"
 echo 'nameserver 203.0.113.1' > /run/systemd/resolve/resolv.conf
 configure 192.0.2.80 "" ""; /files/firewall
-# The desktop refuses whatever comes from the bridges, the name server included.
-try "job to the desktop's name server, DNS" no job 203.0.113.1 53
+# The desktop refuses whatever comes from the bridges but DNS to its name server.
+try "job to the desktop's name server, DNS" yes job 203.0.113.1 53
 try "job to the desktop's name server, anything else" no job 203.0.113.1 80
 echo "With allow_nets and block_nets"
 configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
@@ -210,8 +210,11 @@ ip route add 10.88.0.0/16 dev vpn0
 ip route add 128.104.9.0/24 via 128.105.82.1 dev vpn0
 ip route add 198.18.0.0/15 dev vpn0
 ip route add 240.0.0.0/4 dev vpn0
+printf 'nameserver 10.88.0.5\nnameserver 203.0.113.50\n' > /run/systemd/resolve/resolv.conf   # the VPN's, and the LAN's
 configure 192.0.2.80 "" ""; /files/firewall
 for from in job ep; do
+    try "$from to the VPN's name server, DNS" no $from 10.88.0.5 53
+    try "$from to the LAN's name server, DNS" yes $from 203.0.113.50 53
     try "$from to a public network through the tunnel" no $from 128.105.82.217 80
     try "$from to a public network through the tunnel's far end" no $from 128.104.9.9 80
     try "$from to the tunnel's far end itself" no $from 128.105.82.1 80

@@ -44,7 +44,9 @@ networks, including its own VPNs. The exceptions: the execution point reaches
 the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
 broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
-`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53. Jobs
+`HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53 where
+they are on the machine itself, or reached through the way out that is
+described next. Jobs
 reach the internet only through a gateway of a default route of the main
 routing table, reached through network hardware or a bridge, bond, VLAN,
 macvlan, ipvlan or veth interface: never through a point-to-point interface,
