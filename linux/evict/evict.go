@@ -51,8 +51,11 @@ var daemons = map[string]bool{
 
 // defaultFloor is the MB of free memory below which jobs are killed, unless
 // HTC_EP_KILL_FREE_MEMORY says otherwise. Without that setting, the floor is
-// at most a 32nd of the machine's memory, as on WSL.
-const defaultFloor = 6144
+// at most a 16th of the machine's memory, and at least leastFloor.
+const (
+	defaultFloor = 6144
+	leastFloor   = 256
+)
 
 // mostFloor is the largest part of the machine's memory that the floor may
 // be: above it, jobs would be killed while much of the memory is free.
@@ -64,7 +67,8 @@ func Main([]string) int {
 	low := false
 	for {
 		free, total, ok := memoryMB()
-		if ok && free < floorOf(htcep.SavedLimits(), total) {
+		floor := floorOf(htcep.SavedLimits(), total)
+		if ok && free < floor {
 			// Again every second while memory is short, in case something
 			// has just started.
 			killed := killStarters()
@@ -77,7 +81,7 @@ func Main([]string) int {
 				if err != nil {
 					also += fmt.Sprintf(" (%v)", err)
 				}
-				htcep.Log("MemoryLog", fmt.Sprintf("%d MB of memory left; killed %d processes%s", free, killed, also))
+				htcep.Log("MemoryLog", fmt.Sprintf("%d MB of memory left; killed %d processes%s (KillFreeMemory: %d MB)", free, killed, also, floor))
 			}
 			low = true
 		} else {
@@ -115,7 +119,7 @@ func memIn(text string) (free, total int64, ok bool) {
 func floorOf(limits map[string]string, total int64) int64 {
 	floor, err := strconv.ParseInt(strings.TrimSpace(limits["KILL_FREE_MB"]), 10, 64)
 	if err != nil {
-		floor = min(defaultFloor, total/32)
+		floor = min(defaultFloor, max(leastFloor, total/16))
 	}
 	return min(floor, total/mostFloor)
 }

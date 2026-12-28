@@ -17,8 +17,11 @@ package ep
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
 // fake puts programs that are shell scripts first on the PATH.
@@ -228,5 +231,40 @@ func TestAMasterStoppedBeforeTheStartdEndsWithItsStatus(t *testing.T) {
 		if code := c.finish(0); code != want {
 			t.Errorf("stopping %v: exit %d, want %d", stopping, code, want)
 		}
+	}
+}
+
+// HTCondor's configuration cannot be read before every file it includes from
+// the container's own directory exists, so ep makes them before it keeps the
+// limits that evict reads from it.
+func TestWhatTheConfigurationIncludesIsMadeBeforeTheLimits(t *testing.T) {
+	e := testEP(t)
+	text, err := os.ReadFile("../release/ep.machine.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := string(text)
+	var included []string
+	for _, m := range regexp.MustCompile(`(?m)^include : `+regexp.QuoteMeta(htcep.Local)+`/(\S+)$`).
+		FindAllStringSubmatch(conf, -1) {
+		included = append(included, m[1])
+	}
+	if len(included) < 2 {
+		t.Fatalf("ep.machine.conf includes %v", included)
+	}
+	was := saveLimits
+	defer func() { saveLimits = was }()
+	saved := false
+	saveLimits = func() error {
+		saved = true
+		for _, name := range included {
+			if _, err := os.Stat(filepath.Join(e.run, name)); err != nil { //nolint:gosec // the test's own directory
+				t.Errorf("the limits were read before %s was made", name)
+			}
+		}
+		return nil
+	}
+	if !e.configure([]byte("pc.example.org"), "u") || !saved {
+		t.Error("the limits were not kept")
 	}
 }

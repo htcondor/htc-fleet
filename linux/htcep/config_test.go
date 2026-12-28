@@ -16,6 +16,7 @@ package htcep
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,5 +100,22 @@ func TestWhetherTheGPUIsSharedIsKept(t *testing.T) {
 		if got := sharesGPU(savedLimits(path)); got != c.want {
 			t.Errorf("%v: %v", c.found, got)
 		}
+	}
+}
+
+func TestMissingLimitsAreTold(t *testing.T) {
+	fakeConfig(t, "HTC_EP_JOB_NETWORK = nat\n", false)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stderr
+	os.Stderr = w
+	_ = SaveLimits() // Limits is not writable here
+	os.Stderr = was
+	_ = w.Close()
+	told, _ := io.ReadAll(r)
+	if !strings.Contains(string(told), "HTC_EP_KILL_FREE_MEMORY") {
+		t.Errorf("%q", told)
 	}
 }

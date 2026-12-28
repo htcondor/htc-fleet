@@ -188,7 +188,7 @@ func (e *ep) start() int {
 	}
 	hostname, _ := os.ReadFile(e.hostname)
 	uuid, _ := htcep.Read("/proc/sys/kernel/random/uuid")
-	write(e.run+"/name.conf", nameConf(hostname, uuid))
+	limitsSaved := e.configure(hostname, uuid)
 
 	// Everything worth knowing from afar goes to standard output.
 	if u, err := user.Lookup("condor"); err == nil {
@@ -202,10 +202,8 @@ func (e *ep) start() int {
 	}
 	remove(e.run + "/logs-started")
 	go c.loop("logs", 10*time.Second)
-	limitsSaved := htcep.SaveLimits() == nil
 	go c.loop("evict", time.Second)
 	c.trapped.Store(true)
-	write(e.run+"/detected.conf", "")
 
 	// In the release with the VPN, the broker carries the cache's network,
 	// and may carry the jobs' and HTCondor's own connections. The cache's
@@ -247,7 +245,7 @@ func (e *ep) start() int {
 	}
 	if !c.stopping.Load() {
 		if !limitsSaved {
-			if err := htcep.SaveLimits(); err != nil {
+			if err := saveLimits(); err != nil {
 				warn(err)
 			}
 		}
@@ -297,6 +295,18 @@ func (c *container) finish(linger time.Duration) int {
 	say(fmt.Sprintf("condor_master exited with %d", code))
 	time.Sleep(linger)
 	return code
+}
+
+// saveLimits keeps what evict takes from the settings; another in a test.
+var saveLimits = htcep.SaveLimits
+
+// configure writes the files that HTCondor's configuration includes, and then
+// keeps what evict takes from it: before they exist, the configuration cannot
+// be read. It is whether the limits were kept.
+func (e *ep) configure(hostname []byte, uuid string) bool {
+	write(e.run+"/name.conf", nameConf(hostname, uuid))
+	write(e.run+"/detected.conf", "")
+	return saveLimits() == nil
 }
 
 // nextWait is how long to wait after a failed test, after waiting wait

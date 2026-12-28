@@ -133,7 +133,7 @@ func TestUnreadableLimitsMeanTheDefault(t *testing.T) {
 		total  int64
 		want   int64
 	}{
-		{map[string]string{}, large, 4096},
+		{map[string]string{}, large, 6144},
 		{map[string]string{"KILL_FREE_MB": "x"}, 262144, 6144},
 		{map[string]string{"KILL_FREE_MB": "700"}, large, 700},
 		{map[string]string{"KILL_FREE_MB": " 900 "}, large, 900},
@@ -147,9 +147,12 @@ func TestUnreadableLimitsMeanTheDefault(t *testing.T) {
 
 func TestTheFloorFitsASmallMachine(t *testing.T) {
 	// A virtual machine of 8 GB whose limits could not be read, or were
-	// set too high for it.
-	if got := floorOf(map[string]string{}, 8192); got != 256 {
-		t.Errorf("unread: %d, want 256", got)
+	// set too high for it. Without KillFreeMemory, 6144 MB would kill
+	// everything all the time on a PC with less free memory than that.
+	for _, c := range []struct{ total, want int64 }{{8192, 512}, {3000, 256}} {
+		if got := floorOf(map[string]string{}, c.total); got != c.want {
+			t.Errorf("unread, %d MB: %d, want %d", c.total, got, c.want)
+		}
 	}
 	if got := floorOf(map[string]string{"KILL_FREE_MB": "6144"}, 8192); got != 2048 {
 		t.Errorf("set: %d, want 2048", got)

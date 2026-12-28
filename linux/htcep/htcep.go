@@ -422,6 +422,9 @@ func SaveLimits() error {
 	if err != nil {
 		return err
 	}
+	if _, ok := found["KILL_FREE_MB"]; !ok {
+		fmt.Fprintln(os.Stderr, "ep: HTCondor's configuration gave no HTC_EP_KILL_FREE_MEMORY")
+	}
 	return saveLimits(Limits, found)
 }
 

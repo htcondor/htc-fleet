@@ -187,7 +187,7 @@ func (e *ep) reload() int {
 	}
 	// What evict keeps of the settings stays as it was if they cannot be
 	// read; the agent then tries again.
-	err := htcep.SaveLimits()
+	err := saveLimits()
 	signalAll("condor_master", syscall.SIGHUP) // which tells the others; before it runs there is nothing to reload
 	if err != nil {
 		warn(err)
