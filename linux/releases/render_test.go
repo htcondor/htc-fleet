@@ -551,6 +551,65 @@ func TestADrainEndsBeforeTheEPIsStopped(t *testing.T) {
 	}
 }
 
+func TestSIFJobsAndAFullDisk(t *testing.T) {
+	policy := readFile(t, "../release/ep.policy.conf")
+	value := func(name string) *classad.Expr {
+		m := regexp.MustCompile(`(?m)^` + name + ` = (.*)$`).FindStringSubmatch(policy)
+		if m == nil {
+			t.Fatalf("the policy sets no %s", name)
+		}
+		expr, err := classad.ParseExpr(m[1])
+		if err != nil {
+			t.Fatalf("%s: %v", m[1], err)
+		}
+		return expr
+	}
+	room, noRoom := value("SIFRoom"), value("SIFNoRoom")
+	if !strings.Contains(policy, "|| $(SIFNoRoom)\n") || !strings.Contains(readFile(t, "../release/ep.release.conf"), "$(SIFRoom)") {
+		t.Error("PREEMPT or START leaves out the disk")
+	}
+	ad := func(text string) *classad.ClassAd {
+		a, err := classad.Parse(text)
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		return a
+	}
+	is := func(expr *classad.Expr, machine, job string) bool {
+		b, err := ad(machine).EvaluateExprWithTarget(expr, ad(job)).BoolValue()
+		if err != nil {
+			t.Fatalf("%s against %s: %v", machine, job, err)
+		}
+		return b
+	}
+	sif, other := "[WantSIF = true]", "[]"
+	for _, c := range []struct {
+		machine, job string
+		room         bool
+	}{
+		{"[]", sif, true},
+		{"[SIFDiskFull = false]", sif, true},
+		{"[SIFDiskFull = true]", sif, false},
+		{"[SIFDiskFull = true]", other, true},
+		{"[SIFDiskFull = true]", "[WantSIF = false]", true},
+	} {
+		eq(t, is(room, c.machine, c.job), c.room, c.machine, c.job)
+	}
+	for _, c := range []struct {
+		machine string
+		leave   bool
+	}{
+		{"[]", false},
+		{`[JobId = "12.0"]`, false},
+		{`[JobId = "12.0"; SIFNoRoomJobs = ""]`, false},
+		{`[JobId = "12.0"; SIFNoRoomJobs = "7.3 12.0"]`, true},
+		{`[JobId = "12.0"; SIFNoRoomJobs = "112.0 12.01"]`, false},
+		{`[SIFNoRoomJobs = "12.0"]`, false},
+	} {
+		eq(t, is(noRoom, c.machine, other), c.leave, c.machine)
+	}
+}
+
 func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 	for _, flags := range variants[:2] {
 		out, rel := write(t, testImages[0], flags...)

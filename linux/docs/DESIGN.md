@@ -111,12 +111,20 @@ more blocks than one for every 64 bytes of the file system, or a million.
   The name by the SHA-256 alone is not shown to the starter, and goes with
   the image's last other name.
 
-`prepare-job` sends a `.sif` job back when the file system of the job's
-directory, which also holds Docker's, has less free than the conversion needs
-at the least: twice the image's SquashFS data and a GiB, the free space
-`sif-image` checks for. For an object that is not yet downloaded, the object's
-size stands for the data, and the download adds it once more. The check runs
-whether or not Docker has the image.
+`docker` checks for room only when Docker has no image of the name. A file
+is converted if the file system of the job's directory, which also holds
+Docker's, has twice the image's SquashFS data and a GiB free, as `sif-image`
+checks. An object is downloaded if it has the object's size and twice three
+times that size and a GiB free, three times being what a gzip- or
+zstd-compressed image takes uncompressed. When there is not, `docker` writes
+the job's ID and the free space the job needs, with its image, to
+`/var/lib/htc-ep/execute/.sif-room` and waits 90 seconds for the startd to
+evict the job, then fails, and the job is held. `owner-probe` publishes
+`SIFDiskFull = True` while there is less free than any job written there in
+the last hour needs, and the IDs of those written in the last 5 minutes in
+`SIFNoRoomJobs`; the policy starts no `.sif` job while the disk is full, and
+evicts the jobs in `SIFNoRoomJobs`. The startd empties the directory when it
+starts.
 
 A bad image, one of more than 4M inodes and one compressed with lzo or lzma
 is refused, and the job held. A conversion that runs out of memory or disk,

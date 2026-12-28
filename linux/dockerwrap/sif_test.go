@@ -413,19 +413,24 @@ echo 'TransferSuccess = true' > "$4"
 }
 
 // TestConversionFailures: a bad image is refused, which holds the job;
-// running out of memory or disk and Docker's failures are failures; each
+// running out of memory and Docker's failures are failures; a disk too full
+// says how much free space the conversion needs, the image included. Each
 // container is removed, and what "docker load" took is removed again.
 func TestConversionFailures(t *testing.T) {
 	data := image(t)
+	sifImage := int64(len(data))
 	for _, c := range []struct {
 		name, exit, oom, msg, inspect string
-		refused                       bool
+		refused, full                 bool
 		says                          string
+		need                          int64
 	}{
 		{name: "bad image", exit: "1", msg: "not a valid squashfs file system", refused: true, says: "not a valid squashfs"},
 		{name: "killed", exit: "137", says: "out of memory"},
 		{name: "out of memory", exit: "2", oom: "true", says: "out of memory"},
-		{name: "no room", exit: "3", says: "disk is too full"},
+		{name: "no room", exit: "3", msg: "the disk is too full to convert the .sif image: it needs 2048 MiB, and 10 MiB are free",
+			full: true, says: "it needs 2049 MiB free, with the image", need: 2048<<20 + sifImage},
+		{name: "no room, not said how much", exit: "3", full: true, says: "disk is too full", need: sif2oci.Need(layerPerByte*sifImage) + sifImage},
 		{name: "docker", exit: "125", msg: "daemon", says: "status 125"},
 		{name: "too many inodes", inspect: fmt.Sprintf(`{"Inodes":%d}`, sif2oci.MaxInodes+1), refused: true, says: "at most"},
 	} {
@@ -443,8 +448,12 @@ func TestConversionFailures(t *testing.T) {
 			err := conversionWrapper("").convert(t.Context(), f.j)
 			_, refused := errors.AsType[refusal](err)
 			_, failed := errors.AsType[failure](err)
-			if err == nil || refused != c.refused || failed == c.refused || !strings.Contains(err.Error(), c.says) {
-				t.Errorf("%v (refused %v)", err, refused)
+			full, tooFull := errors.AsType[tooFull](err)
+			if err == nil || refused != c.refused || tooFull != c.full || failed != (!c.refused && !c.full) || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("%v (refused %v, too full %v)", err, refused, tooFull)
+			}
+			if c.full && full.need != c.need {
+				t.Errorf("needs %d, not %d", full.need, c.need)
 			}
 			calls := f.calls()
 			runs := f.runs()
@@ -603,19 +612,24 @@ func TestConversionCPUs(t *testing.T) {
 // TestFailedConversionWaitsForAFault: a refused image is held at once; a
 // conversion that failed for another reason waits, as a job does, for the
 // startd to evict it over a fault of the machine, and is held if none comes.
+// One that the disk is too full for is recorded, by the job's container,
+// and waits for the startd to evict the job.
 func TestFailedConversionWaitsForAFault(t *testing.T) {
 	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
 	for _, c := range []struct {
-		name   string
-		err    error
-		faulty bool
-		asked  int
+		name          string
+		err           error
+		faulty        bool
+		asked, waited int
+		recorded      bool
 	}{
-		{"refused", refusal("bad"), false, 0},
-		{"failed", failure("no room"), false, 1},
-		{"failed, with a fault", failure("docker"), true, 90},
+		{"refused", refusal("bad"), false, 0, 0, false},
+		{"failed", failure("docker"), false, 1, 0, false},
+		{"failed, with a fault", failure("docker"), true, 90, 90, false},
+		{"too full", tooFull{need: 5 << 30, why: "the disk is too full"}, false, 0, 90, true},
 	} {
-		asked := 0
+		asked, waited := 0, 0
+		var recorded []string
 		w := testWrapper(settings, nil)
 		w.converter = func(context.Context, job) error { return c.err }
 		w.fault = func(context.Context, string) string {
@@ -625,10 +639,39 @@ func TestFailedConversionWaitsForAFault(t *testing.T) {
 			}
 			return ""
 		}
-		w.sleep = func(context.Context, time.Duration) bool { return true }
-		if code := w.create(with(starter, []string{file, "./run"})); code != 1 || asked != c.asked {
-			t.Errorf("%s: %d, asked %d times", c.name, code, asked)
+		w.sleep = func(context.Context, time.Duration) bool { waited++; return true }
+		w.full = func(container string, need int64) { recorded = append(recorded, fmt.Sprintf("%s %d", container, need)) }
+		if code := w.create(with(starter, []string{file, "./run"})); code != 1 || asked != c.asked || waited != c.waited {
+			t.Errorf("%s: %d, asked %d times, waited %d", c.name, code, asked, waited)
 		}
+		if want := []string{fmt.Sprintf("HTCJob4_0_slot1_1_PID12 %d", 5<<30)}; c.recorded != slices.Equal(recorded, want) {
+			t.Errorf("%s: recorded %q", c.name, recorded)
+		}
+	}
+}
+
+// TestADiskTooFullToDownload: an object is not downloaded if the disk has
+// less free than downloading it and converting a layer of three times its
+// size need.
+func TestADiskTooFullToDownload(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	socket := serveObject(t, "/ospool/a.sif", data, digest, &fail, &gets)
+	f.j.image, _ = sifimage.URLName("/ospool/a.sif", sum)
+	need := int64(len(data)) + sif2oci.Need(3*int64(len(data)))
+	was := freeSpace
+	t.Cleanup(func() { freeSpace = was })
+	freeSpace = func(string) int64 { return need - 1 }
+	err := conversionWrapper(socket).convert(t.Context(), f.j)
+	if full, ok := errors.AsType[tooFull](err); !ok || full.need != need || gets.Load() != 0 {
+		t.Errorf("%v, %d downloads", err, gets.Load())
+	}
+	freeSpace = func(string) int64 { return need }
+	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil || gets.Load() != 1 {
+		t.Errorf("%v, %d downloads", err, gets.Load())
 	}
 }
 
@@ -650,5 +693,47 @@ func TestCheckConversion(t *testing.T) {
 	}
 	if err := conversionWrapper("").checkConversion(t.Context(), f.j, "bad.sif"); err == nil {
 		t.Error("a bad image converted")
+	}
+}
+
+// TestNoRoom: a record of a conversion that the disk was too full for keeps
+// .sif jobs off for an hour, while the disk has less free than it needed,
+// and has its job evicted for five minutes; records of more than an hour
+// are removed when another is made.
+func TestNoRoom(t *testing.T) {
+	was := roomDir
+	roomDir = filepath.Join(t.TempDir(), ".sif-room")
+	t.Cleanup(func() { roomDir = was })
+	if full, jobs := NoRoom(0, time.Now()); full || jobs != nil {
+		t.Errorf("no records: %v %q", full, jobs)
+	}
+	recordFull("HTCJob12_3_slot1_1_PID5", 100)
+	recordFull("HTCJob7_0__PID9", 300)
+	recordFull("self-test", 300)
+	now := time.Now()
+	for _, c := range []struct {
+		free int64
+		at   time.Time
+		full bool
+		jobs string
+	}{
+		{50, now, true, "12.3 7.0"},
+		{200, now, true, "7.0"},
+		{300, now, false, ""},
+		{50, now.Add(10 * time.Minute), true, ""},
+		{50, now.Add(2 * time.Hour), false, ""},
+	} {
+		full, jobs := NoRoom(c.free, c.at)
+		if full != c.full || strings.Join(jobs, " ") != c.jobs {
+			t.Errorf("%d free at %s: %v %q", c.free, c.at.Sub(now), full, jobs)
+		}
+	}
+	old := filepath.Join(roomDir, "12.3")
+	if err := os.Chtimes(old, now.Add(-2*time.Hour), now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	recordFull("HTCJob8_1_slot1_2_PID6", 100)
+	if entries, _ := os.ReadDir(roomDir); len(entries) != 2 {
+		t.Errorf("left %v", entries)
 	}
 }

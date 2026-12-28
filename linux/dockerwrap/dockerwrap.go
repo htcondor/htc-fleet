@@ -93,6 +93,9 @@ type wrapper struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 	// converter makes the image of a .sif job; nil is convert.
 	converter func(ctx context.Context, j job) error
+	// full records that the disk is too full for the conversion of the
+	// image of the job in a container of this name; nil is recordFull.
+	full func(container string, need int64)
 }
 
 // Main runs a docker command for HTCondor, or refuses it.
@@ -174,6 +177,9 @@ func (w wrapper) create(args []string) int {
 		if _, ok := errors.AsType[refusal](converting); ok {
 			return report(converting)
 		}
+		if full, ok := errors.AsType[tooFull](converting); ok {
+			return w.leave(ctx, j, full)
+		}
 	}
 	// The startd evicts the job over the same fault, and then it runs
 	// elsewhere. Failing at once would put it on hold. A conversion that
@@ -197,6 +203,26 @@ func (w wrapper) create(args []string) int {
 		return code
 	}
 	return run(out[1:])
+}
+
+// leave records that the disk is too full for a job's conversion, and waits
+// for the startd to evict the job, as owner-probe then tells it to; the job
+// then runs elsewhere. It fails, which holds the job, if that does not come.
+func (w wrapper) leave(ctx context.Context, j job, full tooFull) int {
+	record := w.full
+	if record == nil {
+		record = recordFull
+	}
+	record(j.name, full.need)
+	for range 90 {
+		if !w.sleep(ctx, time.Second) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return 1
+	}
+	return report(full)
 }
 
 // redownload downloads a job's image again, as pull does, if it is gone:
@@ -363,6 +389,7 @@ func userOf(found map[string][]string) (string, string, error) {
 
 // job is what a job's container is made of.
 type job struct {
+	name                              string // of the container
 	image, sandbox, workdir, uid, gid string
 	cpuset, shares                    string // as the starter gave them, if it did
 	memory                            int64  // bytes; 0 for no limit
@@ -419,7 +446,7 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
-	j := job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
+	j := job{name: name, image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
 	for _, o := range []struct {
 		name    string
 		pattern *regexp.Regexp

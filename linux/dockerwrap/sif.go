@@ -56,9 +56,11 @@ import (
 // downloaded into the job's directory, through the Pelican cache, or without
 // it as HTCondor's plugin does; its blocks are given up as they are read.
 //
-// A bad image is refused, which holds the job. Running out of disk or
-// memory, Docker's failures and running out of time are failures; the job is
-// held unless the startd evicts it over a fault of the machine first.
+// A bad image is refused, which holds the job. Running out of memory,
+// Docker's failures and running out of time are failures; the job is held
+// unless the startd evicts it over a fault of the machine first. A disk too
+// full for the conversion is recorded, and the startd evicts the job; see
+// room.go.
 
 // Settings that tests change
 var (
@@ -72,6 +74,14 @@ var (
 	plugin = pelicanplugin.Plugin
 	// chown gives a download to the job's user.
 	chown = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
+	// freeSpace is the space free on the file system of a directory, or -1
+	// if that cannot be asked.
+	freeSpace = func(dir string) int64 {
+		if free, ok := sif2oci.Free(dir); ok {
+			return free
+		}
+		return -1
+	}
 )
 
 const (
@@ -176,7 +186,8 @@ func lock(name string) (func(), error) {
 
 // load runs "docker load" on what write writes. If write fails after
 // "docker load" took the archive, the images it named are removed. A
-// "docker load" that fails is a failure, whatever write returned.
+// "docker load" that fails is a failure, whatever write returned, unless
+// write found the disk too full.
 func load(ctx context.Context, tags []string, write func(io.Writer) error) error {
 	r, wr, err := os.Pipe()
 	if err != nil {
@@ -192,6 +203,12 @@ func load(ctx context.Context, tags []string, write func(io.Writer) error) error
 	werr := write(wr)
 	_ = wr.Close()
 	lerr := cmd.Wait()
+	if full, ok := errors.AsType[tooFull](werr); ok {
+		if lerr == nil {
+			removeTags(tags)
+		}
+		return full
+	}
 	if lerr != nil {
 		// What the conversion said may only be that "docker load" stopped
 		// reading.
@@ -229,10 +246,18 @@ func (w wrapper) convertFile(ctx context.Context, n sifimage.Name, name string, 
 		return err
 	}
 	shared := sharedName(n.SHA256)
-	return load(ctx, []string{name, shared}, func(out io.Writer) error {
+	err = load(ctx, []string{name, shared}, func(out io.Writer) error {
 		return w.runConversion(ctx, j, conversion{memory: memory, out: out,
 			args: []string{"--sha256", n.SHA256, "--tag", name, "--tag", shared, "--", n.File}})
 	})
+	if full, ok := errors.AsType[tooFull](err); ok {
+		var size int64
+		if fi, err := os.Lstat(filepath.Join(j.workdir, n.File)); err == nil {
+			size = fi.Size()
+		}
+		return full.withImage(size)
+	}
+	return err
 }
 
 // memoryFor is the memory to convert a file in the job's directory in, from
@@ -311,7 +336,7 @@ func (w wrapper) runConversion(ctx context.Context, j job, c conversion) error {
 	case code == 137 || code == -9 || oomKilled(name):
 		return failure("the conversion ran out of memory")
 	case code == sifimage.ExitNoRoom:
-		return failure("the disk is too full to convert the .sif image")
+		return tooFull{need: needed(said.String()), why: "the disk is too full to convert the .sif image"}
 	case code == sifimage.ExitNoOutput || code == 128+int(syscall.SIGPIPE) || code == -int(syscall.SIGPIPE):
 		return failure("the conversion's archive was not all read: " + lastLine(said.String()))
 	case code == 1:
@@ -388,10 +413,11 @@ func (w wrapper) confinementWithoutGPU() []string {
 // convertObject downloads an object into the job's directory, where it
 // counts against the job's disk, and converts it there.
 func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string, j job) error {
+	var size int64 // as the cache gives it
 	if o, ok := sifimage.Lookup(ctx, w.cacheSocket, n.Path); ok {
-		var st unix.Statfs_t
-		if unix.Statfs(j.workdir, &st) == nil && free(st) < 3*o.Size {
-			return failure("the disk is too full to download and convert the .sif image")
+		size = o.Size
+		if need, free := size+sif2oci.Need(layerPerByte*size), freeSpace(j.workdir); free >= 0 && free < need {
+			return tooFull{need: need, why: fmt.Sprintf("the disk is too full to download and convert the .sif image: it needs %d MiB free", inMiB(need))}
 		}
 	}
 	folder, err := os.MkdirTemp(lockDir, ".image-")
@@ -417,6 +443,9 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 				sums, err = sifimage.Hash(f)
 			}
 		}
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return tooFull{}.withImage(size)
 	}
 	if err != nil {
 		return failure("the .sif image could not be downloaded: " + err.Error())
@@ -446,9 +475,13 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 		args = append(args, "--punch")
 	}
 	tags := []string{name, shared}
-	return load(ctx, tags, func(out io.Writer) error {
+	err = load(ctx, tags, func(out io.Writer) error {
 		return w.runConversion(ctx, j, conversion{memory: memory, out: out, args: append(args, "--", base)})
 	})
+	if full, ok := errors.AsType[tooFull](err); ok {
+		return full.withImage(sums.Size)
+	}
+	return err
 }
 
 // fetchWithPlugin downloads a URL to a file with HTCondor's plugin, with
@@ -476,11 +509,6 @@ func fetchWithPlugin(ctx context.Context, url, folder, path string) error {
 // temporary directory of its own.
 func pluginEnv(folder string) []string {
 	return []string{"PATH=" + pluginPath, "HOME=" + folder, "TMPDIR=" + folder}
-}
-
-// free is the space that a file system has for those who are not root.
-func free(st unix.Statfs_t) int64 {
-	return int64(st.Bavail) * int64(st.Bsize) //nolint:gosec,unconvert // sizes of a file system; Bsize is int64 on Linux only
 }
 
 // CheckConversion converts a .sif file in a job's directory as a job's
