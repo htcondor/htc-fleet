@@ -20,6 +20,8 @@ import (
 	"net/netip"
 	"slices"
 	"syscall"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // conn is a netlink socket to the kernel's routing.
@@ -112,6 +114,82 @@ func routesOf(family byte) ([]Route, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// Ways are the routes that the kernel chooses, after its policy rules, for
+// what this machine sends to the internet: one for each of nets.Probes4,
+// each once. A probe that no route leads to, or that a route of another
+// kind than unicast refuses, adds none.
+func Ways() ([]Route, error) { return waysOf(nets.Probes4) }
+
+func waysOf(probes []netip.Addr) ([]Route, error) {
+	var out []Route
+	for _, p := range probes {
+		payload, err := ask("route to "+p.String(), rtmGetRoute, nets.RouteQuery(p), rtmNewRoute)
+		if err != nil {
+			return nil, err
+		}
+		if payload == nil {
+			continue
+		}
+		r, err := ParseRoute(payload)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(out, r.Equal) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// noRoute are the errors with which the kernel says that no route leads to
+// an address: none at all, or one that refuses it (unreachable, prohibit,
+// blackhole).
+var noRoute = []syscall.Errno{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, syscall.EINVAL, syscall.ESRCH}
+
+// ask sends a request that is not a dump and gives the payload of the
+// kernel's answer of answerType, or none if the kernel answers with one of
+// noRoute.
+func ask(what string, requestType uint16, request []byte, answerType uint16) ([]byte, error) {
+	c, err := dial()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	header := make([]byte, 16, 16+len(request))
+	binary.NativeEndian.PutUint32(header, uint32(16+len(request))) // #nosec G115 -- a small request
+	binary.NativeEndian.PutUint16(header[4:], requestType)
+	binary.NativeEndian.PutUint16(header[6:], nlmFRequest)
+	binary.NativeEndian.PutUint32(header[8:], 1)
+	if err := c.Send(append(header, request...)); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 1<<16)
+	for {
+		n, err := c.Recv(buf)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range Messages(buf[:n]) {
+			switch m.Type {
+			case nlmsgError:
+				if len(m.Payload) < 4 {
+					return nil, fmt.Errorf("asking for the %s: an error message of %d bytes is too short", what, len(m.Payload))
+				}
+				code := syscall.Errno(-int32(binary.NativeEndian.Uint32(m.Payload))) // #nosec G115 -- the kernel's errno
+				if code == 0 {
+					continue
+				}
+				if slices.Contains(noRoute, code) {
+					return nil, nil
+				}
+				return nil, fmt.Errorf("asking for the %s: %w", what, code)
+			case answerType:
+				return slices.Clone(m.Payload), nil
+			}
+		}
+	}
 }
 
 // Links are every interface, as the kernel has them now, by index.

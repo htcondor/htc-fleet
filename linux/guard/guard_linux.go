@@ -35,6 +35,7 @@ const (
 	rtmgrpLink       = 0x1
 	rtmgrpIPv4Ifaddr = 0x10
 	rtmgrpIPv4Route  = 0x40
+	rtmgrpIPv4Rule   = 0x80 // the policy rules, which choose the way out
 	nfnlgrpNftables  = 7
 )
 
@@ -110,7 +111,7 @@ type listener struct {
 func listen() (kernel, error) {
 	l := &listener{tables: -1, windows: -1}
 	var err error
-	if l.routes, err = subscribe(unix.NETLINK_ROUTE, rtmgrpLink|rtmgrpIPv4Ifaddr|rtmgrpIPv4Route); err != nil {
+	if l.routes, err = subscribe(unix.NETLINK_ROUTE, rtmgrpLink|rtmgrpIPv4Ifaddr|rtmgrpIPv4Route|rtmgrpIPv4Rule); err != nil {
 		return nil, err
 	}
 	tables, terr := subscribe(unix.NETLINK_NETFILTER, 1<<(nfnlgrpNftables-1))

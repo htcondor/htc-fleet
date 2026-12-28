@@ -148,7 +148,8 @@ route leads to one of the host's gateways, through the interface that the
 gateway is on: the kernel sends a packet for a
 network the host is directly on to its destination, not to a gateway, so it is
 refused, even on a network that the host joined a moment ago. The gateways are
-those of the default routes of the main routing table. Each way a route goes
+those of the routes that the kernel chooses, after its policy rules, for a
+handful of addresses across the internet. Each way a route goes
 is judged by its interface. A gateway reached through a tunnel (a
 point-to-point interface, a tun or tap interface such as ZeroTier's or
 OpenVPN's, WireGuard, GRE and the like), or through an interface `guard` does

@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 func message(kind uint16, payload []byte, flags uint16) []byte {
@@ -94,7 +96,7 @@ func table(x byte) opt            { return func(s *spec) { s.table = x } }
 func through(g string) hop        { return hop{g, lan} }
 
 func route(opts ...opt) []byte {
-	s := spec{kind: rtnUnicast, oif: lan, table: rtTableMain}
+	s := spec{kind: rtnUnicast, oif: lan, table: 254}
 	for _, o := range opts {
 		o(&s)
 	}
@@ -123,6 +125,31 @@ func route(opts ...opt) []byte {
 		attrs = append(attrs, attribute(rtaMultipath, hops)...)
 	}
 	return append([]byte{afInet, s.bits, 0, 0, s.table, 3, s.scope, s.kind, 0, 0, 0, 0}, attrs...)
+}
+
+// state is NetworkState of routes, where the kernel chooses as kernelChooses
+// says.
+func state(routes []Route, links map[int32]Link, farEnds []netip.Addr) Network {
+	return NetworkState(routes, kernelChooses(routes), links, farEnds)
+}
+
+// kernelChooses are the routes that a kernel with no policy rules but the
+// main table's chooses for nets.Probes4: for each, the route of the main
+// table with the longest prefix that holds it, if it is a unicast route.
+func kernelChooses(routes []Route) []Route {
+	var out []Route
+	for _, p := range nets.Probes4 {
+		best := -1
+		for i, r := range routes {
+			if r.Table == 254 && r.Destination.Contains(p) && (best < 0 || r.Destination.Bits() > routes[best].Destination.Bits()) {
+				best = i
+			}
+		}
+		if best >= 0 && routes[best].Kind == rtnUnicast && !slices.ContainsFunc(out, routes[best].Equal) {
+			out = append(out, routes[best])
+		}
+	}
+	return out
 }
 
 func parse(t *testing.T, payloads ...[]byte) []Route {
@@ -191,14 +218,14 @@ func TestTheStateOfTheNetwork(t *testing.T) {
 	found := parse(t, route(via("203.0.113.254")), route(dst("203.0.113.0", 24), scope(rtScopeLink)),
 		route(dst("198.51.100.7", 32), scope(rtScopeLink)), route(dst("128.104.0.0", 15), via("203.0.113.253")),
 		route(dst("203.0.113.1", 32), scope(254), kind(2))) // the machine's own address, in table local
-	n := NetworkState(found, interfaces(nil), nil)
+	n := state(found, interfaces(nil), nil)
 	equal(t, texts(n.Gateways), []string{"203.0.113.254"}, "only the default route leads out")
 	equal(t, texts(n.RefusedGateways), []string{"203.0.113.253", "203.0.113.254"})
 	equal(t, texts(n.Local), []string{"198.51.100.7/32", "203.0.113.0/24"})
 	if n.BareDefault || len(n.Tunnels) != 0 || len(n.Tunnelled) != 0 {
 		t.Errorf("tun0 has no route: %+v", n)
 	}
-	if !NetworkState(parse(t, route(scope(rtScopeLink))), interfaces(nil), nil).BareDefault {
+	if !state(parse(t, route(scope(rtScopeLink))), interfaces(nil), nil).BareDefault {
 		t.Error("a default route without a gateway")
 	}
 }
@@ -212,7 +239,7 @@ func TestAVPNsRoutes(t *testing.T) {
 		route(dst("128.105.82.0", 23), l, oif(vpn)), route(dst("3.22.113.166", 32), l, oif(vpn)),
 		route(dst("10.0.0.0", 8), l, oif(vpn)), route(dst("128.104.0.0", 16), via("10.8.0.1"), oif(vpn)),
 		route(dst("128.105.82.1", 32), l, oif(vpn)))
-	n := NetworkState(found, interfaces(nil), addrs("128.105.82.1"))
+	n := state(found, interfaces(nil), addrs("128.105.82.1"))
 	equal(t, texts(n.Gateways), []string{"192.168.86.1"}, "a gateway through the tunnel does not count")
 	equal(t, texts(n.RefusedGateways), []string{"10.8.0.1", "128.105.82.1", "192.168.86.1"})
 	equal(t, texts(n.Local), []string{"192.168.86.0/24"})
@@ -225,7 +252,7 @@ func TestAVPNsRoutes(t *testing.T) {
 
 func TestADefaultRouteThroughATunnelIsNotUsed(t *testing.T) {
 	for _, r := range [][]byte{route(scope(rtScopeLink), oif(vpn)), route(via("10.8.0.1"), oif(vpn))} {
-		n := NetworkState(parse(t, r), interfaces(nil), nil)
+		n := state(parse(t, r), interfaces(nil), nil)
 		if !n.BareDefault || len(n.Gateways) != 0 {
 			t.Errorf("%+v", n)
 		}
@@ -234,7 +261,7 @@ func TestADefaultRouteThroughATunnelIsNotUsed(t *testing.T) {
 
 func TestAGatewayAlsoReachedThroughATunnelDoesNotCount(t *testing.T) {
 	found := parse(t, route(via("10.8.0.1")), route(dst("128.104.0.0", 16), via("10.8.0.1"), oif(vpn)))
-	if n := NetworkState(found, interfaces(nil), nil); len(n.Gateways) != 0 {
+	if n := state(found, interfaces(nil), nil); len(n.Gateways) != 0 {
 		t.Errorf("%v", n.Gateways)
 	}
 }
@@ -242,7 +269,7 @@ func TestAGatewayAlsoReachedThroughATunnelDoesNotCount(t *testing.T) {
 func TestARouteThroughAKnownInterfaceThatIsNotPointToPointIsLocal(t *testing.T) {
 	for _, i := range []int32{lan, 7, lo} {
 		r := parse(t, route(dst("198.51.100.0", 24), scope(rtScopeLink), oif(i)))
-		equal(t, texts(NetworkState(r, interfaces(nil), nil).Local), []string{"198.51.100.0/24"}, i)
+		equal(t, texts(state(r, interfaces(nil), nil).Local), []string{"198.51.100.0/24"}, i)
 	}
 }
 
@@ -252,7 +279,7 @@ func TestAnInterfaceThatIsUnknownOrUnnamedIsATunnel(t *testing.T) {
 	for _, i := range []int32{0, 9} {
 		found := parse(t, route(via("203.0.113.254")), route(dst("198.51.100.0", 24), scope(rtScopeLink), oif(i)),
 			route(dst("128.104.0.0", 16), via("203.0.113.253"), oif(i)), route(via("203.0.113.252"), oif(i)))
-		n := NetworkState(found, interfaces(nil), nil)
+		n := state(found, interfaces(nil), nil)
 		equal(t, texts(n.Gateways), []string{"203.0.113.254"}, i)
 		equal(t, texts(n.Tunnelled), []string{"0.0.0.0/0", "128.104.0.0/16", "198.51.100.0/24"}, i)
 		if len(n.Local) != 0 || len(n.Tunnels) != 0 || !n.BareDefault {
@@ -271,7 +298,7 @@ func TestAnInterfaceThatIsUnknownOrUnnamedIsATunnel(t *testing.T) {
 func TestAMultipathRouteWithAHopThroughATunnel(t *testing.T) {
 	found := parse(t, route(via("192.168.86.1")),
 		route(dst("128.104.0.0", 16), multipath(through("192.168.86.1"), hop{"10.8.0.1", vpn}), oif(0)))
-	n := NetworkState(found, interfaces(nil), nil)
+	n := state(found, interfaces(nil), nil)
 	equal(t, texts(n.Gateways), []string{"192.168.86.1"})
 	equal(t, texts(n.RefusedGateways), []string{"10.8.0.1", "192.168.86.1"})
 	equal(t, texts(n.Tunnelled), []string{"128.104.0.0/16"})
@@ -282,17 +309,17 @@ func TestAMultipathRouteWithAHopThroughATunnel(t *testing.T) {
 	}
 	// Through the LAN alone, it is an ordinary route, and as a default
 	// route, both of its gateways lead out.
-	n = NetworkState(parse(t, route(dst("128.104.0.0", 16), multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))),
+	n = state(parse(t, route(dst("128.104.0.0", 16), multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))),
 		interfaces(nil), nil)
 	if len(n.Gateways) != 0 || len(n.Tunnelled) != 0 || len(n.Multipath) != 0 {
 		t.Errorf("%+v", n)
 	}
-	n = NetworkState(parse(t, route(multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))), interfaces(nil), nil)
+	n = state(parse(t, route(multipath(through("192.168.86.1"), through("192.168.86.2")), oif(0))), interfaces(nil), nil)
 	equal(t, texts(n.Gateways), []string{"192.168.86.1", "192.168.86.2"})
 }
 
 func TestAMultipathDefaultWithAHopThroughATunnel(t *testing.T) {
-	n := NetworkState(parse(t, route(multipath(through("192.168.86.1"), hop{"10.8.0.1", vpn}), oif(0))), interfaces(nil), nil)
+	n := state(parse(t, route(multipath(through("192.168.86.1"), hop{"10.8.0.1", vpn}), oif(0))), interfaces(nil), nil)
 	if !n.BareDefault {
 		t.Error("not bare")
 	}
@@ -303,12 +330,12 @@ func TestAMultipathDefaultWithAHopThroughATunnel(t *testing.T) {
 func TestAFarEndIsNeverAGateway(t *testing.T) {
 	// The window before a route through the far end is added, and a tunnel
 	// used only by a multipath route
-	n := NetworkState(parse(t, route(via("192.168.86.1"))), interfaces(nil), addrs("128.105.82.1"))
+	n := state(parse(t, route(via("192.168.86.1"))), interfaces(nil), addrs("128.105.82.1"))
 	equal(t, texts(n.Gateways), []string{"192.168.86.1"})
 	if !slices.Contains(n.RefusedGateways, netip.MustParseAddr("128.105.82.1")) {
 		t.Error("the far end is not refused")
 	}
-	n = NetworkState(parse(t, route(via("128.105.82.1"))), interfaces(nil), addrs("128.105.82.1"))
+	n = state(parse(t, route(via("128.105.82.1"))), interfaces(nil), addrs("128.105.82.1"))
 	if len(n.Gateways) != 0 {
 		t.Error("not even through the LAN")
 	}
@@ -333,31 +360,32 @@ func TestAVPNOnATapInterfaceIsNoWayOut(t *testing.T) {
 	links := interfaces(map[int32]Link{12: {"tap0", 0x1043, "tun"}})
 	found := parse(t, route(dst("0.0.0.0", 1), via("10.8.0.1"), oif(12)), route(dst("128.0.0.0", 1), via("10.8.0.1"), oif(12)),
 		route(dst("10.8.0.0", 24), scope(rtScopeLink), oif(12)), route(via("192.168.1.1")), route(dst("192.168.1.0", 24), scope(rtScopeLink)))
-	n := NetworkState(found, links, nil)
-	if !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+	n := state(found, links, nil)
+	if len(n.Nexthops) != 0 {
 		t.Error(n.Nexthops)
 	}
 	equal(t, texts(n.Tunnelled), []string{"0.0.0.0/1", "10.8.0.0/24", "128.0.0.0/1"})
 	equal(t, n.Tunnels, []string{"tap0"})
 	equal(t, texts(n.Local), []string{"192.168.1.0/24"})
 	// As a default route of its own, ahead of the LAN's
-	n = NetworkState(parse(t, route(via("10.8.0.1"), oif(12)), route(via("192.168.1.1"))), links, nil)
-	if !n.BareDefault || !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+	n = state(parse(t, route(via("10.8.0.1"), oif(12)), route(via("192.168.1.1"))), links, nil)
+	if !n.BareDefault || len(n.Nexthops) != 0 {
 		t.Errorf("%+v", n)
 	}
-	// One whose interface cannot be told from hardware is still no way out
-	// but through a default route.
+	// One whose interface cannot be told from hardware is taken for it.
 	links[12] = Link{"tap0", 0x1043, ""}
-	n = NetworkState(found, links, nil)
-	if !slices.Equal(n.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}) {
+	n = state(found, links, nil)
+	if !slices.Equal(n.Nexthops, []Nexthop{{"tap0", netip.MustParseAddr("10.8.0.1")}}) {
 		t.Error(n.Nexthops)
 	}
 }
 
-func TestOnlyTheMainTablesDefaultRoutesLeadOut(t *testing.T) {
-	found := parse(t, route(via("192.168.1.1")), route(via("192.168.1.2"), table(100)), route(via("192.168.1.3"), kind(6)),
+func TestOnlyTheRoutesTheKernelChoosesLeadOut(t *testing.T) {
+	// Without policy rules, of the main table's routes, a default route of
+	// another table and other routes' gateways do not lead out.
+	found := parse(t, route(via("192.168.1.1")), route(via("192.168.1.2"), table(100)), route(via("192.168.1.3"), kind(6), table(101)),
 		route(dst("128.104.0.0", 16), via("192.168.1.4")))
-	n := NetworkState(found, interfaces(nil), nil)
+	n := state(found, interfaces(nil), nil)
 	equal(t, texts(n.Gateways), []string{"192.168.1.1"})
 	equal(t, texts(n.RefusedGateways), []string{"192.168.1.1", "192.168.1.2", "192.168.1.3", "192.168.1.4"})
 	// A table above 255 is in RTA_TABLE.
@@ -365,8 +393,53 @@ func TestOnlyTheMainTablesDefaultRoutesLeadOut(t *testing.T) {
 	if r := parse(t, big)[0]; r.Table != 1000 {
 		t.Error(r.Table)
 	}
-	if n := NetworkState(parse(t, big), interfaces(nil), nil); len(n.Gateways) != 0 {
-		t.Error(n.Gateways)
+	links := interfaces(map[int32]Link{3: {"eth0", 0x1043, ""}, 10: {"wg0", 0x91, "wireguard"}, 12: {"tap0", 0x1043, "tun"}})
+	for _, c := range []struct {
+		name         string
+		routes, ways [][]byte
+		want         []string
+	}{
+		// Docker Desktop's VM: no default route in the main table; a policy
+		// rule leads to table 2's
+		{"a default route of another table", [][]byte{route(dst("192.168.65.0", 24), scope(rtScopeLink), oif(3)),
+			route(via("192.168.65.1"), oif(3), table(2))}, [][]byte{route(via("192.168.65.1"), oif(3), table(2))}, []string{"192.168.65.1"}},
+		// wg-quick: everything without its mark goes to table 51820, the
+		// main table's default route is passed over
+		{"wg-quick", [][]byte{route(via("192.168.1.1")), append(route(scope(rtScopeLink), oif(10), table(252)),
+			attribute(rtaTable, binary.NativeEndian.AppendUint32(nil, 51820))...)},
+			[][]byte{append(route(scope(rtScopeLink), oif(10), table(252)), attribute(rtaTable, binary.NativeEndian.AppendUint32(nil, 51820))...)}, nil},
+		// NetworkManager's full-tunnel VPN, its default route ahead of the
+		// LAN's
+		{"a full tunnel", [][]byte{route(via("10.8.0.1"), oif(vpn)), route(via("192.168.1.1"))},
+			[][]byte{route(via("10.8.0.1"), oif(vpn))}, nil},
+		{"0.0.0.0/1 and 128.0.0.0/1", [][]byte{route(dst("0.0.0.0", 1), scope(rtScopeLink), oif(vpn)),
+			route(dst("128.0.0.0", 1), scope(rtScopeLink), oif(vpn)), route(via("192.168.1.1"))},
+			[][]byte{route(dst("0.0.0.0", 1), scope(rtScopeLink), oif(vpn)), route(dst("128.0.0.0", 1), scope(rtScopeLink), oif(vpn))}, nil},
+		{"a tap VPN", [][]byte{route(via("10.8.0.1"), oif(12)), route(via("192.168.1.1"))}, [][]byte{route(via("10.8.0.1"), oif(12))}, nil},
+		{"a route that refuses", [][]byte{route(via("192.168.1.1"))}, [][]byte{route(kind(6))}, nil},
+	} {
+		n := NetworkState(parse(t, c.routes...), parse(t, c.ways...), links, nil)
+		equal(t, texts(n.Gateways), c.want, c.name)
+	}
+}
+
+func TestTheRoutesTheKernelChooses(t *testing.T) {
+	answer := message(rtmNewRoute, route(via("192.168.65.1"), table(2)), 0)
+	answering(t, answer)
+	ways, err := waysOf(nets.Probes4)
+	if err != nil || len(ways) != 1 || ways[0].Table != 2 || !slices.Equal(texts(ways[0].Gateways()), []string{"192.168.65.1"}) {
+		t.Errorf("%+v, %v", ways, err)
+	}
+	// No route, or one that refuses
+	for _, code := range []syscall.Errno{syscall.ENETUNREACH, syscall.EACCES, syscall.EINVAL} {
+		answering(t, message(nlmsgError, binary.NativeEndian.AppendUint32(nil, uint32(-int32(code))), 0)) // #nosec G115 -- an errno
+		if ways, err := waysOf(nets.Probes4); err != nil || len(ways) != 0 {
+			t.Errorf("%v: %+v, %v", code, ways, err)
+		}
+	}
+	answering(t, message(nlmsgError, binary.NativeEndian.AppendUint32(nil, uint32(0x100000000-1)), 0))
+	if _, err := waysOf(nets.Probes4); !errors.Is(err, syscall.EPERM) {
+		t.Error(err)
 	}
 }
 
@@ -529,7 +602,8 @@ func (c rulesCase) state(t *testing.T) (*State, []string, error) {
 	if !c.noDefault {
 		found = append(found, route(via("203.0.113.254")))
 	}
-	s, err := NewState(pool, parse(t, found...), interfaces(c.links), c.broker, addrs(c.farEnds...), nil)
+	routes := parse(t, found...)
+	s, err := NewState(pool, routes, kernelChooses(routes), interfaces(c.links), c.broker, addrs(c.farEnds...), nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -689,8 +763,8 @@ func TestAPointToPointInterfaceWithoutRoutesChangesNothing(t *testing.T) {
 }
 
 func TestAGatewayIsMatchedWithItsInterface(t *testing.T) {
-	_, lines := rules(t, rulesCase{links: map[int32]Link{13: {"eth1", 0x2 | 0x1, ""}},
-		found: [][]byte{route(via("203.0.113.253"), oif(13)), route(via("203.0.113.254"), oif(13))}})
+	_, lines := rules(t, rulesCase{links: map[int32]Link{13: {"eth1", 0x2 | 0x1, ""}}, noDefault: true,
+		found: [][]byte{route(multipath(hop{"203.0.113.253", 13}, hop{"203.0.113.254", 13}, through("203.0.113.254")), oif(0))}})
 	for _, l := range []string{`elements = { "eth1" . 203.0.113.253, "eth1" . 203.0.113.254, "lan0" . 203.0.113.254 }`,
 		"oifname . rt ip nexthop @gateways accept", "oifname . ip daddr @gateways reject with icmp admin-prohibited"} {
 		if !slices.Contains(lines, l) {
@@ -699,7 +773,7 @@ func TestAGatewayIsMatchedWithItsInterface(t *testing.T) {
 	}
 	// A name the rules may not hold is left out, so its gateway is no way out.
 	s, _ := rules(t, rulesCase{links: map[int32]Link{12: {`e "x`, 0x2 | 0x1, ""}}, found: [][]byte{route(via("203.0.113.253"), oif(12))}})
-	if !slices.Equal(s.Nexthops, []Nexthop{{"lan0", netip.MustParseAddr("203.0.113.254")}}) {
+	if len(s.Nexthops) != 0 {
 		t.Error(s.Nexthops)
 	}
 }
@@ -848,7 +922,7 @@ func TestTheBrokersNameAndPort(t *testing.T) {
 		t.Error(b)
 	}
 	settings(t, nil)
-	if _, err := NewState(nil, nil, nil, Broker{Error: "the broker wss://x:99999 has no host or port"}, nil, nil); err == nil {
+	if _, err := NewState(nil, nil, nil, nil, Broker{Error: "the broker wss://x:99999 has no host or port"}, nil, nil); err == nil {
 		t.Error("a broker that cannot be told")
 	}
 }
@@ -866,7 +940,7 @@ func TestMissingSettingsStopTheRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := parse(t, route(via("203.0.113.254")))
-	if s, err := NewState(nil, found, interfaces(nil), Broker{}, nil, nil); err == nil {
+	if s, err := NewState(nil, found, kernelChooses(found), interfaces(nil), Broker{}, nil, nil); err == nil {
 		t.Error("rules without BLOCK_NETS:", s.Blocked())
 	}
 	if len(Setting("BLOCK_NETS")) != 0 {
@@ -953,7 +1027,7 @@ func windowsRules(t *testing.T, w *WindowsReport) (*State, string) {
 	t.Helper()
 	settings(t, nil)
 	found := parse(t, route(via("172.28.0.1")), route(dst("172.28.0.0", 20), scope(253)))
-	s, err := NewState(addrs("203.0.113.50"), found, interfaces(nil), Broker{443, addrs("198.51.100.9", "128.104.10.7"), ""}, nil, w)
+	s, err := NewState(addrs("203.0.113.50"), found, kernelChooses(found), interfaces(nil), Broker{443, addrs("198.51.100.9", "128.104.10.7"), ""}, nil, w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,8 +1097,8 @@ table inet htc_ep {
         auto-merge
         elements = { 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, 168.63.129.16/32 }
     }
-    # The gateways of the main table's default routes, not through a tunnel, with the
-    # interface they lead out of
+    # The gateways of the routes the kernel chooses for the internet, not through a
+    # tunnel, with the interface they lead out of
     set gateways {
         type ifname . ipv4_addr
         elements = { "lan0" . 203.0.113.254 }

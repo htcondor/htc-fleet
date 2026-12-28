@@ -47,13 +47,14 @@ addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
 `HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53 where
 they are on the machine itself, or reached through the way out that is
 described next. Jobs
-reach the internet only through a gateway of a default route of the main
-routing table, reached through network hardware or a bridge, bond, VLAN,
+reach the internet only through a gateway of the route that the kernel
+chooses for it, after its policy rules (as for addresses such as 1.1.1.1),
+reached through network hardware or a bridge, bond, VLAN,
 macvlan, ipvlan or veth interface: never through a point-to-point interface,
 nor a tun or tap interface (as ZeroTier and OpenVPN use), WireGuard, or any
 other kind of tunnel. A gateway that only other routes name, such as a VPN's,
-leads nowhere, and where no default route has such a gateway, jobs reach
-nothing. IPsec by policy is not recognised: traffic it takes from the LAN's
+leads nowhere, and where the route chosen has no such gateway, as with a
+full-tunnel VPN or wg-quick, jobs reach nothing. IPsec by policy is not recognised: traffic it takes from the LAN's
 gateway is reached. With `nat`, a machine takes no jobs while it has no way
 out, or while every name server it has is reached only through a tunnel, as
 Tailscale's or a split-tunnel VPN's are.

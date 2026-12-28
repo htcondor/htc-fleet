@@ -48,7 +48,6 @@ const (
 	rtaTable      = 15
 	rtnUnicast    = 1
 	rtScopeLink   = 253
-	rtTableMain   = 254
 	iflaIfname    = 3
 	iflaLinkinfo  = 18
 	iflaInfoKind  = 1
@@ -121,6 +120,11 @@ type Route struct {
 	Kind, Scope uint8
 	Table       uint32
 	Hops        []Hop
+}
+
+// Equal is whether two routes are the same.
+func (r Route) Equal(o Route) bool {
+	return r.Destination == o.Destination && r.Kind == o.Kind && r.Scope == o.Scope && r.Table == o.Table && slices.Equal(r.Hops, o.Hops)
 }
 
 // Gateways are the gateways of the ways a route goes.
@@ -288,9 +292,10 @@ type Network struct {
 	// Gateways are the addresses of Nexthops.
 	Gateways []netip.Addr
 	// Nexthops are the gateways that jobs may leave through: those of the
-	// default routes of the main routing table, reached through an
-	// interface that is not a tunnel and whose name the rules may hold, and
-	// neither reached through a tunnel too nor a far end.
+	// routes that the kernel chooses for the internet, after its policy
+	// rules, reached through an interface that is not a tunnel and whose
+	// name the rules may hold, and neither reached through a tunnel too nor
+	// a far end.
 	Nexthops []Nexthop
 	// RefusedGateways are every gateway, and the far ends of point-to-point
 	// addresses.
@@ -330,37 +335,52 @@ func multicastNet(p netip.Prefix) bool {
 	return first.IsMulticast() && netip.AddrFrom16(last).IsMulticast()
 }
 
+// wayOut are the gateways of the unicast routes of ways, with the interfaces
+// they are reached through, other than tunnels.
+func wayOut(ways []Route, links map[int32]Link) map[Nexthop]bool {
+	out := map[Nexthop]bool{}
+	for _, r := range ways {
+		for _, h := range r.Hops {
+			if r.Kind == rtnUnicast && h.Gateway.IsValid() && !Tunnel(links, h.Index) {
+				out[Nexthop{links[h.Index].Name, h.Gateway}] = true
+			}
+		}
+	}
+	return out
+}
+
 // NetworkState works out what the rules need of this machine's routes,
-// interfaces and the far ends of its point-to-point addresses. Each way a
-// route goes is judged by its interface, which Tunnel decides on. Only the
-// default routes of the main table lead out: a gateway that another route
-// names, such as one that a VPN on the LAN adds, does not.
-func NetworkState(routes []Route, links map[int32]Link, farEnds []netip.Addr) Network {
+// interfaces and the far ends of its point-to-point addresses. ways are the
+// routes that the kernel chooses for the internet, as Ways finds them. Each
+// way a route goes is judged by its interface, which Tunnel decides on. Only
+// the gateways of ways lead out: a gateway that another route names, such
+// as one that a VPN on the LAN adds, does not, nor does one of a default
+// route that the policy rules pass over, as wg-quick's do.
+func NetworkState(routes, ways []Route, links map[int32]Link, farEnds []netip.Addr) Network {
 	ends := map[netip.Addr]bool{}
 	refused := map[netip.Addr]bool{}
 	for _, e := range farEnds {
 		ends[e], refused[e] = true, true
 	}
 	tunnel := func(i int32) bool { return Tunnel(links, i) }
-	out, through := map[Nexthop]bool{}, map[netip.Addr]bool{}
+	through := map[netip.Addr]bool{}
 	local, tunnelled, multipath := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
 	used := map[string]bool{}
 	var n Network
-	for _, r := range routes {
-		d := r.Destination
-		leads := r.Kind == rtnUnicast && r.Table == rtTableMain && d.Bits() == 0
+	out := wayOut(ways, links)
+	for _, r := range slices.Concat(routes, ways) {
 		for _, h := range r.Hops {
 			if !h.Gateway.IsValid() {
 				continue
 			}
 			refused[h.Gateway] = true
-			switch {
-			case tunnel(h.Index):
+			if tunnel(h.Index) {
 				through[h.Gateway] = true
-			case leads:
-				out[Nexthop{links[h.Index].Name, h.Gateway}] = true
 			}
 		}
+	}
+	for _, r := range routes {
+		d := r.Destination
 		if r.Kind != rtnUnicast {
 			continue
 		}

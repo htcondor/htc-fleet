@@ -141,6 +141,21 @@ try "job to a neighbour on the new network" no job 198.51.100.50 80
 ip route replace default via 203.0.113.254
 within 20 reaches 192.0.2.80 80 || fail "back to the first router"
 
+echo "A default route in another table, which a policy rule leads to, as on Docker Desktop's VM"
+ip route del default via 203.0.113.254
+ip route add default via 203.0.113.254 table 2
+ip rule add pref 33066 lookup 2
+if within 20 reaches 192.0.2.80 80; then pass "job to the internet through the other table"; else fail "job to the internet through the other table: $(cat /run/htc-ep/guard)"; fi
+grep -q '^Gateways = "203.0.113.254"$' /run/htc-ep/guard && pass "the report names its gateway" || fail "the report names its gateway: $(cat /run/htc-ep/guard)"
+echo "A policy rule that sends all but marked traffic to a table of its own, as wg-quick's does"
+ip route add default dev dummy0 table 51820
+ip rule add pref 32000 not fwmark 0xca6c lookup 51820
+if within 50 grep -q '^Gateways = ""$' /run/htc-ep/guard; then pass "the report names no gateway"; else fail "the report names no gateway: $(cat /run/htc-ep/guard)"; fi
+ip rule del pref 32000; ip route del default dev dummy0 table 51820
+ip rule del pref 33066; ip route del default via 203.0.113.254 table 2
+ip route add default via 203.0.113.254
+within 20 reaches 192.0.2.80 80 || fail "back to the main table's default route"
+
 echo "Rules that something else removes"
 comment=$(loaded)
 checked || fail "the guard checks the table"
@@ -282,7 +297,8 @@ if ip tuntap add tap0 mode tap 2>/dev/null; then
     ip route add 0.0.0.0/1 via 10.8.0.1 dev tap0 onlink; ip route add 128.0.0.0/1 via 10.8.0.1 dev tap0 onlink
     configure 192.0.2.80 "" ""
     rules=$(/files/firewall --print)
-    [[ $rules != *'"tap0"'* && $rules == *'"lan0" . 203.0.113.254'* ]] && pass "the tap interface's gateway is no way out" ||
+    # Its routes take the internet's traffic, so there is no way out at all.
+    [[ $rules != *'"tap0"'* && $rules != *'"lan0" . 203.0.113.254'* ]] && pass "the tap interface's gateway is no way out" ||
         fail "the tap interface's gateway is no way out: $rules"
     blocked=$(/files/firewall --blocked)
     [[ ,$blocked, == *,0.0.0.0/1,* && ,$blocked, == *,128.0.0.0/1,* ]] && pass "the networks through the tap interface are reported" ||

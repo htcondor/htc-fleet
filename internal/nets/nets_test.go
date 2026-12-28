@@ -14,7 +14,12 @@
 
 package nets
 
-import "testing"
+import (
+	"encoding/binary"
+	"net/netip"
+	"slices"
+	"testing"
+)
 
 func TestParse(t *testing.T) {
 	got, err := Parse("10.1.2.3/8,,192.168.1.1,2001:db8::1/32")
@@ -33,6 +38,28 @@ func TestWayOutKinds(t *testing.T) {
 		"tun": false, "wireguard": false, "gre": false, "gretap": false, "vxlan": false, "ipip": false, "something new": false} {
 		if WayOutKind(kind) != want {
 			t.Errorf("%q: %v", kind, !want)
+		}
+	}
+}
+
+func TestRouteQuery(t *testing.T) {
+	q := RouteQuery(netip.MustParseAddr("1.1.1.1"))
+	if len(q) != 20 || q[0] != afInet || q[1] != 32 || binary.NativeEndian.Uint32(q[8:]) != rtmFFibMatch ||
+		binary.NativeEndian.Uint16(q[12:]) != 8 || binary.NativeEndian.Uint16(q[14:]) != rtaDst || !slices.Equal(q[16:], []byte{1, 1, 1, 1}) {
+		t.Errorf("%v", q)
+	}
+	q = RouteQuery(netip.MustParseAddr("2400::1"))
+	if len(q) != 32 || q[0] != afInet6 || q[1] != 128 || binary.NativeEndian.Uint16(q[12:]) != 20 {
+		t.Errorf("%v", q)
+	}
+	for _, a := range Probes4 {
+		if !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() {
+			t.Errorf("%v", a)
+		}
+	}
+	for _, a := range Probes6 {
+		if !a.Is6() || !netip.MustParsePrefix("2000::/3").Contains(a) {
+			t.Errorf("%v", a)
 		}
 	}
 }

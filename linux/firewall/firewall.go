@@ -29,8 +29,8 @@
 //
 // The rules decide each packet as it comes, without a list of this machine's
 // networks: a packet from the jobs or the execution point is let out only if
-// the route it takes leads to a gateway of one of the default routes of the
-// main routing table, through the interface it is on. A packet for a network
+// the route it takes leads to a gateway of a route that the kernel chooses,
+// after its policy rules, for the internet, through the interface it is on. A packet for a network
 // the machine is directly on goes to its destination itself, not to a
 // gateway, and is refused, even when the machine joined that network a moment
 // ago; so is one that another route sends to another gateway. A gateway
@@ -114,12 +114,13 @@ type State struct {
 }
 
 // NewState works out the rules' state from the pool's addresses, the
-// machine's routes, interfaces and the far ends of its point-to-point
-// addresses, the broker and, in WSL, Windows' report; it reads the settings
-// and the name servers. Settings that cannot be read are an error.
-func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
+// machine's routes, the routes the kernel chooses for the internet,
+// interfaces and the far ends of its point-to-point addresses, the broker
+// and, in WSL, Windows' report; it reads the settings and the name servers.
+// Settings that cannot be read are an error.
+func NewState(pool []netip.Addr, routes, ways []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
 	windows *WindowsReport) (*State, error) {
-	s := &State{Network: NetworkState(routes, links, farEnds)}
+	s := &State{Network: NetworkState(routes, ways, links, farEnds)}
 	found := map[netip.Addr]bool{}
 	for _, a := range pool {
 		found[a] = true
@@ -323,8 +324,8 @@ table inet %s {
         auto-merge
         elements = { %s }
     }
-    # The gateways of the main table's default routes, not through a tunnel, with the
-    # interface they lead out of
+    # The gateways of the routes the kernel chooses for the internet, not through a
+    # tunnel, with the interface they lead out of
     set gateways {
         type ifname . ipv4_addr
         %s
@@ -369,6 +370,10 @@ func Current(pool []netip.Addr, broker Broker) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	ways, err := Ways()
+	if err != nil {
+		return nil, err
+	}
 	links, err := Links()
 	if err != nil {
 		return nil, err
@@ -381,7 +386,7 @@ func Current(pool []netip.Addr, broker Broker) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewState(pool, routes, links, broker, peers, windows)
+	return NewState(pool, routes, ways, links, broker, peers, windows)
 }
 
 // Nonce is a new nonce for the table's comment.
