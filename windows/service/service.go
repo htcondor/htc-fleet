@@ -37,9 +37,13 @@ type Platform interface {
 	Prepare(ctx context.Context, s *wsl.Settings, step func(string)) (vmStale bool, err error)
 	// Link starts the link. It ends when ctx ends.
 	Link(ctx context.Context) (Conn, error)
-	// Restart stops the distribution, or the whole virtual machine when
-	// vm is true, so that it starts again with its new settings.
-	Restart(ctx context.Context, vm bool) error
+	// Restart stops the distribution, and WSL's virtual machine too when vm
+	// is true, so that it starts again with its new settings. It says
+	// whether it knows that the virtual machine stopped.
+	Restart(ctx context.Context, vm bool) (vmStopped bool, err error)
+	// VMCurrent records that WSL's virtual machine has restarted since its
+	// settings changed.
+	VMCurrent() error
 	// Places are where the settings are.
 	Places() wsl.Places
 	// Owner is who uses the PC now.
@@ -133,8 +137,9 @@ type restartRequest struct {
 
 // restartResult is what came of a restartRequest.
 type restartResult struct {
-	err    error // why the distribution was not restarted
-	failed error // why the service's last try to run the distribution failed, before the restart
+	err       error // why the distribution was not restarted
+	vmStopped bool  // WSL's virtual machine is known to have stopped
+	failed    error // why the service's last try to run the distribution failed, before the restart
 }
 
 // maxBacklog is how many log lines wait for the link.
@@ -585,11 +590,17 @@ func (s *Service) onState(ctx context.Context, c *linkConn, settings *wsl.Settin
 	s.logf("restarting %s for its new settings", what)
 	s.setStep("restarting " + what + " for its new settings")
 	s.detach(c)
-	if err := s.P.Restart(ctx, vmStale); err != nil {
+	if _, err := s.P.Restart(ctx, vmStale); err != nil {
 		s.reattach(c)
 		s.setStep("")
 		s.logf("restarting %s: %v", what, err)
 		return false
+	}
+	if vmStale {
+		// WSL stops the idle machine, which the service cannot see.
+		if err := s.P.VMCurrent(); err != nil {
+			s.logf("%v", err)
+		}
 	}
 	s.mu.Lock()
 	s.vmStale = s.vmStale && !vmStale
@@ -620,19 +631,22 @@ func (s *Service) forceRestart(ctx context.Context, req restartRequest, c *linkC
 	// restart empties.
 	s.logNext("restarting %s: asked by %s", what, req.by)
 	s.detach(c)
-	err := s.P.Restart(ctx, req.vm)
+	vmStopped, err := s.P.Restart(ctx, req.vm)
 	if err != nil {
 		s.reattach(c)
 		s.logf("restarting %s: %v", what, err)
 		req.done <- restartResult{err: fmt.Errorf("restarting %s: %w", what, err)}
 		return false
 	}
-	if req.vm {
+	if vmStopped {
+		if verr := s.P.VMCurrent(); verr != nil {
+			s.logf("%v", verr)
+		}
 		s.mu.Lock()
 		s.vmStale = false
 		s.mu.Unlock()
 	}
-	req.done <- restartResult{failed: failed}
+	req.done <- restartResult{vmStopped: vmStopped, failed: failed}
 	return true
 }
 

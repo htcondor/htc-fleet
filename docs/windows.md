@@ -95,7 +95,10 @@ administrator sets `ZYGOTE_WSL_USERS_MAY_PAUSE = False`; then only
 administrators may pause and resume. Administrators may run all of them, and
 only they may restart.
 
-Once a restart has begun, it completes even if you stop the command.
+`htc-wsl restart -vm` also restarts WSL's virtual machine. It waits for WSL to
+stop the idle machine, `ZYGOTE_WSL_VM_IDLE_TIMEOUT` and 15 seconds (75 seconds
+by default), and cannot see whether it did. Once a restart has begun, it
+completes even if you stop the command.
 
 ## Uninstall
 

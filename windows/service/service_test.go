@@ -59,8 +59,10 @@ type fake struct {
 	hold       chan struct{} // Prepare waits on it
 	preparing  bool          // Prepare waits on hold
 	restartErr error         // what Restart returns
+	vmShutdown bool          // Restart shuts the virtual machine down, and says so
 	holdStop   chan struct{} // Restart waits on it
 	stopping   bool          // Restart waits on holdStop
+	vmCurrent  int           // VMCurrent calls
 }
 
 type fakeConn struct {
@@ -195,7 +197,7 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 // Restart stops the distribution, as wsl --terminate would. The link goes on
 // as a wsl.exe does that has not noticed yet: it sends the state of the
 // stopped distribution until the service closes it.
-func (f *fake) Restart(_ context.Context, vm bool) error {
+func (f *fake) Restart(_ context.Context, vm bool) (bool, error) {
 	f.mu.Lock()
 	hold := f.holdStop
 	f.stopping = hold != nil
@@ -208,12 +210,17 @@ func (f *fake) Restart(_ context.Context, vm bool) error {
 	f.stopping = false
 	f.restarts = append(f.restarts, vm)
 	if f.restartErr != nil {
-		return f.restartErr
+		return false, f.restartErr
 	}
 	f.stopped = true
-	if vm {
-		f.vmStale = false
-	}
+	return vm && f.vmShutdown, nil
+}
+
+func (f *fake) VMCurrent() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vmStale = false
+	f.vmCurrent++
 	return nil
 }
 
@@ -1070,20 +1077,44 @@ func TestServiceForcedRestart(t *testing.T) {
 	eventually(t, "the log in the distribution",
 		fileHas(filepath.Join(f.lp.Run, "log"), `restarting the distribution: asked by PC\it`))
 
+	// WSL stops the idle machine, which the service cannot see.
+	f.get(func() { f.vmStale = true })
 	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
 	lines, code = admin.send(restart(t, "-vm"))
-	if code != "0" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "idle for 1m0s") }) {
+	if code != "0" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "idle for 1m0s") }) ||
+		!strings.Contains(lines[len(lines)-1], "whether it did cannot be seen from here") {
 		t.Errorf("restart -vm: %s %q", code, lines)
 	}
-	eventually(t, "the third link", f.linksAtLeast(3))
-	f.get(func() {
-		if !slices.Equal(f.restarts, []bool{false, true}) {
-			t.Errorf("restarts = %v", f.restarts)
-		}
-	})
 	if !strings.Contains(logs.String(), `restarting the distribution and WSL's virtual machine: asked by PC\it`) {
 		t.Errorf("log:\n%s", logs)
 	}
+	// The virtual machine still counts as stale, so the service restarts it
+	// for its settings, once no jobs run.
+	eventually(t, "the restart for the settings", func() bool {
+		n := 0
+		f.get(func() { n = len(f.restarts) })
+		return n >= 3
+	})
+	f.get(func() {
+		if !slices.Equal(f.restarts[:3], []bool{false, true, true}) || f.vmStale {
+			t.Errorf("restarts = %v, vmStale = %v", f.restarts, f.vmStale)
+		}
+	})
+
+	// A shutdown is seen.
+	eventually(t, "the link", statusHas(s, "Jobs running: 0"))
+	current := 0
+	f.get(func() { f.vmShutdown, current = true, f.vmCurrent })
+	lines, code = admin.send(restart(t, "-vm"))
+	if code != "0" || !strings.HasPrefix(lines[len(lines)-1], "Stopped the distribution and WSL's virtual machine; ") {
+		t.Errorf("restart -vm with a shutdown: %s %q", code, lines)
+	}
+	f.get(func() {
+		if f.vmCurrent != current+1 {
+			t.Errorf("VMCurrent called %d times, after %d", f.vmCurrent, current)
+		}
+	})
+
 	// It is no problem of the link's.
 	eventually(t, "the distribution", statusHas(s, "Distribution: running"))
 	if strings.Contains(logs.String(), "link: ") || strings.Contains(strings.Join(s.status(), "\n"), "Problem: ") {

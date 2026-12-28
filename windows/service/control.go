@@ -191,7 +191,8 @@ htc-zygote is stuck; Windows keeps running. htc-zygote restarts with the
 distribution, and the containers that run in it stop. Only administrators
 may, in a terminal started with Run as administrator.
 
-  -vm     also restart WSL's virtual machine, which only htc-fleet uses
+  -vm     also restart WSL's virtual machine, which only htc-fleet uses;
+          this waits for WSL to stop the idle machine
   -force  restart even though jobs run, or may, which stops them
 `
 
@@ -279,6 +280,10 @@ func (s *Service) restartCommand(ctx context.Context, c Client, settings *wsl.Se
 		return 1
 	}
 	done := "Stopped " + what
+	if vm && !res.vmStopped {
+		done = "Stopped the distribution, and waited for WSL to stop its idle virtual machine; whether it did cannot be seen from here, and one that started with a longer " +
+			wsl.KnobVMIdleTimeout + ", or -1, still runs"
+	}
 	if res.failed != nil {
 		line(done + ".")
 		line(fmt.Sprintf("Before that, the service could not run the distribution: %v. It tries again now; htc-wsl status says how that goes.", res.failed))
