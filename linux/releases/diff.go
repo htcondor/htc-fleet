@@ -193,7 +193,9 @@ func lines(r map[string]any) []string {
 				walk(where+"["+name+"]", item)
 			}
 		default:
-			for _, line := range strings.Split(strings.TrimSuffix(images.Replace(text(v)), "\n"), "\n") {
+			// A text that ends with a line break has an empty last line, so
+			// that a change of the line breaks at its end shows.
+			for _, line := range strings.Split(images.Replace(text(v)), "\n") {
 				out = append(out, where+": "+line)
 			}
 		}
