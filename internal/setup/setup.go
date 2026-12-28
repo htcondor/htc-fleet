@@ -329,16 +329,34 @@ func localFiles(mac bool) map[string]string {
 	return files
 }
 
-// replace writes a file in one step.
+// replace writes a file in one step, and makes sure that it, and its new name,
+// are on disk.
 func replace(path string, data []byte, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // system directories
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // system directories
 		return err
 	}
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil { //nolint:gosec // our own paths, or the directory that package-files is given
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // our own paths, or the directory that package-files is given
+	if err != nil {
 		return err
 	}
-	return errors.Join(os.Chmod(tmp, mode), os.Rename(tmp, path))
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path) //nolint:gosec // our own directory
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // PackageFiles writes below root the files that a package owns, apart from
@@ -399,7 +417,10 @@ func (h *host) link() error {
 	if err := os.Symlink(localBinary, command+".new"); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	return os.Rename(command+".new", command)
+	if err := os.Rename(command+".new", command); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(command))
 }
 
 // receipt notes that the installer put this version in place.
