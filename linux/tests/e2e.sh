@@ -543,13 +543,15 @@ left() { job_is "$long" JobStatus 1 && [[ -z $(containers) ]]; }
 comes() { wait_for "the job to start" 120 on_the_machine; sleep 3; }
 leaves() { wait_for "the job to leave: $1" "$2" left; }
 ep_report() { docker exec spark-ep /usr/local/lib/htc-ep/ep report; }
+# The report counts a job from the startd's history, written after the schedd sees the job end.
+reports() { ep_report | grep -qE "$1"; }
 gpu_procs ''
 comes
 ep_report | grep -qE '^CpusBusy = [1-9]' || die "the report shows no running job: $(ep_report)"
 [[ $(host 'cat /host/sys/fs/cgroup/htc.slice/htc-jobs.slice/*/cgroup.procs | wc -l') -ge 1 ]] || die "the job is not under htc.slice"
 desktop_idle 1000; leaves "a key was pressed" 60
 ep_report | grep -q '^JobsBlockedBy = "owner' || die "the report does not say that the owner is here: $(ep_report)"
-ep_report | grep -qE '^JobsCut = [1-9]' || die "the report does not count the job that the owner cut short: $(ep_report)"
+wait_for "the report to count the job that the owner cut short" 30 reports '^JobsCut = [1-9]'
 ok "ep report says what jobs have, why none may start, and that one was cut short"
 desktop_idle 5000000; comes
 gpu_procs "$(pid spark-desktop)"; leaves "the owner uses the GPU" 60
@@ -853,7 +855,7 @@ h=$(submit outbound "universe = docker
 docker_image = $cm:5000/alpine:3.22
 $probe")
 finish "$h" Docker; contained outbound alpine; private
-ep_report | grep -q '^JobsDone = [1-9]' || die "the report does not count the job: $(ep_report)"
+wait_for "the report to count the job" 30 reports '^JobsDone = [1-9]'
 ep_report | has -F "\"id\":\"$h.0\"" || die "the report does not list the job: $(ep_report)"
 on_cm condor_off -fast -daemon CCB >/dev/null
 logged ep '^ccb: .*upstream registration dropped'
