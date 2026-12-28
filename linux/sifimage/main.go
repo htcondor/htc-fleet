@@ -25,10 +25,12 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 // ExitNoRoom is sif-image's exit status when the disk has no room for the
-// image; other failures are 1.
+// image (sif2oci.ErrNoRoom); other failures are 1.
 const ExitNoRoom = 3
 
 // tags are the names given with --tag.
@@ -50,7 +52,7 @@ func Main(args []string) int {
 		return 0
 	}
 	fmt.Fprintf(os.Stderr, "sif-image: %v\n", err)
-	if errors.Is(err, ErrNoRoom) {
+	if errors.Is(err, sif2oci.ErrNoRoom) {
 		return ExitNoRoom
 	}
 	return 1
@@ -93,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%s is not a file", file)
 	}
 	if *inspect {
-		info, err := Inspect(f, before.Size())
+		info, err := sif2oci.Inspect(f, before.Size())
 		if err != nil {
 			return err
 		}
@@ -108,15 +110,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	// Nothing else may write the file meanwhile; its change time and size
 	// say if something did, before anything is written and at the end.
-	if err := same(f, before, sums.Size); err != nil {
+	if err := sif2oci.Unchanged(f, before, sums.Size); err != nil {
 		return err
 	}
-	opts := Options{Room: Room(".")}
+	opts := sif2oci.Options{Room: sif2oci.Room(".")}
 	if *punch {
-		opts.Punch = Punch(f)
+		opts.Punch = sif2oci.Punch(f)
 	}
 	out := bufio.NewWriterSize(stdout, 1<<20)
-	res, err := Write(out, f, sums.Size, Image{Tags: names, Labels: map[string]string{"edu.wisc.chtc.htc-ep.sif-sha256": *sum}}, opts)
+	res, err := sif2oci.Write(out, f, sums.Size, sif2oci.Image{Tags: names, Labels: map[string]string{"edu.wisc.chtc.htc-ep.sif-sha256": *sum}}, opts)
 	if err != nil {
 		return err
 	}
@@ -124,21 +126,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stderr, "sif-image: %s is kept whole: its file system does not give up a file's blocks (%v)\n", file, res.PunchStopped)
 	}
 	if !*punch {
-		if err := same(f, before, sums.Size); err != nil {
+		if err := sif2oci.Unchanged(f, before, sums.Size); err != nil {
 			return err
 		}
 	}
 	return out.Flush()
-}
-
-// same is an error if a file changed since it was first looked at.
-func same(f *os.File, before os.FileInfo, size int64) error {
-	now, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if changed(before, now) || now.Size() != size {
-		return fmt.Errorf("%s changed while it was read", f.Name())
-	}
-	return nil
 }

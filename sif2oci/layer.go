@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package sifimage
+package sif2oci
 
 import (
 	"archive/tar"
@@ -31,7 +31,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/htcondor/htc-fleet/linux/squashfs"
+	"github.com/htcondor/htc-fleet/sif2oci/sif"
+	"github.com/htcondor/htc-fleet/sif2oci/squashfs"
 )
 
 // Apptainer's action for "apptainer exec": it sources the image's
@@ -50,7 +51,8 @@ const (
 )
 
 // startText is startScript. It needs nothing but a POSIX shell. The name is
-// the job's Owner, from the ad that HTCondor gives the job, or "job".
+// the Owner in the HTCondor job ad that $_CONDOR_JOB_AD names, if there is
+// one, or "job".
 const startText = `#!/bin/sh
 # htc-ep: the job's user and group in /etc/passwd and /etc/group, as
 # Apptainer gives them; then the command, which is Apptainer's action.
@@ -480,9 +482,11 @@ func (p *plan) entrypoint() []string {
 // Write writes a .sif image as an archive that "docker load" reads: one
 // layer with its files, and a configuration whose entrypoint is Apptainer's
 // action. Device nodes and sockets are left out, and setuid and setgid bits
-// cleared.
+// cleared. An image with Apptainer's action and a shell starts through a
+// script that adds the container's user and group to /etc/passwd and
+// /etc/group, which the layer makes writable, and then runs the action.
 func Write(w io.Writer, r io.ReaderAt, size int64, img Image, opts Options) (Result, error) {
-	part, err := FindPartition(r, size)
+	part, err := sif.FindPartition(r, size)
 	if err != nil {
 		return Result{}, err
 	}

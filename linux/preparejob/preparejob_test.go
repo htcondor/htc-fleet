@@ -32,6 +32,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 	"github.com/htcondor/htc-fleet/linux/sifimage"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 var (
@@ -233,10 +234,10 @@ func TestSIFImages(t *testing.T) {
 }
 
 // sifFile is a .sif image as Apptainer lays one out, with the file system
-// of linux/squashfs/testdata/zstd.sqfs as its primary partition.
+// of sif2oci/squashfs/testdata/zstd.sqfs as its primary partition.
 func sifFile(t *testing.T) []byte {
 	t.Helper()
-	fsys, err := os.ReadFile("../squashfs/testdata/zstd.sqfs")
+	fsys, err := os.ReadFile("../../sif2oci/squashfs/testdata/zstd.sqfs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,13 +265,13 @@ func sifFile(t *testing.T) []byte {
 // left to the conversion.
 func TestADiskTooFullToConvertSendsTheJobBack(t *testing.T) {
 	data := sifFile(t)
-	info, err := sifimage.Inspect(bytes.NewReader(data), int64(len(data)))
+	info, err := sif2oci.Inspect(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileNeed := sifimage.Need(info.DataEnd)
+	fileNeed := sif2oci.Need(info.DataEnd)
 	const size = 5 << 30
-	objectNeed := size + sifimage.Need(size)
+	objectNeed := size + sif2oci.Need(size)
 	iwd := t.TempDir()
 	if err := os.WriteFile(iwd+"/x.sif", data, 0o600); err != nil {
 		t.Fatal(err)

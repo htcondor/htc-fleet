@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package sifimage makes a Docker image of a .sif image: it reads the SIF's
-// descriptors, finds its squashfs file system, and streams the files as the
-// one layer of an archive that "docker load" reads. It also names such
-// images, and the .sif images that jobs name by an osdf:// or pelican:// URL.
-package sifimage
+// Package sif reads the descriptors of a Singularity Image Format (SIF)
+// file, as Apptainer and SingularityCE write it, and finds the SquashFS file
+// system that holds the image's root.
+package sif
 
 import (
 	"encoding/binary"

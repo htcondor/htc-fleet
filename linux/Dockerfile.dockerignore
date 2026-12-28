@@ -21,6 +21,7 @@
 !macmini
 !policy
 !release
+!sif2oci
 !version
 linux/tests
 linux/files/*

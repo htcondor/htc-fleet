@@ -24,7 +24,7 @@ import (
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
-	"github.com/htcondor/htc-fleet/linux/sifimage"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 var works = map[string]string{"GPU": "yes"}
@@ -162,12 +162,12 @@ func TestSIFConfig(t *testing.T) {
 // TestImage: the embedded image is one that converts, with Apptainer's
 // action.
 func TestImage(t *testing.T) {
-	info, err := sifimage.Inspect(bytes.NewReader(image), int64(len(image)))
+	info, err := sif2oci.Inspect(bytes.NewReader(image), int64(len(image)))
 	if err != nil || info.Inodes == 0 {
 		t.Fatalf("%+v %v", info, err)
 	}
 	var out bytes.Buffer
-	if _, err := sifimage.Write(&out, bytes.NewReader(image), int64(len(image)), sifimage.Image{Tags: []string{"x/y:z"}}, sifimage.Options{}); err != nil {
+	if _, err := sif2oci.Write(&out, bytes.NewReader(image), int64(len(image)), sif2oci.Image{Tags: []string{"x/y:z"}}, sif2oci.Options{}); err != nil {
 		t.Fatal(err)
 	}
 }

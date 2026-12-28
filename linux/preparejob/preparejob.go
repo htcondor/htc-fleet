@@ -48,6 +48,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
 	"github.com/htcondor/htc-fleet/linux/sifimage"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 // How the starter reads HookStatusCode
@@ -94,7 +95,7 @@ func Main([]string) int {
 		iwd: func() string { return os.Getenv("_CONDOR_JOB_IWD") }, sandbox: sandboxes,
 		object: func(path string) (sifimage.Object, bool) {
 			return sifimage.Lookup(context.Background(), htcep.CacheSocket, path)
-		}, free: sifimage.Free}
+		}, free: sif2oci.Free}
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
@@ -439,7 +440,7 @@ func (h hook) sifImage(ad map[string]string) (string, error) {
 	}
 	// Its layer holds at least its data, decompressed. A file that cannot be
 	// read as an image is held when it is converted.
-	if info, err := sifimage.Inspect(f, sums.Size); err == nil {
+	if info, err := sif2oci.Inspect(f, sums.Size); err == nil {
 		if err := h.room(iwd, 0, info.DataEnd); err != nil {
 			return "", err
 		}
@@ -477,7 +478,7 @@ func (h hook) objectImage(container, iwd string) (string, error) {
 // The hook cannot ask Docker whether it has the image already, so it checks anyway.
 func (h hook) room(dir string, download, layer int64) error {
 	free, ok := h.free(dir)
-	if ok && free < download+sifimage.Need(layer) {
+	if ok && free < download+sif2oci.Need(layer) {
 		return refusal{requeue, "this machine's disk is too full to convert the .sif image"}
 	}
 	return nil

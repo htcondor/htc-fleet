@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package sifimage is htc-ep's side of converting .sif images, which
+// package sif2oci does: the names of converted images, and of the .sif
+// images that jobs name by an osdf:// or pelican:// URL; the Pelican cache's
+// answers and downloads; and htc-ep's "sif-image" command.
 package sifimage
 
 import (

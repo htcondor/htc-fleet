@@ -36,6 +36,7 @@ import (
 	"github.com/htcondor/htc-fleet/linux/htcep"
 	"github.com/htcondor/htc-fleet/linux/pelicanplugin"
 	"github.com/htcondor/htc-fleet/linux/sifimage"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 // A .sif image becomes a Docker image with one layer, which "docker load"
@@ -195,7 +196,7 @@ func (w wrapper) memoryFor(ctx context.Context, j job, file string) (int64, erro
 		args: []string{"--inspect", "--", file}}); err != nil {
 		return 0, err
 	}
-	var info sifimage.Info
+	var info sif2oci.Info
 	if err := json.Unmarshal(out.Bytes(), &info); err != nil {
 		return 0, failure("sif-image --inspect: " + err.Error())
 	}
@@ -203,8 +204,8 @@ func (w wrapper) memoryFor(ctx context.Context, j job, file string) (int64, erro
 }
 
 // memoryOf is the memory to convert an image in.
-func memoryOf(info sifimage.Info) (int64, error) {
-	memory, err := sifimage.Memory(info.Inodes)
+func memoryOf(info sif2oci.Info) (int64, error) {
+	memory, err := sif2oci.Memory(info.Inodes)
 	if err != nil {
 		return 0, refusal(err.Error())
 	}
@@ -377,7 +378,7 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 		}
 		return nil
 	}
-	info, err := sifimage.Inspect(f, sums.Size)
+	info, err := sif2oci.Inspect(f, sums.Size)
 	if err != nil {
 		return refusal("the .sif image could not be converted: " + err.Error())
 	}

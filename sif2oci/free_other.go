@@ -12,16 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !linux
+//go:build !linux && !darwin
 
-package sifimage
+package sif2oci
 
-import (
-	"errors"
-	"os"
-)
-
-// Punch gives up a range of a file's bytes; only on Linux.
-func Punch(*os.File) func(offset, length int64) error {
-	return func(int64, int64) error { return errors.ErrUnsupported }
-}
+// Free is the space on the file system of dir for users other than root;
+// here the file system cannot be asked.
+func Free(string) (int64, bool) { return 0, false }

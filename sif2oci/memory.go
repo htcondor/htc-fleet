@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package sifimage
+package sif2oci
 
 import (
 	"fmt"
 	"io"
 
-	"github.com/htcondor/htc-fleet/linux/squashfs"
+	"github.com/htcondor/htc-fleet/sif2oci/sif"
+	"github.com/htcondor/htc-fleet/sif2oci/squashfs"
 )
 
 // What a conversion needs of memory: the metadata and fragment blocks it
@@ -41,7 +42,7 @@ type Info = squashfs.Info
 // listing its file system: an image whose compression is not read here, or
 // that is encrypted, is an error.
 func Inspect(r io.ReaderAt, size int64) (Info, error) {
-	part, err := FindPartition(r, size)
+	part, err := sif.FindPartition(r, size)
 	if err != nil {
 		return Info{}, err
 	}

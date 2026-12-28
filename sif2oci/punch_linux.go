@@ -12,18 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package sifimage
+package sif2oci
 
 import (
 	"os"
+	"syscall"
+)
 
-	"golang.org/x/sys/unix"
+// fallocate(2)'s modes.
+const (
+	fallocKeepSize  = 0x01
+	fallocPunchHole = 0x02
 )
 
 // Punch gives up a range of a file's bytes, which then read as zeros; the
-// file keeps its size.
+// file keeps its size. It is an Options.Punch for the .sif file, which must
+// be open for writing.
 func Punch(f *os.File) func(offset, length int64) error {
 	return func(offset, length int64) error {
-		return unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, offset, length) //nolint:gosec // a file descriptor
+		return syscall.Fallocate(int(f.Fd()), fallocPunchHole|fallocKeepSize, offset, length) //nolint:gosec // a file descriptor
 	}
 }

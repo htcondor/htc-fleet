@@ -12,16 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package sifimage
+//go:build !linux
 
-import (
-	"os"
-	"syscall"
-)
+package sif2oci
 
-// changed is whether a file's change time differs between two looks.
-func changed(a, b os.FileInfo) bool {
-	sa, ok1 := a.Sys().(*syscall.Stat_t)
-	sb, ok2 := b.Sys().(*syscall.Stat_t)
-	return !ok1 || !ok2 || sa.Ctim != sb.Ctim || sa.Ino != sb.Ino
-}
+import "os"
+
+// changed is whether a file's modification time differs between two looks.
+func changed(a, b os.FileInfo) bool { return !a.ModTime().Equal(b.ModTime()) }

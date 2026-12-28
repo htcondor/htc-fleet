@@ -12,11 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !linux
+//go:build linux || darwin
 
-package sifimage
+package sif2oci
 
-import "os"
+import "syscall"
 
-// changed is whether a file's modification time differs between two looks.
-func changed(a, b os.FileInfo) bool { return !a.ModTime().Equal(b.ModTime()) }
+// Free is the space on the file system of dir for users other than root; it
+// is false if the file system cannot be asked.
+func Free(dir string) (int64, bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, false
+	}
+	return int64(st.Bavail) * int64(st.Bsize), true //nolint:gosec,unconvert // sizes of a file system; Bsize is int64 on Linux only
+}

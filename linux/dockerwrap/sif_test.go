@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/sifimage"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 // TestMain runs sif-image in place of the tests when the fake Docker asks.
@@ -151,7 +152,7 @@ func (f *fake) loadedTags() []string {
 
 func image(t *testing.T) []byte {
 	t.Helper()
-	b, err := os.ReadFile("../squashfs/testdata/apptainer.sqfs")
+	b, err := os.ReadFile("../../sif2oci/squashfs/testdata/apptainer.sqfs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,11 +191,11 @@ func TestConvertFile(t *testing.T) {
 	if len(runs) != 2 || !strings.Contains(runs[0], "--inspect") || !strings.Contains(runs[0], fmt.Sprintf("--memory=%d", inspectMemory)) {
 		t.Fatalf("runs %q", runs)
 	}
-	info, err := sifimage.Inspect(bytes.NewReader(data), int64(len(data)))
+	info, err := sif2oci.Inspect(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	memory, _ := sifimage.Memory(info.Inodes)
+	memory, _ := sif2oci.Memory(info.Inodes)
 	for _, want := range []string{fmt.Sprintf("--memory=%d ", memory), fmt.Sprintf("--env=GOMEMLIMIT=%d ", memory/10*9), "--cpus=3 ",
 		"--env=GOMAXPROCS=3 ", "--network=none ", "--user=1900000001:1900000001 ", "--workdir=" + f.j.workdir + " ", "--tag " + name + " -- a.sif"} {
 		if !strings.Contains(runs[1]+" ", want) {
@@ -373,7 +374,7 @@ func TestConversionFailures(t *testing.T) {
 		{name: "out of memory", exit: "2", oom: "true", says: "out of memory"},
 		{name: "no room", exit: "3", says: "disk is too full"},
 		{name: "docker", exit: "125", msg: "daemon", says: "status 125"},
-		{name: "too many inodes", inspect: fmt.Sprintf(`{"Inodes":%d}`, sifimage.MaxInodes+1), refused: true, says: "at most"},
+		{name: "too many inodes", inspect: fmt.Sprintf(`{"Inodes":%d}`, sif2oci.MaxInodes+1), refused: true, says: "at most"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(t)
