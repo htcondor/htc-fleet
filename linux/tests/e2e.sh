@@ -507,7 +507,7 @@ sleep 5
 for daemon in master shared_port startd 'starter slot1_1'; do logged ep "^$daemon: ../../.. "; done
 logged ep "^container: .* job $marked.0 slot1_1: exit code 7 after [0-9]+ s; image "
 logged ep "^container: .* job $broken.0 slot1_1: exit code 127 after "
-logged ep "^container: .* image $cm:5000/alpine:3.22 downloaded in "
+logged ep "^container: .* image \\(path\\) downloaded in " # what a job's image is called is left out
 logged ep '^policy: .* jobs must leave: .*jobs are paused'
 logged ep '^policy: .* jobs may start: idle for '
 logged guard '^guard: rules loaded'
