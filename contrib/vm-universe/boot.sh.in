@@ -63,6 +63,14 @@ systemctl enable --now docker
 # Downloaded first: in "curl | sh" a failed download looks like success.
 retry curl -fsSL --proto '=https' -o /run/fleet-vm/install.sh "$SERVICE/install.sh"
 retry sh /run/fleet-vm/install.sh
+# A zygote in /usr/local/lib/htc-zygote is labelled lib_t, so SELinux runs it
+# as init_t, which can reach neither Docker nor the service. Later zygotes
+# install in /opt/htc-zygote/bin instead. The label lasts until the next boot,
+# which starts from a fresh image.
+if [ -d /usr/local/lib/htc-zygote ] && command -v selinuxenabled >/dev/null && selinuxenabled; then
+	chcon -R -t bin_t /usr/local/lib/htc-zygote
+	systemctl restart htc-zygote.service
+fi
 # With the key approved, this returns at once. Otherwise it asks for a device
 # code, which nobody can see here, and tries again.
 retry timeout 600 /usr/local/sbin/htc-zygote enroll </dev/null
