@@ -165,7 +165,8 @@ func sharedName(sha256 string) string { return ours + sifimage.LocalName(sha256)
 func isShared(name string) bool { return strings.HasPrefix(name, ours+sifimage.Host+"/sif:") }
 
 // nameShared gives the image of a shared name another name, if Docker has
-// it, and says whether it did.
+// it, and says whether it did. dropShared, which takes no lock, may remove
+// the shared name in between: then the image is converted again.
 func nameShared(ctx context.Context, shared, name string) (bool, error) {
 	found, err := present(ctx, shared)
 	if err != nil {
@@ -175,6 +176,9 @@ func nameShared(ctx context.Context, shared, name string) (bool, error) {
 		return false, nil
 	}
 	if err := exec.CommandContext(ctx, docker, "tag", shared, name).Run(); err != nil { //nolint:gosec // checked names
+		if still, perr := present(ctx, shared); perr == nil && !still {
+			return false, nil
+		}
 		return false, failure("docker tag: " + err.Error())
 	}
 	return true, nil

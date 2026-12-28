@@ -67,6 +67,9 @@ d=DIR
 echo "$*" >> "$d/calls"
 case $1 in
 image) grep -qxF "$5" "$d/names" 2>/dev/null ;;
+tag)
+	if [ -f "$d/tag-gone" ]; then : > "$d/names"; exit 1; fi
+	[ ! -f "$d/tag-fails" ] ;;
 load)
 	[ -f "$d/load-gone" ] && exit 1
 	cat > "$d/loaded.tar"; exit "$(cat "$d/load-exit" 2>/dev/null || echo 0)" ;;
@@ -411,6 +414,35 @@ echo 'TransferSuccess = true' > "$4"
 	}
 	if args, _ := os.ReadFile(filepath.Join(pluginDir, "args")); !strings.HasPrefix(string(args), "-infile ") { //nolint:gosec // the test's file
 		t.Errorf("args %s", args)
+	}
+}
+
+// TestASharedNameThatGoes: a shared name that is removed before a job's
+// name is given to its image, as the starter's removal of images may do, has
+// the image converted again; a tag that fails otherwise is a failure.
+func TestASharedNameThatGoes(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum := sha(data)
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.j.image, _ = sifimage.FileName("a.sif", sum)
+	shared := "chtc-job/" + sifimage.LocalName(sum)
+	f.set("names", shared+"\n")
+	f.set("tag-gone", "")
+	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil || len(f.runs()) != 2 {
+		t.Errorf("%v, runs %q", err, f.runs())
+	}
+	if err := os.Remove(filepath.Join(f.dir, "tag-gone")); err != nil {
+		t.Fatal(err)
+	}
+	f.set("names", shared+"\n")
+	f.set("tag-fails", "")
+	f.set("calls", "")
+	err := conversionWrapper("").convert(t.Context(), f.j)
+	if _, ok := errors.AsType[failure](err); !ok || len(f.runs()) != 0 {
+		t.Errorf("%v, runs %q", err, f.runs())
 	}
 }
 
