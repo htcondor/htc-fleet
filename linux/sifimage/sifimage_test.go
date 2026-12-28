@@ -27,9 +27,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
-
-	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
 // TestNames: names round-trip, and only what they are made from is taken.
@@ -203,8 +202,8 @@ func TestFetch(t *testing.T) {
 }
 
 // TestSIFImageCommand: sif-image checks the file's SHA-256 and writes the
-// archive with every name given; --inspect says what the superblock says.
-// A bare squashfs file is an image as a .sif file is.
+// archive with every name given; --inspect says what the superblock says,
+// and the file's size. A bare squashfs file is an image as a .sif file is.
 func TestSIFImageCommand(t *testing.T) {
 	image, err := os.ReadFile("../../sif2oci/squashfs/testdata/gzip.sqfs")
 	if err != nil {
@@ -221,8 +220,8 @@ func TestSIFImageCommand(t *testing.T) {
 	if err := run([]string{"--inspect", "--", "a.sif"}, &out, &errs); err != nil {
 		t.Fatal(err)
 	}
-	var info sif2oci.Info
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil || info.Inodes != 18 {
+	var info Inspected
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil || info.Inodes != 18 || info.File != int64(len(image)) {
 		t.Errorf("%s %v", out.String(), err)
 	}
 	out.Reset()
@@ -238,10 +237,44 @@ func TestSIFImageCommand(t *testing.T) {
 		{"--sha256", hexSum, "--", "a.sif"},
 		{"--sha256", hexSum, "--tag", "x/one:1", "--", "../a.sif"},
 		{"--inspect", "--", "none.sif"},
+		{"--inspect", "--read", "--", "a.sif"},
 	} {
 		out.Reset()
 		if err := run(args, &out, &errs); err == nil || out.Len() != 0 {
 			t.Errorf("%v: %v, %d bytes", args, err, out.Len())
+		}
+	}
+}
+
+// TestSIFImageRead: --read writes a regular file in the directory as it is,
+// and nothing of a link, a directory, a FIFO, a file of more than MaxRead
+// bytes or one that is not there.
+func TestSIFImageRead(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("ad", []byte("A = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if err := run([]string{"--read", "--", "ad"}, &out, &errs); err != nil || out.String() != "A = 1\n" {
+		t.Errorf("%q %v", out.String(), err)
+	}
+	if err := os.Symlink("ad", "link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("dir", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo("fifo", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("big", make([]byte, MaxRead+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"link", "dir", "fifo", "big", "gone", "../ad"} {
+		out.Reset()
+		if err := run([]string{"--read", "--", name}, &out, &errs); err == nil || out.Len() != 0 {
+			t.Errorf("%s: %v, %d bytes", name, err, out.Len())
 		}
 	}
 }

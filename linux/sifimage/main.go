@@ -60,13 +60,25 @@ type tags []string
 func (t *tags) String() string     { return strings.Join(*t, ",") }
 func (t *tags) Set(v string) error { *t = append(*t, v); return nil }
 
+// MaxRead is the largest file that --read writes.
+const MaxRead = 16 << 20
+
+// Inspected is what --inspect says: what the image's superblock says, and
+// the size of the file.
+type Inspected struct {
+	sif2oci.Info
+	File int64 // bytes
+}
+
 // Main is "sif-image": in a job's container, as the job's user, it writes to
 // standard output the archive of a .sif file in the working directory,
 // after checking that the file's SHA-256 is the one given. With --inspect
-// it writes, as JSON, what the image's superblock says.
+// it writes, as JSON, what the image's superblock says, as Inspected. With
+// --read it writes a regular file of at most MaxRead bytes as it is.
 //
 //	sif-image --sha256 HEX --tag NAME [--tag NAME] [--punch] -- FILE
 //	sif-image --inspect -- FILE
+//	sif-image --read -- FILE
 func Main(args []string) int {
 	// A write to a closed pipe is an error, not a signal.
 	signal.Ignore(syscall.SIGPIPE)
@@ -85,7 +97,33 @@ func Main(args []string) int {
 	return 1
 }
 
-const usage = "usage: sif-image --sha256 HEX --tag NAME [--tag NAME] [--punch] -- FILE, or sif-image --inspect -- FILE"
+const usage = "usage: sif-image --sha256 HEX --tag NAME [--tag NAME] [--punch] -- FILE, sif-image --inspect -- FILE, or sif-image --read -- FILE"
+
+// open opens a regular file in the working directory, to write as well if
+// told to, and is what it was when it was opened.
+func open(file string, write bool) (*os.File, os.FileInfo, error) {
+	if !fileBase.MatchString(file) || file == "." || file == ".." {
+		return nil, nil, fmt.Errorf("%q is not a file in this directory", file)
+	}
+	flags := os.O_RDONLY
+	if write {
+		flags = os.O_RDWR
+	}
+	// Without waiting for a writer, if it is a FIFO
+	f, err := os.OpenFile(file, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a file name without a slash, in the job's directory, as its user
+	if err != nil {
+		return nil, nil, err
+	}
+	before, err := f.Stat()
+	if err == nil && !before.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a file", file)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, before, nil
+}
 
 func run(args []string, stdout, stderr io.Writer) error {
 	fl := flag.NewFlagSet("sif-image", flag.ContinueOnError)
@@ -95,38 +133,32 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fl.Var(&names, "tag", "a name of the image")
 	punch := fl.Bool("punch", false, "give up the file's blocks as they are read")
 	inspect := fl.Bool("inspect", false, "say what the image's superblock says")
+	read := fl.Bool("read", false, "write the file as it is")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	if fl.NArg() != 1 || !*inspect && (!localName.MatchString(Host+"/sif:sha256-"+*sum) || len(names) == 0 || slices.Contains(names, "")) {
+	if fl.NArg() != 1 || *inspect && *read || !*inspect && !*read && (!localName.MatchString(Host+"/sif:sha256-"+*sum) || len(names) == 0 || slices.Contains(names, "")) {
 		return errors.New(usage)
 	}
 	file := fl.Arg(0)
-	if !fileBase.MatchString(file) || file == "." || file == ".." {
-		return fmt.Errorf("%q is not a file in this directory", file)
-	}
-	flags := os.O_RDONLY
-	if *punch && !*inspect {
-		flags = os.O_RDWR
-	}
-	f, err := os.OpenFile(file, flags|syscall.O_NOFOLLOW, 0) //nolint:gosec // a file name without a slash, in the job's directory, as its user
+	f, before, err := open(file, *punch && !*inspect && !*read)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	before, err := f.Stat()
-	if err != nil {
+	if *read {
+		if before.Size() > MaxRead {
+			return fmt.Errorf("%s has more than %d bytes", file, MaxRead)
+		}
+		_, err := io.Copy(stdout, io.LimitReader(f, MaxRead))
 		return err
-	}
-	if !before.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a file", file)
 	}
 	if *inspect {
 		info, err := sif2oci.Inspect(f, before.Size())
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(stdout).Encode(info)
+		return json.NewEncoder(stdout).Encode(Inspected{Info: info, File: before.Size()})
 	}
 	sums, err := Hash(f)
 	if err != nil {
