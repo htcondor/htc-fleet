@@ -20,6 +20,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -656,5 +657,33 @@ func TestAProbeThatCannotDecideSaysJobsMustLeave(t *testing.T) {
 				t.Errorf("JobsDecidedAt %d, %v in\n%s", at, err, out)
 			}
 		})
+	}
+}
+
+func TestAFaultThatCannotBeToldKeepsTheLastAnswerForAWhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fault")
+	const slow = "Docker does not answer"
+	for _, c := range []struct {
+		why   string
+		known bool
+		now   float64
+		want  string
+	}{
+		{slow, false, 0, slow}, // nothing known yet
+		{"", true, 5, ""},
+		{slow, false, 10, ""},
+		{slow, false, 15, ""},
+		{slow, false, 20, slow}, // a third run that cannot tell
+		{"there is no network chtc-jobs", true, 25, "there is no network chtc-jobs"},
+		{slow, false, 30, "there is no network chtc-jobs"},
+		{"", true, 35, ""},
+		{slow, false, 66, slow}, // too long after
+	} {
+		if got := steadyFault(path, c.why, c.known, c.now); got != c.want {
+			t.Errorf("at %v: %q, want %q", c.now, got, c.want)
+		}
+	}
+	if got := steadyFault(filepath.Join(t.TempDir(), "missing", "fault"), slow, false, 0); got != slow {
+		t.Errorf("without a place to keep it: %q", got)
 	}
 }

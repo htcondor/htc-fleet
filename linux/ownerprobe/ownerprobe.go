@@ -89,9 +89,12 @@ func Main([]string) (code int) {
 		disk:     disk,
 		draining: err == nil,
 		env:      environ(),
-		fault:    machineFault,
-		vpn:      vpn,
-		now:      now,
+		fault: func(network string) string {
+			why, known := dockerwrap.MachineFault(network)
+			return steadyFault(faultState, why, known, now)
+		},
+		vpn: vpn,
+		now: now,
 	}
 	out, d, err := answer(in)
 	if err != nil {
@@ -489,5 +492,40 @@ func decide(seen map[string]value, disk int64, fault string, draining bool, limi
 	}, nil
 }
 
-// machineFault is why no job may start at the moment, or "".
-func machineFault(network string) string { return dockerwrap.MachineFault(network) }
+// faultState is where the probe keeps its last answer of whether the
+// machine can take jobs, for the runs after it: the condor user's.
+var faultState = "/var/lib/condor/owner-probe-fault"
+
+// A fault that cannot be told, as when Docker is slow to answer, keeps the
+// last answer that could for up to keepMisses runs and keepFor seconds.
+const (
+	keepMisses = 2
+	keepFor    = 30
+)
+
+// steadyFault is why no job may start, when that is known; when it is not,
+// the last answer that was known, while that is recent enough, and else why.
+// The answer is kept at path.
+func steadyFault(path, why string, known bool, now float64) string {
+	if known {
+		saveFault(path, now, 0, why)
+		return why
+	}
+	text, _ := htcep.Read(path)
+	head, last, _ := strings.Cut(text, "\n")
+	var at float64
+	var misses int
+	if _, err := fmt.Sscanf(head, "%f %d", &at, &misses); err == nil && misses < keepMisses && at <= now && now-at <= keepFor {
+		saveFault(path, at, misses+1, last)
+		return last
+	}
+	return why
+}
+
+// saveFault keeps an answer, all at once.
+func saveFault(path string, at float64, misses int, why string) {
+	text := fmt.Sprintf("%s %d\n%s", htcep.FormatFloat(at), misses, why)
+	if os.WriteFile(path+".new", []byte(text), 0o600) == nil {
+		_ = os.Rename(path+".new", path)
+	}
+}
