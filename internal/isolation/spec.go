@@ -4,7 +4,7 @@
 // From a zone's bridge nothing reaches the host (any of its addresses, and the
 // ports it publishes for containers), the IPv4 ranges 10/8, 172.16/12,
 // 192.168/16, 100.64/10, 169.254/16, 127/8, 0/8, 192.0.0/24, 198.18/15, 224/4
-// and 240/4, the IPv6 ranges fc00::/7, fe80::/10, fec0::/10 and ff00::/8 and
+// and 240/4, Azure's host address 168.63.129.16, the IPv6 ranges fc00::/7, fe80::/10, fec0::/10 and ff00::/8 and
 // those that embed IPv4
 // addresses (::/96, ::ffff:0:0/96, ::ffff:0:0:0/96, 64:ff9b::/96,
 // 64:ff9b:1::/48, 2002::/16 and 2001::/32), a network the host is directly

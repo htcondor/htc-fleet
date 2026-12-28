@@ -16,7 +16,10 @@ const Table = "htc_zygote"
 // Priority is that of the hooks, before Docker's filter chains at 0.
 const Priority = -10
 
-// Baseline are the ranges never reached from a zone, whatever the routes say.
+// Baseline are the ranges never reached from a zone, whatever the routes say:
+// the private, shared and reserved ranges, and the cloud's own services for a
+// virtual machine, at 169.254.169.254 on most clouds and at 168.63.129.16, a
+// public address, on Azure.
 var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -29,6 +32,7 @@ var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("224.0.0.0/4"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("168.63.129.16/32"),
 }
 
 // Baseline6 are the IPv6 ranges never reached from a zone: unique local,

@@ -963,7 +963,7 @@ func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
 // withThem checks what the first rules the Keeper loads refuse and let
 // through.
 func withThem(t *testing.T, w *world, first Status) {
-	if got := first.Rules.BlockedText(); got != "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+	if got := first.Rules.BlockedText(); got != "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,"+
 		"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,203.0.113.254/32,"+
 		"224.0.0.0/4,240.0.0.0/4" {
 		t.Errorf("blocked: %s", got)
