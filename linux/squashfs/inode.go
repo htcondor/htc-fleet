@@ -233,7 +233,8 @@ func (fs *Reader) fileBlocks(in *Inode, start uint64, frag, fragOff uint32, read
 var basic = map[uint16]Type{1: Dir, 2: File, 3: Symlink, 4: BlockDev, 5: CharDev, 6: Fifo, 7: Socket}
 
 // ReadDir lists a directory, without "." and "..". A name that is empty, is
-// "." or "..", or has a slash or a NUL in it is an error.
+// "." or "..", or has a slash or a NUL in it is an error, as are names out
+// of order or listed twice, and a listing that another directory has.
 func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 	if dir.Type != Dir {
 		return nil, bad("inode %d is not a directory", dir.Number)
@@ -245,6 +246,19 @@ func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 		return nil, bad("a directory listing of %d bytes", dir.dirSize)
 	}
 	size := int(dir.dirSize - 3)
+	if size == 0 {
+		return nil, nil
+	}
+	at := int64(dir.dirBlock)<<16 | int64(dir.dirOffset)
+	fs.mu.Lock()
+	other, listed := fs.listings[at]
+	if !listed {
+		fs.listings[at] = dir.Ref
+	}
+	fs.mu.Unlock()
+	if listed && other != dir.Ref {
+		return nil, bad("directories %#x and %#x have the same listing", other, dir.Ref)
+	}
 	c := &cursor{fs: fs, pos: fs.dirTable + int64(dir.dirBlock), offset: int(dir.dirOffset), end: fs.dirEnd}
 	b, err := c.read(size)
 	if err != nil {
@@ -252,6 +266,7 @@ func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 	}
 	le := binary.LittleEndian
 	var out []Entry
+	last := ""
 	for len(b) > 0 {
 		if len(b) < 12 {
 			return nil, bad("a directory listing ends in a header")
@@ -274,6 +289,11 @@ func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 			if name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 				return nil, bad("a directory has an entry named %q", name)
 			}
+			// mksquashfs sorts each directory's names, as bytes.
+			if len(out) > 0 && name <= last {
+				return nil, bad("a directory lists %q after %q", name, last)
+			}
+			last = name
 			t, ok := basic[kind]
 			if !ok {
 				return nil, bad("a directory entry of type %d", kind)

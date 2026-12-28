@@ -25,6 +25,7 @@ mksquashfs /t /out/gzip.sqfs -b 4096 -comp gzip -noappend -quiet -mkfs-time 1700
 mksquashfs /t /out/zstd.sqfs -b 4096 -comp zstd -noappend -quiet -mkfs-time 1700000000
 mksquashfs /t /out/plain.sqfs -b 4096 -comp gzip -noI -noD -noF -noX -noappend -quiet -mkfs-time 1700000000
 mksquashfs /t /out/xz.sqfs -b 4096 -comp xz -noappend -quiet -mkfs-time 1700000000
+mksquashfs /t /out/lz4.sqfs -b 4096 -comp lz4 -noappend -quiet -mkfs-time 1700000000
 cd /t && find . -mindepth 1 | sort | while read -r p; do
   t=$(stat -c %F "$p")
   case $t in "regular file"|"regular empty file") s=$(sha256sum "$p" | cut -c1-64) ;; *) s=- ;; esac

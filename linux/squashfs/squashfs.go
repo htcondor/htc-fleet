@@ -47,9 +47,13 @@ const (
 	metaMax       = 8192
 	noFragment    = 0xffffffff
 	uncompressedB = 1 << 24 // in a data block's size
-	maxListing    = 64 << 20
-	maxIDs        = 1 << 16
-	maxFragments  = 1 << 24
+	// maxListing is the most bytes of one directory's listing: some 300,000
+	// entries with names of 20 bytes.
+	maxListing   = 8 << 20
+	maxIDs       = 1 << 16
+	maxFragments = 1 << 24
+	// maxMeta is how many decompressed metadata blocks are kept, 64 MiB.
+	maxMeta = 1 << 13
 	flagNoFrags   = 0x0010
 	flagCompOpts  = 0x0400
 )
@@ -97,6 +101,9 @@ type Reader struct {
 
 	mu   sync.Mutex
 	meta map[int64]metaBlock // metadata blocks read so far, by position
+	// listings are the directories listed so far, by where their listings
+	// start: no two directories share one.
+	listings map[int64]uint64
 }
 
 type metaBlock struct {
@@ -107,23 +114,15 @@ type metaBlock struct {
 // Open reads a file system's superblock and tables. size is how many bytes
 // of r belong to it.
 func Open(r io.ReaderAt, size int64) (*Reader, error) {
-	var raw [superSize]byte
-	if _, err := r.ReadAt(raw[:], 0); err != nil {
-		return nil, fmt.Errorf("reading the superblock: %w", err)
-	}
-	var sb superblock
-	if _, err := binary.Decode(raw[:], binary.LittleEndian, &sb); err != nil {
+	sb, err := readSuper(r, size)
+	if err != nil {
 		return nil, err
 	}
-	if err := check(sb, size); err != nil {
-		return nil, err
-	}
-	fs := &Reader{r: r, sb: sb, size: signed(sb.BytesUsed), meta: map[int64]metaBlock{},
+	fs := &Reader{r: r, sb: sb, size: signed(sb.BytesUsed), meta: map[int64]metaBlock{}, listings: map[int64]uint64{},
 		inodeTable: signed(sb.InodeTable), dirTable: signed(sb.DirTable), dirEnd: signed(sb.BytesUsed)}
 	if sb.Flags&flagNoFrags == 0 && sb.Fragments > 0 && sb.FragTable > sb.DirTable && sb.FragTable < sb.BytesUsed {
 		fs.dirEnd = signed(sb.FragTable)
 	}
-	var err error
 	if fs.dec, err = newDecompressor(sb.Compression); err != nil {
 		return nil, err
 	}
@@ -142,6 +141,39 @@ func Open(r io.ReaderAt, size int64) (*Reader, error) {
 		return nil, err
 	}
 	return fs, nil
+}
+
+func readSuper(r io.ReaderAt, size int64) (superblock, error) {
+	var raw [superSize]byte
+	if _, err := r.ReadAt(raw[:], 0); err != nil {
+		return superblock{}, fmt.Errorf("reading the superblock: %w", err)
+	}
+	var sb superblock
+	if _, err := binary.Decode(raw[:], binary.LittleEndian, &sb); err != nil {
+		return superblock{}, err
+	}
+	return sb, check(sb, size)
+}
+
+// Info is what a file system's superblock says of it.
+type Info struct {
+	Inodes      uint32
+	Compression string
+	BlockSize   uint32
+	Size        int64 // bytes used
+}
+
+// Stat reads a file system's superblock alone, and refuses one that Open
+// would refuse for its superblock or its compression.
+func Stat(r io.ReaderAt, size int64) (Info, error) {
+	sb, err := readSuper(r, size)
+	if err != nil {
+		return Info{}, err
+	}
+	if _, err := newDecompressor(sb.Compression); err != nil {
+		return Info{}, err
+	}
+	return Info{Inodes: sb.Inodes, Compression: compNames[sb.Compression], BlockSize: sb.BlockSize, Size: signed(sb.BytesUsed)}, nil
 }
 
 // check refuses a superblock whose numbers do not fit together.
@@ -257,7 +289,7 @@ func (fs *Reader) metaBlock(pos int64) (metaBlock, error) {
 	}
 	m = metaBlock{data: data, next: pos + 2 + int64(stored)}
 	fs.mu.Lock()
-	if len(fs.meta) > 1<<16 {
+	if len(fs.meta) >= maxMeta {
 		clear(fs.meta)
 	}
 	fs.meta[pos] = m
@@ -299,29 +331,40 @@ func (c *cursor) read(n int) ([]byte, error) {
 }
 
 // table reads a table of count entries of size bytes, which the format keeps
-// in metadata blocks whose positions are listed at start.
+// in metadata blocks, one after another, whose positions are listed at
+// start. A table is never larger than the file system: its entries each
+// describe something stored in it.
 func (fs *Reader) table(start int64, count, size int) ([]byte, error) {
-	blocks := (count*size + metaMax - 1) / metaMax
+	total := int64(count) * int64(size)
+	if count < 0 || size <= 0 || total > fs.size {
+		return nil, bad("a table of %d entries of %d bytes in a file system of %d bytes", count, size, fs.size)
+	}
+	blocks := (total + metaMax - 1) / metaMax
 	index := make([]byte, 8*blocks)
 	if err := fs.readAt(index, start); err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, count*size)
+	var out []byte
+	next := int64(superSize)
 	for i := range blocks {
 		pos := signed(binary.LittleEndian.Uint64(index[8*i:]))
-		if pos >= fs.size {
-			return nil, bad("a table's block is outside the file system")
+		if pos >= fs.size || pos < next {
+			return nil, bad("a table's block is outside the file system, or not after the one before")
 		}
 		m, err := fs.metaBlock(pos)
 		if err != nil {
 			return nil, err
 		}
+		if i < blocks-1 && len(m.data) != metaMax {
+			return nil, bad("a table's block of %d bytes is not full", len(m.data))
+		}
 		out = append(out, m.data...)
+		next = m.next
 	}
-	if len(out) < count*size {
-		return nil, bad("a table has %d bytes, not %d", len(out), count*size)
+	if int64(len(out)) < total {
+		return nil, bad("a table has %d bytes, not %d", len(out), total)
 	}
-	return out[:count*size], nil
+	return out[:total], nil
 }
 
 // Block is a data block or a fragment block as it is stored.
