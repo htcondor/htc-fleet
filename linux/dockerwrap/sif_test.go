@@ -60,7 +60,7 @@ type fake struct {
 }
 
 // fakeScript stands in for Docker. "docker run" runs sif-image, as this
-// test binary, in the job's directory, unless run-exit, run-sleep or
+// test binary, in the directory of --workdir, unless run-exit, run-sleep or
 // inspect.json say otherwise.
 const fakeScript = `#!/bin/sh
 d=DIR
@@ -76,7 +76,7 @@ load)
 container) cat "$d/oom" 2>/dev/null || echo false ;;
 run)
 	mode=
-	for a in "$@"; do case $a in --inspect) mode=inspect ;; esac; done
+	for a in "$@"; do case $a in --inspect) mode=inspect ;; --read) mode=read ;; esac; done
 	[ -f "$d/run-sleep" ] && exec sleep 30
 	if [ "$mode" = inspect ] && [ -f "$d/inspect.json" ]; then cat "$d/inspect.json"; exit 0; fi
 	if [ -z "$mode" ] && [ -f "$d/run-exit" ]; then
@@ -108,12 +108,59 @@ func newFake(t *testing.T) *fake {
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil { //nolint:gosec // a script for the test
 		t.Fatal(err)
 	}
-	wasDocker, wasLock, wasChown := docker, lockDir, chown
-	docker, lockDir = filepath.Join(dir, "docker"), t.TempDir()
-	chown = func(*os.File, int, int) error { return nil }
-	t.Cleanup(func() { docker, lockDir, chown = wasDocker, wasLock, wasChown })
+	wasDocker, wasLock, wasDownloads := docker, lockDir, downloadDir
+	docker, lockDir, downloadDir = filepath.Join(dir, "docker"), t.TempDir(), filepath.Join(t.TempDir(), ".sif-downloads")
+	t.Cleanup(func() { docker, lockDir, downloadDir = wasDocker, wasLock, wasDownloads })
 	sandbox := t.TempDir()
 	return &fake{t: t, dir: dir, j: job{sandbox: sandbox, workdir: sandbox, uid: "1900000001", gid: "1900000001", shares: "300"}}
+}
+
+// shut makes the job's directory one that the wrapper can neither write nor
+// read, as HTCondor's user cannot the slot user's, until the test ends, and
+// checks then that nothing was left in it or in downloadDir.
+func (f *fake) shut() {
+	f.t.Helper()
+	before, err := os.ReadDir(f.j.workdir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(f.j.workdir, 0); err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() {
+		_ = os.Chmod(f.j.workdir, 0o700) //nolint:gosec // the test's directory
+		if after, _ := os.ReadDir(f.j.workdir); len(after) != len(before) {
+			f.t.Errorf("the job's directory has %v, not %v", after, before)
+		}
+		if left, _ := os.ReadDir(downloadDir); len(left) != 0 {
+			f.t.Errorf("left in %s: %v", downloadDir, left)
+		}
+	})
+}
+
+// downloadRun checks that a run converted a download in a directory of its
+// own in downloadDir, as the job's user, and gave up its blocks, without
+// the job's sandbox.
+func (f *fake) downloadRun(run string) {
+	f.t.Helper()
+	var volume, workdir string
+	for a := range strings.FieldsSeq(run) {
+		if v, ok := strings.CutPrefix(a, "--volume="); ok {
+			if volume != "" {
+				f.t.Errorf("two volumes: %q", run)
+			}
+			volume = v
+		}
+		if v, ok := strings.CutPrefix(a, "--workdir="); ok {
+			workdir = v
+		}
+	}
+	dir, _, _ := strings.Cut(volume, ":")
+	if filepath.Dir(filepath.Dir(dir)) != downloadDir || volume != dir+":"+dir || workdir != dir ||
+		!strings.Contains(run, " --user="+f.j.uid+":"+f.j.gid+" ") || !strings.Contains(run, " --punch ") ||
+		!strings.HasSuffix(run, " -- "+downloaded) || strings.Contains(run, f.j.sandbox) {
+		f.t.Errorf("run %q", run)
+	}
 }
 
 func (f *fake) set(name, text string) {
@@ -271,7 +318,7 @@ func TestConversionMemoryIsTheJobsAtMost(t *testing.T) {
 			t.Errorf("%s: runs %q", c.name, runs)
 		}
 	}
-	_, j, err := testWrapper(settings, nil).createCommand(with(starter, []string{"alpine"}))
+	_, j, err := testWrapper(settings, nil).createCommand(t.Context(), with(starter, []string{"alpine"}))
 	if err != nil || j.memory <= 0 {
 		t.Errorf("%+v %v", j, err)
 	}
@@ -323,12 +370,14 @@ func md5Of(b []byte) (string, string) {
 	return "md5-" + hex.EncodeToString(s[:]), "md5=" + base64.StdEncoding.EncodeToString(s[:])
 }
 
-// TestConvertObject: an object is downloaded into the job's directory,
-// converted there with its blocks given up, under its name and that of
-// its SHA-256, and removed; with an image of that SHA-256 already, it is
-// only named.
+// TestConvertObject: an object is downloaded into a directory of its own,
+// outside the job's directory, which the wrapper cannot write, converted
+// there by the job's user with its blocks given up, under its name and
+// that of its SHA-256, and removed; with an image of that SHA-256 already,
+// it is only named.
 func TestConvertObject(t *testing.T) {
 	f := newFake(t)
+	f.shut()
 	data := image(t)
 	sum, digest := md5Of(data)
 	var fail atomic.Bool
@@ -343,12 +392,10 @@ func TestConvertObject(t *testing.T) {
 		t.Errorf("tags %v", tags)
 	}
 	runs := f.runs()
-	if len(runs) != 1 || !strings.Contains(runs[0], "--punch") || !strings.Contains(runs[0], "--workdir="+f.j.workdir) {
-		t.Errorf("runs %q", runs)
+	if len(runs) != 1 {
+		t.Fatalf("runs %q", runs)
 	}
-	if left, _ := os.ReadDir(f.j.workdir); len(left) != 0 {
-		t.Errorf("left in the job's directory: %v", left)
-	}
+	f.downloadRun(runs[0])
 	f.set("names", shared+"\n")
 	f.set("calls", "")
 	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil || len(f.runs()) != 0 || !slices.Contains(f.calls(), "tag "+shared+" "+name) {
@@ -368,6 +415,7 @@ func TestConvertObject(t *testing.T) {
 // HTCondor's plugin downloads it, with an environment of its own.
 func TestConvertObjectWithPlugin(t *testing.T) {
 	f := newFake(t)
+	f.shut()
 	data := image(t)
 	sum, digest := md5Of(data)
 	var fail atomic.Bool
@@ -398,8 +446,9 @@ echo 'TransferSuccess = true' > "$4"
 		t.Fatal(err)
 	}
 	if gets.Load() != 1 || len(f.runs()) != 1 {
-		t.Errorf("%d downloads from the cache, runs %q", gets.Load(), f.runs())
+		t.Fatalf("%d downloads from the cache, runs %q", gets.Load(), f.runs())
 	}
+	f.downloadRun(f.runs()[0])
 	env, _ := os.ReadFile(filepath.Join(pluginDir, "env")) //nolint:gosec // the test's file
 	var names []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(env)), "\n") {
@@ -451,6 +500,7 @@ func TestASharedNameThatGoes(t *testing.T) {
 // for room, with what the object needs.
 func TestADiskThatFillsDuringTheDownload(t *testing.T) {
 	f := newFake(t)
+	f.shut()
 	data := image(t)
 	sum, digest := md5Of(data)
 	var fail atomic.Bool
@@ -476,9 +526,6 @@ func TestADiskThatFillsDuringTheDownload(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(pluginDir, "ran")); err == nil {
 		t.Error("the plugin downloaded it")
-	}
-	if left, _ := os.ReadDir(f.j.workdir); len(left) != 0 {
-		t.Errorf("left in the job's directory: %v", left)
 	}
 }
 
@@ -562,6 +609,60 @@ func TestCancelledConversion(t *testing.T) {
 	}
 	if !slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "rm -f "+conversionName) }) {
 		t.Errorf("calls %q", f.calls())
+	}
+}
+
+// TestCancelledObjectConversion: a conversion of an object that is stopped
+// removes its container and its download.
+func TestCancelledObjectConversion(t *testing.T) {
+	f := newFake(t)
+	f.shut()
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	socket := serveObject(t, "/ospool/a.sif", data, digest, &fail, &gets)
+	f.j.image, _ = sifimage.URLName("/ospool/a.sif", sum)
+	f.set("run-sleep", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := conversionWrapper(socket).convert(ctx, f.j); err == nil {
+		t.Error("a stopped conversion succeeded")
+	}
+	if !slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "rm -f "+conversionName) }) {
+		t.Errorf("calls %q", f.calls())
+	}
+}
+
+// TestStaleDownloads: what is left in downloadDir by conversions that were
+// killed is removed when another object is downloaded, once it is older
+// than a conversion may take.
+func TestStaleDownloads(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	socket := serveObject(t, "/ospool/a.sif", data, digest, &fail, &gets)
+	f.j.image, _ = sifimage.URLName("/ospool/a.sif", sum)
+	old, recent := filepath.Join(downloadDir, "old"), filepath.Join(downloadDir, "recent")
+	for _, dir := range []string{old + "/image", recent + "/image"} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/"+downloaded, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	then := time.Now().Add(-convertTime - 2*time.Minute)
+	if err := os.Chtimes(old, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(downloadDir); len(left) != 1 || left[0].Name() != "recent" {
+		t.Errorf("left %v", left)
 	}
 }
 
@@ -673,7 +774,7 @@ func TestConversionCPUs(t *testing.T) {
 			t.Errorf("%q %q: %s %d", c.cpuset, c.shares, option, n)
 		}
 	}
-	_, j, err := testWrapper(settings, nil).createCommand(with([]string{"--cpuset-cpus=1,2"}, starter, []string{"alpine"}))
+	_, j, err := testWrapper(settings, nil).createCommand(t.Context(), with([]string{"--cpuset-cpus=1,2"}, starter, []string{"alpine"}))
 	if err != nil || j.cpuset != "1,2" || j.shares != "100" {
 		t.Errorf("%+v %v", j, err)
 	}
@@ -687,7 +788,7 @@ const leavingID = "ap1.example.org#4.0#1766340000"
 // evicted, counting its sleeps in slept instead of sleeping.
 func leavingWrapper(marks *[]string, slept *int) wrapper {
 	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
-		sandbox + "/.job.ad": "ClusterId = 4\nGlobalJobId = \"" + leavingID + "\"\n"})
+		sandbox + "/scratch/.job.ad": "ClusterId = 4\nGlobalJobId = \"" + leavingID + "\"\n"})
 	w.leaveWait = 10 * time.Second
 	w.sleep = func(context.Context, time.Duration) bool { *slept++; return true }
 	w.mark = func(id string, need int64) func(bool) {
@@ -824,7 +925,7 @@ func TestAnImageLargerThanTheDisk(t *testing.T) {
 // GlobalJobId in the ad in its directory, which must be one and name the job
 // of its container; otherwise it is not recorded.
 func TestALeavingJobIsKnownByItsGlobalJobId(t *testing.T) {
-	j := job{name: "HTCJob4_0_slot1_1_PID12", sandbox: sandbox}
+	j := job{name: "HTCJob4_0_slot1_1_PID12", sandbox: sandbox, workdir: sandbox + "/scratch"}
 	for ad, want := range map[string]string{
 		`GlobalJobId = "` + leavingID + `"`:                      leavingID,
 		"globaljobid=\"ap1#4.0#1\"\nOwner = \"u\"":               "ap1#4.0#1",
@@ -837,16 +938,16 @@ func TestALeavingJobIsKnownByItsGlobalJobId(t *testing.T) {
 		`GlobalJobId = "` + strings.Repeat("a", 300) + `#4.0#1"`: "",
 		`Other = 1`: "",
 	} {
-		w := testWrapper(settings, map[string]string{sandbox + "/.job.ad": ad + "\n"})
-		if got := w.globalJobIDOf(j); got != want {
+		w := testWrapper(settings, map[string]string{sandbox + "/scratch/.job.ad": ad + "\n"})
+		if got := w.globalJobIDOf(t.Context(), j); got != want {
 			t.Errorf("%s: %q", ad, got)
 		}
 	}
 	var marks []string
 	waited := 0
 	w := leavingWrapper(&marks, &waited)
-	w.jobAd = reading(nil)
-	w.leaveFor(j, 1)(true)
+	w.jobAd = adReading(nil)
+	w.leaveFor(t.Context(), j, 1)(true)
 	if marks != nil {
 		t.Errorf("marked %q", marks)
 	}
@@ -857,6 +958,7 @@ func TestALeavingJobIsKnownByItsGlobalJobId(t *testing.T) {
 // size need.
 func TestADiskTooFullToDownload(t *testing.T) {
 	f := newFake(t)
+	f.shut()
 	data := image(t)
 	sum, digest := md5Of(data)
 	var fail atomic.Bool
@@ -866,8 +968,12 @@ func TestADiskTooFullToDownload(t *testing.T) {
 	need := int64(len(data)) + sif2oci.Need(3*int64(len(data)))
 	was := freeSpace
 	t.Cleanup(func() { freeSpace = was })
-	freeSpace = func(string) int64 { return need - 1 }
+	asked := ""
+	freeSpace = func(dir string) int64 { asked = dir; return need - 1 }
 	err := conversionWrapper(socket).convert(t.Context(), f.j)
+	if asked != downloadDir {
+		t.Errorf("the room of %s was asked", asked)
+	}
 	if full, ok := errors.AsType[tooFull](err); !ok || full.need != need || gets.Load() != 0 {
 		t.Errorf("%v, %d downloads", err, gets.Load())
 	}

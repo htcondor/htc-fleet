@@ -15,17 +15,16 @@
 package dockerwrap
 
 import (
-	"io"
-	"os"
+	"context"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
+
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
-// maxJobAd is the most of a job's ad that is read for its
-// container_target_dir.
-const maxJobAd = 16 << 20
+// maxJobAd is the most of a job's ad that is read.
+const maxJobAd = sifimage.MaxRead
 
 var (
 	targetLine = regexp.MustCompile(`(?mi)^ContainerTargetDir[ \t]*=[ \t]*(.*?)[ \t]*$`)
@@ -35,29 +34,21 @@ var (
 	wordChar   = regexp.MustCompile(`^[A-Za-z0-9_]`)
 )
 
-// readJobAd is the ad that the starter writes in a job's directory, or false
-// if it is not a file or is larger than maxJobAd.
-func readJobAd(path string) (string, bool) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // in the job's directory, which the wrapper checked
-	if err != nil {
-		return "", false
+// ad is the ad that the starter wrote in the job's directory, .job.ad, or
+// false if it is not a file or is larger than maxJobAd.
+func (w wrapper) ad(ctx context.Context, j job) (string, bool) {
+	if w.jobAd != nil {
+		return w.jobAd(ctx, j)
 	}
-	defer func() { _ = f.Close() }()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return "", false
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxJobAd+1))
-	if err != nil || len(b) > maxJobAd {
-		return "", false
-	}
-	return string(b), true
+	return w.readJobAd(ctx, j)
 }
 
 // targetDir is where a .sif job's container_target_dir puts its directory
 // in its container, as Apptainer did, or "" if it has none. It comes from
 // the ad that the starter wrote in the job's directory.
-func (w wrapper) targetDir(sandbox string) (string, error) {
-	ad, ok := w.jobAd(sandbox + "/.job.ad")
+func (w wrapper) targetDir(ctx context.Context, j job) (string, error) {
+	sandbox := j.sandbox
+	ad, ok := w.ad(ctx, j)
 	if !ok {
 		return "", nil
 	}

@@ -81,9 +81,11 @@ func (f failure) Error() string { return string(f) }
 // wrapper is what decides a command: the settings, and how it sees this
 // container.
 type wrapper struct {
-	setting     map[string]string
-	read        func(path string) (string, bool)
-	jobAd       func(path string) (string, bool)
+	setting map[string]string
+	read    func(path string) (string, bool)
+	// jobAd is the ad that the starter wrote in a job's directory; nil is
+	// readJobAd.
+	jobAd       func(ctx context.Context, j job) (string, bool)
 	exists      func(path string) bool
 	gpuShared   func() bool // whether HTC_EP_SHARE_GPU shares the GPU that Windows lends
 	cacheSocket string
@@ -114,7 +116,6 @@ func Main(args []string) int {
 	w := wrapper{
 		setting:     htcep.Settings(),
 		read:        htcep.Read,
-		jobAd:       readJobAd,
 		exists:      exists,
 		gpuShared:   htcep.GPUShared,
 		cacheSocket: htcep.CacheSocket,
@@ -171,7 +172,7 @@ func run(args []string) int {
 func (w wrapper) create(args []string) int {
 	ctx, stop := dieWithParent()
 	defer stop()
-	out, j, err := w.createCommand(args)
+	out, j, err := w.createCommand(ctx, args)
 	if err != nil {
 		return report(err)
 	}
@@ -232,7 +233,7 @@ const mostTries = 3
 // then runs elsewhere. It reports whether the disk had room for the
 // conversion first, if told to look: the conversion is then tried again.
 func (w wrapper) leave(ctx context.Context, j job, full tooFull, look bool) bool {
-	done := w.leaveFor(j, max(full.need, 1))
+	done := w.leaveFor(ctx, j, max(full.need, 1))
 	step := or(w.roomCheck, roomCheck)
 	for waited := time.Duration(0); waited < or(w.leaveWait, leaveWait); waited += step {
 		if !w.sleep(ctx, step) {
@@ -256,7 +257,7 @@ func (w wrapper) waitOutFault(ctx context.Context, j job) string {
 	if fault == "" {
 		return ""
 	}
-	done := w.leaveFor(j, 0)
+	done := w.leaveFor(ctx, j, 0)
 	defer done(false)
 	step := or(w.faultCheck, faultCheck)
 	for waited := time.Duration(0); fault != "" && waited < or(w.leaveWait, leaveWait); waited += step {
@@ -440,7 +441,7 @@ type job struct {
 
 // createCommand is the docker command for a job's container, and what the
 // container is made of.
-func (w wrapper) createCommand(args []string) ([]string, job, error) {
+func (w wrapper) createCommand(ctx context.Context, args []string) ([]string, job, error) {
 	found, image, command, err := parseCreate(args)
 	if err != nil {
 		return nil, job{}, err
@@ -473,7 +474,8 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 		return nil, job{}, err
 	}
 
-	target, inside, err := w.placement(image, sandbox, workdir)
+	j := job{name: name, image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
+	target, inside, err := w.placement(ctx, j)
 	if err != nil {
 		return nil, job{}, err
 	}
@@ -489,7 +491,6 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
-	j := job{name: name, image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
 	for _, o := range []struct {
 		name    string
 		pattern *regexp.Regexp
@@ -572,14 +573,14 @@ func apptainerEnvironment(image, workdir string) []string {
 
 // placement is where a job's directory also goes in its container, from
 // its container_target_dir, or "", and where the job starts.
-func (w wrapper) placement(image, sandbox, workdir string) (target, inside string, err error) {
-	if !sifimage.IsConverted(image) {
-		return "", workdir, nil
+func (w wrapper) placement(ctx context.Context, j job) (target, inside string, err error) {
+	if !sifimage.IsConverted(j.image) {
+		return "", j.workdir, nil
 	}
-	if target, err = w.targetDir(sandbox); err != nil || target == "" {
-		return "", workdir, err
+	if target, err = w.targetDir(ctx, j); err != nil || target == "" {
+		return "", j.workdir, err
 	}
-	return target, target + strings.TrimPrefix(workdir, sandbox), nil
+	return target, target + strings.TrimPrefix(j.workdir, j.sandbox), nil
 }
 
 // environment is the options for the job's environment variables, as the

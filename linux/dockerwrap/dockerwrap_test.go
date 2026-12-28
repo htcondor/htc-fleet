@@ -16,6 +16,7 @@ package dockerwrap
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,11 +48,19 @@ func reading(files map[string]string) func(string) (string, bool) {
 	}
 }
 
+// adReading reads a job's ad from files, as .job.ad in the job's directory.
+func adReading(files map[string]string) func(context.Context, job) (string, bool) {
+	return func(_ context.Context, j job) (string, bool) {
+		text, ok := files[j.workdir+"/.job.ad"]
+		return text, ok
+	}
+}
+
 func testWrapper(setting map[string]string, files map[string]string) wrapper {
 	if files == nil {
 		files = cgroupOnly
 	}
-	return wrapper{setting: setting, read: reading(files), jobAd: reading(files), exists: func(string) bool { return false },
+	return wrapper{setting: setting, read: reading(files), jobAd: adReading(files), exists: func(string) bool { return false },
 		gpuShared: func() bool { return false }, cacheSocket: htcep.CacheSocket}
 }
 
@@ -59,7 +68,7 @@ func with(args ...[]string) []string { return slices.Concat(args...) }
 
 func create(t *testing.T, args []string, files map[string]string) []string {
 	t.Helper()
-	out, _, err := testWrapper(settings, files).createCommand(args)
+	out, _, err := testWrapper(settings, files).createCommand(t.Context(), args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}
@@ -68,7 +77,7 @@ func create(t *testing.T, args []string, files map[string]string) []string {
 
 func refused(t *testing.T, args []string) string {
 	t.Helper()
-	out, _, err := testWrapper(settings, nil).createCommand(args)
+	out, _, err := testWrapper(settings, nil).createCommand(t.Context(), args)
 	if err == nil {
 		t.Fatalf("not refused %q: %q", args, out)
 	}
@@ -118,7 +127,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 	}
 	w := testWrapper(settings, nil)
 	w.cacheSocket, w.exists = d+"/pelican.sock", exists
-	options, _, err := w.createCommand(with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
+	options, _, err := w.createCommand(t.Context(), with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +136,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 		alone = append(alone, strings.ReplaceAll(o, "--network=chtc-jobs", "--network=none"))
 	}
 	w.setting = map[string]string{"JOB_NETWORK": "none", "IMAGE": own}
-	without, _, err := w.createCommand(append(alone, "alpine"))
+	without, _, err := w.createCommand(t.Context(), append(alone, "alpine"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +207,7 @@ func TestSIFImages(t *testing.T) {
 			t.Errorf("%s: %q", bad, got)
 		}
 	}
-	out, j, err := w.createCommand(with(starter, []string{file, "./run"}))
+	out, j, err := w.createCommand(t.Context(), with(starter, []string{file, "./run"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +265,7 @@ func TestSIFEntrypointOverride(t *testing.T) {
 		t.Errorf("%q", out)
 	}
 	// With container_target_dir, the executable is named there.
-	files := map[string]string{htcep.Local + "/cgroup-parent": "x", sandbox + "/.job.ad": "ContainerTargetDir = \"/srv\"\n"}
+	files := map[string]string{htcep.Local + "/cgroup-parent": "x", sandbox + "/scratch/.job.ad": "ContainerTargetDir = \"/srv\"\n"}
 	out = create(t, with(starter, []string{"--entrypoint", sandbox + "/scratch/run.sh", file, "a"}), files)
 	if !slices.Equal(out[len(out)-2:], []string{"/srv/scratch/run.sh", "a"}) {
 		t.Errorf("%q", out[len(out)-3:])
@@ -273,7 +282,7 @@ func TestTheVPNIsTheOnlyNetworkAndResolver(t *testing.T) {
 	}
 	vpn := map[string]string{"JOB_NETWORK": "vpn", "IMAGE": own}
 	for _, image := range []string{"alpine", own} {
-		out, _, err := testWrapper(vpn, nil).createCommand(append(slices.Clone(args), image))
+		out, _, err := testWrapper(vpn, nil).createCommand(t.Context(), append(slices.Clone(args), image))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +453,7 @@ func wslCreate(t *testing.T, args []string, dxg, shared bool) []string {
 		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
 	w.exists = func(p string) bool { return dxg && p == "/dev/dxg" }
 	w.gpuShared = func() bool { return shared }
-	out, _, err := w.createCommand(args)
+	out, _, err := w.createCommand(t.Context(), args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}
@@ -512,7 +521,7 @@ func TestContainerTargetDir(t *testing.T) {
 	sum := strings.Repeat("c", 64)
 	file, _ := sifimage.FileName("a.sif", sum)
 	files := map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
-		sandbox + "/.job.ad": "Cmd = \"run\"\ncontainertargetdir = \"/srv/job\"\nOwner = \"u\"\n"}
+		sandbox + "/scratch/.job.ad": "Cmd = \"run\"\ncontainertargetdir = \"/srv/job\"\nOwner = \"u\"\n"}
 	env := []string{"-e", "_CONDOR_SCRATCH_DIR=" + sandbox + "/scratch", "-e", "PATH_LIST=/bin:" + sandbox + "/scratch/bin",
 		"-e", "OTHER=" + sandbox + "2/x"}
 	out := create(t, with(starter, env, []string{file, sandbox + "/scratch/run", sandbox + "/scratch/arg"}), files)
@@ -537,43 +546,63 @@ func TestContainerTargetDir(t *testing.T) {
 		}
 	}
 	for _, value := range []string{`undefined`, `UNDEFINED`} {
-		files[sandbox+"/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		files[sandbox+"/scratch/.job.ad"] = "ContainerTargetDir = " + value + "\n"
 		create(t, with(starter, []string{file, "./run"}), files)
 	}
 
 	for _, value := range []string{`"relative"`, `"/"`, `"/a/../etc"`, `"/a/./b"`, `"/proc"`, `"/sys/fs"`, `"/dev/shm"`,
 		`"/a b"`, `"/a:b"`, `"/a,b"`, `strcat("/a", "b")`, `"` + sandbox + `"`, `"` + sandbox + `/scratch"`,
 		`"` + htcep.Execute + `"`, `"/var"`, `"` + filepath.Dir(htcep.CacheSocket) + `"`, `"/` + strings.Repeat("a", 300) + `"`} {
-		files[sandbox+"/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		files[sandbox+"/scratch/.job.ad"] = "ContainerTargetDir = " + value + "\n"
 		w := testWrapper(settings, files)
-		if out, _, err := w.createCommand(with(starter, []string{file, "./run"})); err == nil {
+		if out, _, err := w.createCommand(t.Context(), with(starter, []string{file, "./run"})); err == nil {
 			t.Errorf("%s: not refused: %q", value, out)
 		}
 	}
 }
 
+// TestReadJobAd: the job's ad, which only the job's user can read, is read
+// by sif-image as that user, in a small container that has the job's
+// directory alone, read-only; an ad that is not a regular file of at most maxJobAd bytes is not read.
 func TestReadJobAd(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/ad", []byte("A = 1\n"), 0o600); err != nil {
+	f := newFake(t)
+	j := f.j
+	j.workdir = filepath.Join(j.sandbox, "scratch")
+	if err := os.Mkdir(j.workdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if text, ok := readJobAd(dir + "/ad"); !ok || text != "A = 1\n" {
+	if err := os.WriteFile(j.workdir+"/.job.ad", []byte("A = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := conversionWrapper("")
+	if text, ok := w.readJobAd(t.Context(), j); !ok || text != "A = 1\n" {
 		t.Errorf("%q %v", text, ok)
 	}
-	if err := os.Symlink(dir+"/ad", dir+"/link"); err != nil {
-		t.Fatal(err)
+	runs := f.runs()
+	if len(runs) != 1 {
+		t.Fatalf("runs %q", runs)
 	}
-	if err := os.Mkdir(dir+"/dir", 0o700); err != nil {
-		t.Fatal(err)
+	for _, want := range []string{"--network=none ", "--user=1900000001:1900000001 ", fmt.Sprintf("--memory=%d ", inspectMemory),
+		"--volume=" + j.workdir + ":" + j.workdir + ":ro ", "--workdir=" + j.workdir + " ", "--read -- .job.ad "} {
+		if !strings.Contains(runs[0]+" ", want) {
+			t.Errorf("no %q in %q", want, runs[0])
+		}
 	}
-	if err := syscall.Mkfifo(dir+"/fifo", 0o600); err != nil {
-		t.Fatal(err)
+	if strings.Contains(runs[0], "--volume="+j.sandbox+":") {
+		t.Errorf("the container has the sandbox: %q", runs[0])
 	}
-	if err := os.WriteFile(dir+"/big", make([]byte, maxJobAd+1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"link", "dir", "fifo", "big", "gone"} {
-		if _, ok := readJobAd(dir + "/" + name); ok {
+	for name, mk := range map[string]func(string) error{
+		"link": func(p string) error { return os.Symlink("elsewhere", p) },
+		"dir":  func(p string) error { return os.Mkdir(p, 0o700) },
+		"fifo": func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"big":  func(p string) error { return os.WriteFile(p, make([]byte, maxJobAd+1), 0o600) },
+		"gone": func(string) error { return nil },
+	} {
+		_ = os.RemoveAll(j.workdir + "/.job.ad")
+		if err := mk(j.workdir + "/.job.ad"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := w.readJobAd(t.Context(), j); ok {
 			t.Errorf("%s was read", name)
 		}
 	}

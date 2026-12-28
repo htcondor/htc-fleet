@@ -53,8 +53,11 @@ import (
 // number of inodes the image's superblock gives. It checks the file's
 // SHA-256 against the image's name and writes the archive. A file in the
 // job's directory is converted where it is. An object of the OSDF is first
-// downloaded into the job's directory, through the Pelican cache, or without
-// it as HTCondor's plugin does; its blocks are given up as they are read.
+// downloaded, through the Pelican cache, or without it as HTCondor's plugin
+// does, into a directory of its own in downloadDir, which counts against no
+// job's disk; the container has only that directory, and the file's blocks
+// are given up as they are read. HTCondor runs this program as its own
+// user, which cannot write in the job's directory, nor read it.
 //
 // A bad image is refused, which holds the job. Running out of memory,
 // Docker's failures and running out of time are failures; the job is held
@@ -74,8 +77,9 @@ var (
 	plugin = pelicanplugin.Plugin
 	// fetch downloads an object through the cache.
 	fetch = sifimage.Fetch
-	// chown gives a download to the job's user.
-	chown = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
+	// downloadDir is where objects are downloaded, each in a directory of
+	// its own.
+	downloadDir = filepath.Join(htcep.Execute, ".sif-downloads")
 	// freeSpace is the space free on the file system of a directory, or -1
 	// if that cannot be asked.
 	freeSpace = func(dir string) int64 {
@@ -100,8 +104,12 @@ const (
 	// fewCPUs are a conversion's CPUs when the job's are not known.
 	fewCPUs = 2
 	// inspectMemory is the memory of the container that reads an image's
-	// superblock.
+	// superblock, or the job's ad.
 	inspectMemory = 256 << 20
+	// readTime is the most time that reading the job's ad may take.
+	readTime = time.Minute
+	// downloaded is the name of a download in its directory.
+	downloaded = "image.sif"
 	// pluginPath is the PATH that HTCondor's plugin is given.
 	pluginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
@@ -248,11 +256,17 @@ type conversion struct {
 	memory int64    // bytes
 	args   []string // sif-image's
 	out    io.Writer
+	// dir, if not "", is the only directory that the container has, and
+	// where sif-image runs; otherwise the container has the job's sandbox,
+	// and sif-image runs in the job's directory.
+	dir      string
+	readOnly bool // whether dir is mounted read-only
+	quiet    bool // whether what sif-image says is kept from standard error
 }
 
 // convertFile converts a file in the job's directory.
 func (w wrapper) convertFile(ctx context.Context, n sifimage.Name, name string, j job) error {
-	memory, err := w.memoryFor(ctx, j, n.File)
+	memory, size, err := w.memoryFor(ctx, j, n.File)
 	if err != nil {
 		return err
 	}
@@ -262,28 +276,26 @@ func (w wrapper) convertFile(ctx context.Context, n sifimage.Name, name string, 
 			args: []string{"--sha256", n.SHA256, "--tag", name, "--tag", shared, "--", n.File}})
 	})
 	if full, ok := errors.AsType[tooFull](err); ok {
-		var size int64
-		if fi, err := os.Lstat(filepath.Join(j.workdir, n.File)); err == nil {
-			size = fi.Size()
-		}
 		return full.withImage(size)
 	}
 	return err
 }
 
 // memoryFor is the memory to convert a file in the job's directory in, from
-// its superblock, which sif-image reads in a small container.
-func (w wrapper) memoryFor(ctx context.Context, j job, file string) (int64, error) {
+// its superblock, which sif-image reads in a small container, and the
+// file's size.
+func (w wrapper) memoryFor(ctx context.Context, j job, file string) (int64, int64, error) {
 	var out bytes.Buffer
 	if err := w.runConversion(ctx, j, conversion{memory: inspectMemory, out: &limited{w: &out, left: 64 << 10},
 		args: []string{"--inspect", "--", file}}); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var info sif2oci.Info
+	var info sifimage.Inspected
 	if err := json.Unmarshal(out.Bytes(), &info); err != nil {
-		return 0, failure("sif-image --inspect: " + err.Error())
+		return 0, 0, failure("sif-image --inspect: " + err.Error())
 	}
-	return memoryOf(info, j.memory)
+	memory, err := memoryOf(info.Info, j.memory)
+	return memory, info.File, err
 }
 
 // memoryOf is the memory to convert an image in. The converter's own part,
@@ -328,16 +340,26 @@ func (l *limited) Write(b []byte) (int, error) {
 func (w wrapper) runConversion(ctx context.Context, j job, c conversion) error {
 	name := conversionName + random()
 	cpus, procs := conversionCPUs(j)
+	volume, workdir := j.sandbox+":"+j.sandbox, j.workdir
+	if c.dir != "" {
+		volume, workdir = c.dir+":"+c.dir, c.dir
+		if c.readOnly {
+			volume += ":ro"
+		}
+	}
 	args := append([]string{"run", "--name=" + name, "--attach=stdout", "--attach=stderr"}, w.confinementWithoutGPU()...)
 	args = append(args, "--network=none", fmt.Sprintf("--memory=%d", c.memory), fmt.Sprintf("--memory-swap=%d", c.memory), cpus,
 		fmt.Sprintf("--env=GOMEMLIMIT=%d", c.memory/10*9), fmt.Sprintf("--env=GOMAXPROCS=%d", procs),
-		"--volume="+j.sandbox+":"+j.sandbox, "--workdir="+j.workdir, "--user="+j.uid+":"+j.gid,
+		"--volume="+volume, "--workdir="+workdir, "--user="+j.uid+":"+j.gid,
 		w.setting["IMAGE"], htcep.Lib+"/sif-image")
 	args = append(args, c.args...)
 	defer removeContainer(name)
 	var said bytes.Buffer
 	cmd := exec.CommandContext(ctx, docker, args...) //nolint:gosec // checked names and numbers
 	cmd.Stdout, cmd.Stderr = c.out, io.MultiWriter(os.Stderr, &limited{w: &said, left: 4096})
+	if c.quiet {
+		cmd.Stderr = &limited{w: &said, left: 4096}
+	}
 	cmd.WaitDelay = 10 * time.Second
 	err := cmd.Run()
 	if err == nil || ctx.Err() != nil {
@@ -424,25 +446,43 @@ func (w wrapper) confinementWithoutGPU() []string {
 	return all[:len(all)-len(gpu)]
 }
 
-// convertObject downloads an object into the job's directory, where it
-// counts against the job's disk, and converts it there.
+// convertObject downloads an object into a directory of its own, and
+// converts it there.
+//
+// The directory is the wrapper's, which HTCondor runs as its own user, and
+// is not in the job's directory, which that user can neither write nor
+// read: the download counts against no job's disk. The job's user converts
+// it, in a container that has that directory alone: the file, which only
+// the wrapper can reach outside, may be read and written by anyone.
 func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string, j job) error {
+	if err := os.MkdirAll(downloadDir, 0o700); err != nil {
+		return failure(err.Error())
+	}
+	removeStale(downloadDir, time.Now())
 	var size int64 // as the cache gives it
 	if o, ok := sifimage.Lookup(ctx, w.cacheSocket, n.Path); ok {
 		size = o.Size
-		if need, free := size+sif2oci.Need(layerPerByte*size), freeSpace(j.workdir); free >= 0 && free < need {
+		if need, free := size+sif2oci.Need(layerPerByte*size), freeSpace(downloadDir); free >= 0 && free < need {
 			return tooFull{need: need, why: fmt.Sprintf("the disk is too full to download and convert the .sif image: it needs %d MiB free", inMiB(need))}
 		}
 	}
-	folder, err := os.MkdirTemp(lockDir, ".image-")
+	folder, err := os.MkdirTemp(downloadDir, "")
 	if err != nil {
 		return failure(err.Error())
 	}
 	defer func() { _ = os.RemoveAll(folder) }()
-	base := ".htc-ep-" + random() + ".sif"
-	path := filepath.Join(j.workdir, base)
-	defer func() { _ = os.Remove(path) }()
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600) //nolint:gosec // a new file in the job's directory
+	dir, pluginDir := filepath.Join(folder, "image"), filepath.Join(folder, "plugin")
+	if err := os.Mkdir(pluginDir, 0o700); err != nil {
+		return failure(err.Error())
+	}
+	if err = os.Mkdir(dir, 0o700); err == nil {
+		err = os.Chmod(dir, 0o755) //nolint:gosec // for the job's user, in the container
+	}
+	if err != nil {
+		return failure(err.Error())
+	}
+	path := filepath.Join(dir, downloaded)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600) //nolint:gosec // a new file in a new directory
 	if err != nil {
 		return failure(err.Error())
 	}
@@ -453,7 +493,7 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 		// the download is as full for the plugin's.
 		_ = f.Close()
 		_ = os.Remove(path)
-		if err = fetchWithPlugin(ctx, "pelican://"+htcep.Federation()+n.Path, folder, path); err == nil {
+		if err = fetchWithPlugin(ctx, "pelican://"+htcep.Federation()+n.Path, pluginDir, path); err == nil {
 			if f, err = os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW, 0); err == nil { //nolint:gosec // what the plugin wrote
 				sums, err = sifimage.Hash(f)
 			}
@@ -480,9 +520,7 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 	if err != nil {
 		return err
 	}
-	uid, _ := strconv.Atoi(j.uid)
-	gid, _ := strconv.Atoi(j.gid)
-	if err := chown(f, uid, gid); err != nil {
+	if err := f.Chmod(0o666); err != nil { //nolint:gosec // for the job's user, in the container
 		return failure(err.Error())
 	}
 	args := []string{"--sha256", sums.SHA256, "--tag", name, "--tag", shared}
@@ -491,12 +529,27 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 	}
 	tags := []string{name, shared}
 	err = load(ctx, tags, func(out io.Writer) error {
-		return w.runConversion(ctx, j, conversion{memory: memory, out: out, args: append(args, "--", base)})
+		return w.runConversion(ctx, j, conversion{memory: memory, out: out, dir: dir, args: append(args, "--", downloaded)})
 	})
 	if full, ok := errors.AsType[tooFull](err); ok {
 		return full.withImage(sums.Size)
 	}
 	return err
+}
+
+// removeStale removes what is left in dir of downloads whose conversions
+// ended without removing them, as when the startd killed the job: what is
+// older than a conversion may take.
+func removeStale(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > convertTime+time.Minute {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // fetchWithPlugin downloads a URL to a file with HTCondor's plugin, with
@@ -544,10 +597,24 @@ func (w wrapper) checkConversion(ctx context.Context, j job, file string) error 
 	if err != nil {
 		return err
 	}
-	memory, err := w.memoryFor(ctx, j, file)
+	memory, _, err := w.memoryFor(ctx, j, file)
 	if err != nil {
 		return err
 	}
 	return w.runConversion(ctx, j, conversion{memory: memory, out: io.Discard,
 		args: []string{"--sha256", sums.SHA256, "--tag", sharedName(sums.SHA256), "--", file}})
+}
+
+// readJobAd is the job's ad, which the starter writes in the job's
+// directory, where only the job's user can read it: sif-image reads it, as
+// that user, in a small container that has the directory alone, read-only.
+func (w wrapper) readJobAd(ctx context.Context, j job) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, readTime)
+	defer cancel()
+	var out bytes.Buffer
+	if err := w.runConversion(ctx, j, conversion{memory: inspectMemory, out: &limited{w: &out, left: maxJobAd + 1},
+		dir: j.workdir, readOnly: true, quiet: true, args: []string{"--read", "--", ".job.ad"}}); err != nil || out.Len() > maxJobAd {
+		return "", false
+	}
+	return out.String(), true
 }

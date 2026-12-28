@@ -98,11 +98,15 @@ more blocks than one for every 64 bytes of the file system, or a million.
   `pelican_plugin` if the cache gives its MD5. The image is named by the
   object's path and that MD5. If no image of that name is on the machine,
   `docker` downloads the object through the cache in `ep`, or with HTCondor's
-  plugin with an environment of its own, into the job's directory, where it
-  counts against the job's disk; it checks the MD5, and the crc32c if the
-  cache gives one, and converts the object there. With an image of the same
-  SHA-256 it only names it again. Blocks already in the layer are freed from
-  the downloaded file as the conversion goes, on a file system that can. An
+  plugin with an environment of its own, into a directory of its own in
+  `/var/lib/htc-ep/execute/.sif-downloads`, which only `docker` can reach and
+  which counts against no job's disk; it checks the MD5, and the crc32c if
+  the cache gives one, and converts the object there, in a container that has
+  that directory alone. With an image of the same SHA-256 it only names it
+  again. Blocks already in the layer are freed from the downloaded file as
+  the conversion goes, on a file system that can. A download is removed when
+  its conversion ends, and one left by a conversion that was killed is removed
+  by the next download once it is older than a conversion may take. An
   object of which the cache gives only a crc32c is downloaded by
   `pelican_plugin` and converted as a file.
 - A converted image, which every job with the same image shares, counts
@@ -114,10 +118,10 @@ more blocks than one for every 64 bytes of the file system, or a million.
 
 `docker` checks for room only when Docker has no image of the name. A file
 is converted if the file system of the job's directory, which also holds
-Docker's, has twice the image's SquashFS data and a GiB free, as `sif-image`
-checks. An object is downloaded if it has the object's size and twice three
-times that size and a GiB free, three times being what a gzip- or
-zstd-compressed image takes uncompressed. When there is not, the job waits
+Docker's and the downloads, has twice the image's SquashFS data and a GiB
+free, as `sif-image` checks. An object is downloaded if it has the object's
+size and twice three times that size and a GiB free, three times being what
+a gzip- or zstd-compressed image takes uncompressed. When there is not, the job waits
 to be evicted, and runs elsewhere; it looks for room every 5 seconds, and
 converts its image after all if room comes, up to three times. A job that
 needs more free than the whole file system holds is held at once.
@@ -150,8 +154,11 @@ when its output cannot be written.
 A conversion's container is removed however the conversion ends, and the
 images of one that failed after `docker load` took its archive.
 
-A job's `container_target_dir`, which `docker` reads from the ad in the
-job's directory, mounts the directory there as well; the job starts there,
+`docker` runs as HTCondor's user, which can neither read nor write the job's
+directory. It reads the job's ad there, for its `container_target_dir` and
+its `GlobalJobId`, with `sif-image`, as the slot user, in a small container
+that has the directory alone, read-only. A job's `container_target_dir`
+mounts the directory there as well; the job starts there,
 and `HOME`, its command and the environment variables that name the directory
 name it there instead, as HTCondor's Singularity support does.
 

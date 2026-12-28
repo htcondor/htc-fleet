@@ -221,8 +221,8 @@ zstd, xz or lz4, not encrypted, and of at most 4M files and directories.
 Converting it takes 256 MiB of memory and 1 KiB for each file and directory;
 `request_memory` must cover the 1 KiB for each. An
 `osdf://` one whose MD5 the cache gives is downloaded only if the machine has
-not converted it before; the download counts against the job's disk while it
-lasts, and the converted image against no job's. Its job gets an entry in
+not converted it before; neither the download nor the converted image counts
+against the job's disk. Its job gets an entry in
 `/etc/passwd` and `/etc/group`, `APPTAINER_CONTAINER` and `APPTAINER_NAME`,
 as with Apptainer; `docker_override_entrypoint` runs the executable through
 Apptainer's action, as `apptainer exec` does. `container_target_dir` works

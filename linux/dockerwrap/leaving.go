@@ -15,6 +15,7 @@
 package dockerwrap
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -137,8 +138,8 @@ func needed(said string) int64 {
 // globalJobIDOf is the GlobalJobId of the job of a container, from the ad
 // that the starter wrote in its directory, or "". It must name the job that
 // the container's name does.
-func (w wrapper) globalJobIDOf(j job) string {
-	ad, ok := w.jobAd(j.sandbox + "/.job.ad")
+func (w wrapper) globalJobIDOf(ctx context.Context, j job) string {
+	ad, ok := w.ad(ctx, j)
 	if !ok {
 		return ""
 	}
@@ -157,12 +158,12 @@ func (w wrapper) globalJobIDOf(j job) string {
 // need bytes free, or over a fault of the machine if need is 0, until the
 // function it returns is called. That keeps a record of the disk, if told
 // to, for SIFDiskFull.
-func (w wrapper) leaveFor(j job, need int64) func(keep bool) {
+func (w wrapper) leaveFor(ctx context.Context, j job, need int64) func(keep bool) {
 	mark := w.mark
 	if mark == nil {
 		mark = markLeaving
 	}
-	id := w.globalJobIDOf(j)
+	id := w.globalJobIDOf(ctx, j)
 	if id == "" {
 		htcep.Log("ContainerLog", "cannot record that job "+j.name+" waits to leave: its ad gives no GlobalJobId")
 		return func(bool) {}
