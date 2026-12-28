@@ -45,7 +45,7 @@ type fake struct {
 	restarts   []bool
 	stopped    bool // the distribution is stopped, so the next link starts a new boot
 	awake      bool
-	inputs     map[uint32]time.Duration
+	inputs     map[uint32]wsl.HelperReport
 	current    *fakeConn
 	ran        [][]string
 	settingsN  int
@@ -69,7 +69,7 @@ func (c *fakeConn) Wait() error                 { return <-c.done }
 
 func newFake(t *testing.T, conf string) *fake {
 	dir := t.TempDir()
-	f := &fake{t: t, inputs: map[uint32]time.Duration{}}
+	f := &fake{t: t, inputs: map[uint32]wsl.HelperReport{}}
 	f.places = wsl.Places{Conf: filepath.Join(dir, "win", "htc-fleet.conf"), Dir: filepath.Join(dir, "win", "config.d")}
 	f.lp = link.Paths{
 		Run:       filepath.Join(dir, "run"),
@@ -195,12 +195,13 @@ func (f *fake) Restart(_ context.Context, vm bool) error {
 func (f *fake) Places() wsl.Places { return f.places }
 
 func (f *fake) Owner(*wsl.Settings) wsl.Owner {
-	return wsl.Owner{IdleSeconds: 600, Load: 0.25, Sessions: 1}
+	return wsl.Owner{IdleSeconds: 600, Load: 0.25, Sessions: 1, GPU: wsl.GPU{OK: true, Lent: true, Measured: true,
+		IdleSeconds: 1834, TotalMemoryMB: 12288, Load: 0.07, LoadPeak: 0.31, Engine: "3D", MemoryMB: 612}}
 }
 
-func (f *fake) Input(session uint32, idle time.Duration) {
+func (f *fake) Input(session uint32, r wsl.HelperReport) {
 	f.mu.Lock()
-	f.inputs[session] = idle
+	f.inputs[session] = r
 	f.mu.Unlock()
 }
 
@@ -426,7 +427,7 @@ func TestServiceControl(t *testing.T) {
 	user := newClient(t, s, Client{Session: 2, User: `PC\ann`})
 	lines, code := user.do("status")
 	if code != "0" || !strings.Contains(strings.Join(lines, "\n"), "Distribution: running") ||
-		lines[len(lines)-1] != "ran htc-zygote status" {
+		lines[len(lines)-1] != "ran htc-zygote status" || !slices.Contains(lines, "GPU: lent; the owner last used it 30m34s ago") {
 		t.Errorf("status: %s %q", code, lines)
 	}
 	if _, code := user.do("pause"); code != "2" {
@@ -457,10 +458,38 @@ func TestServiceControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the input", func() bool {
-		d := time.Duration(0)
-		f.get(func() { d = f.inputs[2] })
-		return d == 1500*time.Millisecond
+		var r wsl.HelperReport
+		f.get(func() { r = f.inputs[2] })
+		return r == wsl.HelperReport{Idle: 1500 * time.Millisecond}
 	})
+	if err := wsl.NewReport(KindInput).Set("IdleMs", "20").Set("FullScreen", "True").Encode(user.c); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "full screen", func() bool {
+		var r wsl.HelperReport
+		f.get(func() { r = f.inputs[2] })
+		return r == wsl.HelperReport{Idle: 20 * time.Millisecond, FullScreen: true, FullScreenKnown: true}
+	})
+}
+
+func TestGPUStatus(t *testing.T) {
+	for _, c := range []struct {
+		g    wsl.GPU
+		want []string
+	}{
+		{wsl.GPUOff(wsl.NoGPU), []string{"GPU: not lent (the PC has no NVIDIA GPU)"}},
+		{wsl.GPU{Lent: true, Reason: "htc-fleet's virtual machine: its memory process cannot be found"},
+			[]string{"GPU: lent; whether the owner uses it cannot be told (htc-fleet's virtual machine: its memory process cannot be found)"}},
+		{wsl.GPU{OK: true, Lent: true, Measured: true, FullScreen: true, TotalMemoryMB: 8192, Load: 0.5, LoadPeak: 0.97,
+			Engine: "3D", VideoLoad: 0.01, MemoryMB: 3000, FleetMemoryMB: 0, FleetLoad: 0},
+			[]string{"GPU: lent; the owner last used it 0s ago", "  A program is full screen",
+				"  Owner's load: 0.50 over a minute, 0.97 at most (3D); video 0.01",
+				"  Memory: the owner's 3000 MB, the jobs' 0 MB, of 8192 MB", "  Jobs' load: 0.00"}},
+	} {
+		if got := gpuStatus(c.g); !slices.Equal(got, c.want) {
+			t.Errorf("%+v:\n%q", c.g, got)
+		}
+	}
 }
 
 // A command stops in the distribution when its client hangs up, and a client

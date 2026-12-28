@@ -51,6 +51,7 @@ settings change that:
 | `ZYGOTE_WSL_KEEP_AWAKE` | `True` | Keep the PC awake while a job runs |
 | `ZYGOTE_WSL_MEMORY_MB` | half the PC's memory | Memory for jobs |
 | `ZYGOTE_WSL_PROCESSORS` | all | Processors for jobs |
+| `ZYGOTE_WSL_GPU` | `True` | `False`: jobs never get the GPU, whatever the PC's page says |
 
 A PC that sleeps takes no jobs; its power plan sets when it sleeps.
 
@@ -64,6 +65,16 @@ such as `50-site.conf`, which only administrators may change. The rest are in
 
 With `HTC_EP_LENDING_HOURS` from the profile or the PC's page in the service,
 jobs run only in those hours of the week, in Windows' time zone.
+
+With `HTC_EP_SHARE_GPU = true`, likewise, jobs may use the PC's NVIDIA GPU;
+jobs that need no GPU run beside them. A job with the GPU starts only once
+nobody has used the GPU on Windows for `StartIdleTime`, and leaves within
+half a minute when somebody does. Using the GPU means a program full screen, a
+GPU engine busy (25% for 4 seconds, or 10% over a minute), or 1 GB of the
+GPU's memory, or 15% of it if more. Watching a video does not count. When Windows
+cannot tell, no job uses the GPU. A PC with two NVIDIA GPUs lends neither.
+The GPU needs NVIDIA's driver for Windows. `htc-wsl status` shows what
+Windows sees of the GPU.
 
 ## Commands
 

@@ -202,7 +202,7 @@ func TestWindowsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Service != "https://fleet.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || c.Allow.GPUs || len(c.Warnings()) != 0 ||
+	if c.Service != "https://fleet.test" || !slices.Equal(c.ReleaseKeys, []string{w.mine}) || !c.Allow.GPUs || len(c.Warnings()) != 0 ||
 		!slices.ContainsFunc(c.Allow.Binds, func(b Bind) bool { return b.Path == wslReports }) {
 		t.Errorf("%+v %+v %q", c, c.Allow, c.Warnings())
 	}

@@ -30,12 +30,15 @@ type Platform struct {
 
 	tracker *tracker
 	power   *powerRequest
+	vm      *vmFinder
+	gpu     *gpuSampler
 
 	mu       sync.Mutex
 	session  *Session
 	settings *wsl.Settings
 	load     loadMeter
 	metered  string // what was last logged of the network's cost
+	vmSaid   string // what was last logged of finding the virtual machine
 }
 
 var _ service.Platform = (*Platform)(nil)
@@ -46,11 +49,14 @@ func NewPlatform(p Paths, logger *log.Logger, key *mldsa.PrivateKey) (*Platform,
 	if err != nil {
 		return nil, err
 	}
-	return &Platform{P: p, Log: logger, Key: key, tracker: newTracker(), power: power}, nil
+	w := &Platform{P: p, Log: logger, Key: key, tracker: newTracker(), power: power, vm: &vmFinder{p: p}}
+	w.gpu = &gpuSampler{log: logger.Printf, vm: w.vm, tracker: w.tracker}
+	return w, nil
 }
 
-// Close logs htc-fleet off and ends the helpers.
+// Close logs htc-fleet off and ends the helpers and the GPU's sampling.
 func (w *Platform) Close() {
+	w.gpu.halt()
 	w.tracker.stopHelpers()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -244,18 +250,29 @@ func (w *Platform) Owner(s *wsl.Settings) wsl.Owner {
 		metered = false
 		said = fmt.Sprintf("whether the network is metered cannot be told, so it counts as not metered: %v", err)
 	}
+	_, vm := w.vm.find()
 	w.mu.Lock()
-	load := w.load.measure(now)
+	load := w.load.measure(now, vm)
 	if said != w.metered {
 		w.metered = said
 		w.Log.Print(said)
+	}
+	if vm.Problem != w.vmSaid {
+		w.vmSaid = vm.Problem
+		if vm.Problem == "" {
+			w.Log.Print("found the virtual machine's processes")
+		} else {
+			w.Log.Printf("the virtual machine's processes are not known, so the owner's load leaves out every WSL machine's: %s", vm.Problem)
+		}
 	}
 	w.mu.Unlock()
 	w.tracker.mu.Lock()
 	leaving := w.tracker.leaving
 	w.tracker.mu.Unlock()
 	boot := now.Add(-time.Duration(tickCount64()) * time.Millisecond) //nolint:gosec // milliseconds since boot fit
-	return wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Metered: metered, Leaving: leaving}, s)
+	o := wsl.Decide(wsl.Inputs{Now: now, Boot: boot, Sessions: sessions, Load: load, Battery: battery, Metered: metered, Leaving: leaving}, s)
+	o.GPU = w.gpu.report(s.GPU, now)
+	return o
 }
 
 // Leaving marks Windows as shutting down.
@@ -266,8 +283,8 @@ func (w *Platform) Leaving() {
 }
 
 // Input is a helper's report.
-func (w *Platform) Input(session uint32, idle time.Duration) {
-	w.tracker.input(session, idle, time.Now())
+func (w *Platform) Input(session uint32, r wsl.HelperReport) {
+	w.tracker.input(session, r, time.Now())
 }
 
 // Host is Windows' networks.

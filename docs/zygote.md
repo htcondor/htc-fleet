@@ -179,8 +179,10 @@ each with where it was set. When the policy lacks entries of the built-in one,
   and its profiles must be allowed too. `ZYGOTE_ALLOW_DOCKER_SOCKET = False`
   with `ZYGOTE_ALLOW_DOCKER_JOBS = True` allows only the narrower socket.
 - A component that asks for the GPUs gets them where the machine's NVIDIA
-  driver lists a GPU in `/proc/driver/nvidia/gpus`, and starts without them
-  where it lists none. One that started without them is replaced, drained
+  driver lists a GPU in `/proc/driver/nvidia/gpus`, or, in WSL, where
+  `/usr/lib/wsl/lib` has NVIDIA's `libcuda.so` from Windows and
+  `/usr/bin/nvidia-container-runtime-hook` is installed. It starts without
+  them elsewhere. One that started without them is replaced, drained
   first, once a GPU is listed, as after a driver that loads late; until then
   its status says that it started without the GPUs.
 - An AppArmor profile must be named `htc-...` or `chtc-...`.
