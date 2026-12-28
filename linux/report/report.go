@@ -23,7 +23,8 @@
 // JobsDone and JobsCut count the jobs that ran here and ended since the
 // container started, from the startd's history, as the starter saw them: a
 // job is cut short if the startd preempted it or drained it away, if its
-// starter failed, or if it had not ended when its starter did. A job that
+// starter failed, if it had not ended when its starter did, or if its ad in
+// the history is not as the startd writes one. A job that
 // ended on its own is done, whatever its exit status. One that never ran
 // counts as neither. Jobs lists the last of them, newest first, as JSON: each
 // one's access point, ID and project, when it started and ended, and whether
