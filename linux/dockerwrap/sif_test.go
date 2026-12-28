@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -410,6 +411,42 @@ echo 'TransferSuccess = true' > "$4"
 	}
 	if args, _ := os.ReadFile(filepath.Join(pluginDir, "args")); !strings.HasPrefix(string(args), "-infile ") { //nolint:gosec // the test's file
 		t.Errorf("args %s", args)
+	}
+}
+
+// TestADiskThatFillsDuringTheDownload: a download through the cache that
+// finds the disk full is not tried again with the plugin, and the job waits
+// for room, with what the object needs.
+func TestADiskThatFillsDuringTheDownload(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	socket := serveObject(t, "/ospool/b.sif", data, digest, &fail, &gets)
+	pluginDir := t.TempDir()
+	script := "#!/bin/sh\ntouch " + pluginDir + "/ran\necho 'TransferSuccess = true' > \"$4\"\n"
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin"), []byte(script), 0o700); err != nil { //nolint:gosec // a script for the test
+		t.Fatal(err)
+	}
+	wasPlugin, wasFetch := plugin, fetch
+	plugin = filepath.Join(pluginDir, "plugin")
+	fetch = func(_ context.Context, _, _ string, w io.Writer) (sifimage.Sums, error) {
+		_, _ = w.Write(data[:100])
+		return sifimage.Sums{}, &os.PathError{Op: "write", Path: "a.sif", Err: syscall.ENOSPC}
+	}
+	t.Cleanup(func() { plugin, fetch = wasPlugin, wasFetch })
+	f.j.image, _ = sifimage.URLName("/ospool/b.sif", sum)
+	err := conversionWrapper(socket).convert(t.Context(), f.j)
+	size := int64(len(data))
+	if full, ok := errors.AsType[tooFull](err); !ok || full.need != size+sif2oci.Need(layerPerByte*size) {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginDir, "ran")); err == nil {
+		t.Error("the plugin downloaded it")
+	}
+	if left, _ := os.ReadDir(f.j.workdir); len(left) != 0 {
+		t.Errorf("left in the job's directory: %v", left)
 	}
 }
 

@@ -72,6 +72,8 @@ var (
 	convertTime = time.Hour
 	// plugin is HTCondor's plugin.
 	plugin = pelicanplugin.Plugin
+	// fetch downloads an object through the cache.
+	fetch = sifimage.Fetch
 	// chown gives a download to the job's user.
 	chown = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 	// freeSpace is the space free on the file system of a directory, or -1
@@ -441,9 +443,10 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 		return failure(err.Error())
 	}
 	defer func() { _ = f.Close() }() // the one open at the end
-	sums, err := sifimage.Fetch(ctx, w.cacheSocket, n.Path, f)
-	if err != nil && ctx.Err() == nil {
-		// As HTCondor's plugin does without the cache
+	sums, err := fetch(ctx, w.cacheSocket, n.Path, f)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, syscall.ENOSPC) {
+		// As HTCondor's plugin does without the cache; a disk too full for
+		// the download is as full for the plugin's.
 		_ = f.Close()
 		_ = os.Remove(path)
 		if err = fetchWithPlugin(ctx, "pelican://"+htcep.Federation()+n.Path, folder, path); err == nil {
