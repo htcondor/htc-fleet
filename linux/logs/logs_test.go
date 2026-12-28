@@ -235,7 +235,20 @@ func TestLinesAfterALineBreak(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	f.write(stamped + "four\n")
-	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: " + stamped + "four"}) {
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: (after a line break) " + stamped + "four"}) {
+		t.Fatalf("%q", got)
+	}
+	f.write(stamped + "Job said: ** condor_starter (CONDOR_STARTER) STARTING UP\n" + stamped + "five\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{
+		"starter slot1_1: (after a line break) " + stamped + "Job said: ** condor_starter (CONDOR_STARTER) STARTING UP",
+		"starter slot1_1: (after a line break) " + stamped + "five"}) {
+		t.Fatalf("%q", got)
+	}
+	f.write(stamped + "******************************************************\n" +
+		stamped + "** condor_starter (CONDOR_STARTER) STARTING UP\n" + stamped + "six\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{
+		"starter slot1_1: (after a line break) " + stamped + "******************************************************",
+		"starter slot1_1: " + stamped + "** condor_starter (CONDOR_STARTER) STARTING UP", "starter slot1_1: " + stamped + "six"}) {
 		t.Fatalf("%q", got)
 	}
 }

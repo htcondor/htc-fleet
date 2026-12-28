@@ -66,7 +66,10 @@ var (
 	// programs; daemonLine, each line of the starter's own.
 	stamp      = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (\(pid:[0-9]+\) )?`)
 	daemonLine = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \(pid:[0-9]+\) `)
-	noise      = regexp.MustCompile(`STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)` +
+	// starterStarts is the line a starter writes as it starts.
+	starterStarts = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \(pid:[0-9]+\) ` +
+		`\*\* \S+ \(CONDOR_STARTER\) STARTING UP$`)
+	noise = regexp.MustCompile(`STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)` +
 		`|checking for job environment vars`)
 	// The docker wrapper's command line, and what a job was given or runs,
 	// to the end of the line
@@ -149,6 +152,7 @@ type Follower struct {
 	file   *os.File
 	rest   []byte
 	name   string // the daemon's
+	broken bool   // whether a line without the starter's stamp has been read
 	label  string // what each line shown starts with
 	minute int64
 	count  int
@@ -230,18 +234,22 @@ func (f *Follower) Lines() []string {
 // them in a minute of the clock, which counts seconds.
 //
 // In the starter's log, the lines read after the rest of a message with a line
-// break in it are marked: the job may have written them.
+// break in it are marked, as the job may have written them, until a starter
+// starts again.
 func (f *Follower) Show(w io.Writer, clock func() float64) error {
-	broken := false
 	for _, raw := range f.Lines() {
-		if f.name == "starter" && !daemonLine.MatchString(raw) {
-			broken = true
+		if f.name == "starter" {
+			if !daemonLine.MatchString(raw) {
+				f.broken = true
+			} else if starterStarts.MatchString(raw) {
+				f.broken = false
+			}
 		}
 		line := Clean(f.name, raw)
 		if line == "" {
 			continue
 		}
-		if broken {
+		if f.broken {
 			line = "(after a line break) " + line
 		}
 		minute := int64(math.Floor(clock() / 60))
