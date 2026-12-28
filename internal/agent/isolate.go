@@ -119,12 +119,19 @@ func newIsolator(log *slog.Logger, wake func()) *isolator {
 	return &isolator{
 		log: log, kernel: &isolation.NFTables{}, follow: isolation.Follow(0),
 		network:   func() (isolation.Network, error) { return isolation.ReadNetwork(0) },
-		resolvers: func() []netip.Addr { return isolation.ReadResolvers(isolation.ResolvConfs...) },
+		resolvers: containerResolvers,
 		lookup:    lookupHost,
 		wake:      wake,
 		changed:   make(chan struct{}, 1),
 		names:     map[string][]netip.Addr{},
 	}
+}
+
+// containerResolvers are the name servers that Docker gives containers, or
+// none if they cannot be read.
+func containerResolvers() []netip.Addr {
+	found, _ := dockerResolvers(resolvConfs)
+	return found
 }
 
 // lookupHost gives the IPv4 and the IPv6 addresses of a name, sorted, IPv4

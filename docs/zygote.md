@@ -312,7 +312,7 @@ line, each with the hash of the one before. Older files are compressed.
   systemd-resolved's `/run/systemd/resolve/resolv.conf` when the first names
   `127.0.0.53` alone, without loopback addresses. htc-zygote reads them every
   5 seconds and rewrites the file when they change; it is missing while they
-  cannot be read.
+  cannot be read. The isolation rules' name servers are the same ones.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version

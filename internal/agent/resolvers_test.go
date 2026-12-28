@@ -16,6 +16,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -77,5 +78,33 @@ func TestResolvers(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(copied); string(got) != "nameserver 192.168.1.1\n" { //nolint:gosec // below t.TempDir
 		t.Errorf("%q", got)
+	}
+}
+
+// The isolation rules open the name servers that Docker gives containers:
+// /etc/resolv.conf's, even when systemd-resolved lists others, unless it
+// names systemd-resolved's stub alone.
+func TestDockerResolvers(t *testing.T) {
+	dir := t.TempDir()
+	paths := [2]string{filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "resolved.conf")}
+	for _, c := range []struct{ etc, resolved, want string }{
+		{"nameserver 192.168.1.1\n", "nameserver 10.8.0.53\n", "[192.168.1.1]"},
+		{"nameserver 127.0.0.53\n", "nameserver 10.8.0.53\nnameserver 192.168.1.1\n", "[10.8.0.53 192.168.1.1]"},
+		{"nameserver 10.255.255.254\nnameserver ::1\n", "", "[10.255.255.254]"},
+	} {
+		for i, text := range []string{c.etc, c.resolved} {
+			if err := os.WriteFile(paths[i], []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := dockerResolvers(paths); err != nil || fmt.Sprint(got) != c.want {
+			t.Errorf("%q, %q: %v, %v, want %s", c.etc, c.resolved, got, err, c.want)
+		}
+	}
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := dockerResolvers(paths); err == nil || got != nil {
+		t.Errorf("without /etc/resolv.conf: %v, %v", got, err)
 	}
 }

@@ -62,11 +62,10 @@ func nameservers(path string) ([]netip.Addr, error) {
 	return out, lines.Err()
 }
 
-// hostResolvers are the name servers that Docker gives containers, as
-// resolv.conf's nameserver lines: those of the first of paths, or of the
-// second when the first names 127.0.0.53 alone, without loopback addresses,
-// which containers cannot reach.
-func hostResolvers(paths [2]string) ([]byte, error) {
+// dockerResolvers are the name servers that Docker gives containers: those
+// of the first of paths, or of the second when the first names 127.0.0.53
+// alone, without loopback addresses, which containers cannot reach.
+func dockerResolvers(paths [2]string) ([]netip.Addr, error) {
 	found, err := nameservers(paths[0])
 	if err == nil && slices.Equal(found, []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 53})}) {
 		found, err = nameservers(paths[1])
@@ -74,11 +73,18 @@ func hostResolvers(paths [2]string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return slices.DeleteFunc(found, func(a netip.Addr) bool { return a.Unmap().IsLoopback() }), nil
+}
+
+// hostResolvers are dockerResolvers as resolv.conf's nameserver lines.
+func hostResolvers(paths [2]string) ([]byte, error) {
+	found, err := dockerResolvers(paths)
+	if err != nil {
+		return nil, err
+	}
 	var b bytes.Buffer
 	for _, a := range found {
-		if !a.Unmap().IsLoopback() {
-			fmt.Fprintf(&b, "nameserver %s\n", a)
-		}
+		fmt.Fprintf(&b, "nameserver %s\n", a)
 	}
 	return b.Bytes(), nil
 }

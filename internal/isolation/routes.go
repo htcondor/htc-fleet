@@ -344,10 +344,6 @@ func (n *Network) tunnelled(r route, names []string, isEnd map[netip.Addr]bool) 
 	}
 }
 
-// ResolvConfs are where ReadResolvers looks, in order: the first that can be
-// read is used.
-var ResolvConfs = []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
-
 // ReadResolvers gives the host's own name servers, IPv4 and then IPv6, to
 // which Docker sends the containers' lookups, from the first of the files
 // that can be read. Loopback addresses are left out, and so are IPv6
