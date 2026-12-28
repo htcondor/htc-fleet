@@ -330,6 +330,7 @@ Uninstalling, but not upgrading, runs `htc-wsl unregister` before the service st
 | `logs` | The last 200 lines of `htc-wsl`'s log |
 | `enroll`, `key` | As htc-zygote's |
 | `connect` | Waits for the distribution, then enrolls the PC and opens the page for the code |
+| `restart [-vm] [-force]` | Stops the distribution and starts it again, as for new settings: `wsl --terminate htc-fleet` as `htc-fleet`, and with `-vm` WSL's virtual machine too. htc-zygote restarts and its containers stop; while jobs run it needs `-force`. The service logs who asked, and the line reaches the distribution's log once it runs again |
 
 Administrators may run all of them; other signed-in users `status`, and `pause` and `resume` while `ZYGOTE_WSL_USERS_MAY_PAUSE` is `True`. There is no tray icon. One command runs at a time; a second gets "one command at a time". A command that is stopped, or whose console closes, stops in the distribution too. Owners' documentation: [Windows PCs](../../docs/windows.md).
 

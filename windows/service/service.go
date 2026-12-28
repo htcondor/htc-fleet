@@ -108,13 +108,21 @@ type Service struct {
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
 
-	leave   chan leaveRequest // Uninstall, to Run
-	leaving *leaveRequest     // what ended the link; Run's alone
+	leave   chan leaveRequest   // Uninstall, to Run
+	leaving *leaveRequest       // what ended the link; Run's alone
+	restart chan restartRequest // "htc-wsl restart", to Run
 }
 
 // leaveRequest is an Uninstall waiting for Run.
 type leaveRequest struct {
 	line func(string)
+	done chan error
+}
+
+// restartRequest is an "htc-wsl restart" waiting for Run.
+type restartRequest struct {
+	vm   bool   // WSL's virtual machine too
+	by   string // who asked
 	done chan error
 }
 
@@ -150,7 +158,8 @@ func (c *linkConn) send(r *wsl.Report) error {
 // New makes the service.
 func New(p Platform, logger *log.Logger) *Service {
 	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
-		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest)}
+		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest),
+		restart: make(chan restartRequest)}
 }
 
 // Poke has the service send the owner's and the host's reports now, for
@@ -169,14 +178,30 @@ func (s *Service) logf(format string, args ...any) {
 	s.mu.Lock()
 	c := s.conn
 	if c == nil {
-		s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
-		if len(s.backlog) > maxBacklog {
-			s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
-		}
+		s.keep(line)
 	}
 	s.mu.Unlock()
 	if c != nil {
 		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	}
+}
+
+// logNext logs a line, and passes it on to the distribution's log when the
+// link next starts: the distribution's log goes with a restart, which may
+// come before htc-zygote reads it.
+func (s *Service) logNext(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	s.Log.Print(line)
+	s.mu.Lock()
+	s.keep(line)
+	s.mu.Unlock()
+}
+
+// keep keeps a line for the next link. s.mu is held.
+func (s *Service) keep(line string) {
+	s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
+	if len(s.backlog) > maxBacklog {
+		s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
 	}
 }
 
@@ -256,6 +281,9 @@ func (s *Service) Run(ctx context.Context) {
 			t.Stop()
 			s.removed(ctx, req)
 			return
+		case req := <-s.restart:
+			t.Stop()
+			s.forceRestart(ctx, req)
 		case <-t.C:
 		}
 		wait = min(wait*2, s.Timing.MaxBackoff)
@@ -277,10 +305,15 @@ func (s *Service) removed(ctx context.Context, req leaveRequest) {
 			s.logf("the distribution is removed")
 		}
 		req.done <- err
-		select {
-		case <-ctx.Done():
-			return
-		case req = <-s.leave:
+		for again := false; !again; {
+			select {
+			case <-ctx.Done():
+				return
+			case req = <-s.leave:
+				again = true
+			case r := <-s.restart:
+				r.done <- errors.New("the distribution was removed, for the uninstall")
+			}
 		}
 	}
 }
@@ -462,6 +495,10 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 			return errors.Join(errLeaving, s.end(conn, cancel, readErr, nil))
 		case <-report.C:
 		case <-s.poke:
+		case req := <-s.restart:
+			if s.forceRestart(ctx, req) {
+				return errors.Join(errRestarted, s.end(conn, cancel, readErr, nil))
+			}
 		case st := <-states:
 			if s.onState(lctx, settings, st) {
 				// What the link still says is about the distribution that was
@@ -535,6 +572,27 @@ func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkSt
 	s.vmStale = s.vmStale && !vmStale
 	s.mu.Unlock()
 	return true
+}
+
+// forceRestart restarts the distribution, and WSL's virtual machine if
+// asked, for "htc-wsl restart", and says whether it did.
+func (s *Service) forceRestart(ctx context.Context, req restartRequest) bool {
+	what := "the distribution"
+	if req.vm {
+		what = "the distribution and WSL's virtual machine"
+	}
+	s.setStep("restarting " + what + ", as " + req.by + " asked")
+	s.logNext("restarting %s: asked by %s", what, req.by)
+	err := s.P.Restart(ctx, req.vm)
+	if err != nil {
+		s.logf("restarting %s: %v", what, err)
+	} else if req.vm {
+		s.mu.Lock()
+		s.vmStale = false
+		s.mu.Unlock()
+	}
+	req.done <- err
+	return err == nil
 }
 
 // end closes the link and waits for it.

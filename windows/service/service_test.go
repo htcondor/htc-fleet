@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"io"
 	"log"
 	"math/big"
@@ -401,7 +402,13 @@ func newClient(t *testing.T, s *Service, who Client) *client {
 
 func (c *client) do(command string) (lines []string, code string) {
 	c.t.Helper()
-	if err := wsl.NewReport(KindControl).Set("Command", command).Encode(c.c); err != nil {
+	return c.send(wsl.NewReport(KindControl).Set("Command", command))
+}
+
+// send sends a command's report, as htc-wsl does for one with arguments.
+func (c *client) send(r *wsl.Report) (lines []string, code string) {
+	c.t.Helper()
+	if err := r.Encode(c.c); err != nil {
 		c.t.Fatal(err)
 	}
 	for {
@@ -561,6 +568,8 @@ func TestAllowed(t *testing.T) {
 		{"shell", admin, may, false},
 		{Uninstall, admin, may, false},
 		{Uninstall, Client{System: true}, nil, true},
+		{Restart, user, may, false},
+		{Restart, admin, nil, true},
 	} {
 		if got := Allowed(c.cmd, c.c, c.s); got != c.want {
 			t.Errorf("Allowed(%s, admin=%v) = %v", c.cmd, c.c.Admin, got)
@@ -955,4 +964,166 @@ func TestServiceUninstallWhenDown(t *testing.T) {
 	if lines, code := installer.do(Uninstall); code != "0" || !slices.Contains(lines, "unregistered") {
 		t.Fatalf("uninstall: %s %q", code, lines)
 	}
+}
+
+// restart is "htc-wsl restart" with its arguments.
+func restart(t *testing.T, args ...string) *wsl.Report {
+	t.Helper()
+	r, err := RestartRequest(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRestartRequest(t *testing.T) {
+	for _, c := range []struct {
+		args      []string
+		vm, force string
+	}{
+		{nil, "false", "false"},
+		{[]string{"-vm"}, "true", "false"},
+		{[]string{"-force", "-vm"}, "true", "true"},
+	} {
+		r := restart(t, c.args...)
+		cmd, _ := r.Get("Command")
+		vm, _ := r.Get("VM")
+		force, _ := r.Get("Force")
+		if r.Kind != KindControl || cmd != Restart || vm != c.vm || force != c.force {
+			t.Errorf("%q: %s", c.args, r.Text())
+		}
+	}
+	var out bytes.Buffer
+	if _, err := RestartRequest([]string{"-h"}, &out); !errors.Is(err, flag.ErrHelp) || !strings.Contains(out.String(), "containers") {
+		t.Errorf("-h: %v %q", err, out.String())
+	}
+	out.Reset()
+	if _, err := RestartRequest([]string{"now"}, &out); err == nil || !strings.Contains(out.String(), `"now"`) {
+		t.Errorf("an argument: %v %q", err, out.String())
+	}
+}
+
+// An administrator restarts the distribution, and WSL's virtual machine,
+// and the service starts the link again; a user may not.
+func TestServiceForcedRestart(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, logs := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	eventually(t, "the settings", func() bool { return s.settingsLoaded() })
+
+	user := newClient(t, s, Client{Session: 2, User: `PC\ann`})
+	if lines, code := user.send(restart(t)); code != "2" || len(lines) != 1 || !strings.Contains(lines[0], "Run as administrator") {
+		t.Errorf("a user restarted: %s %q", code, lines)
+	}
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	lines, code := admin.send(restart(t))
+	if code != "0" || !strings.Contains(lines[len(lines)-1], "the service starts it again") {
+		t.Errorf("restart: %s %q", code, lines)
+	}
+	links := func(n int) func() bool {
+		return func() bool {
+			got := 0
+			f.get(func() { got = f.links })
+			return got >= n
+		}
+	}
+	eventually(t, "the second link", links(2))
+	f.get(func() {
+		if !slices.Equal(f.restarts, []bool{false}) {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+	// The line reaches the new boot's log, which htc-zygote sends fleetd.
+	eventually(t, "the log in the distribution",
+		fileHas(filepath.Join(f.lp.Run, "log"), `restarting the distribution: asked by PC\it`))
+
+	lines, code = admin.send(restart(t, "-vm"))
+	if code != "0" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "idle for 1m0s") }) {
+		t.Errorf("restart -vm: %s %q", code, lines)
+	}
+	eventually(t, "the third link", links(3))
+	f.get(func() {
+		if !slices.Equal(f.restarts, []bool{false, true}) {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+	if !strings.Contains(logs.String(), `restarting the distribution and WSL's virtual machine: asked by PC\it`) {
+		t.Errorf("log:\n%s", logs)
+	}
+	// It is no problem of the link's.
+	eventually(t, "the distribution", func() bool { return slices.Contains(s.status(), "Distribution: running") })
+	if strings.Contains(logs.String(), "link: ") || strings.Contains(strings.Join(s.status(), "\n"), "Problem: ") {
+		t.Errorf("status %q, log:\n%s", s.status(), logs)
+	}
+}
+
+// While jobs run, a restart needs -force.
+func TestServiceForcedRestartJobs(t *testing.T) {
+	f := newFake(t, baseConf)
+	if err := os.Mkdir(filepath.Join(f.lp.Jobs, "docker-1.scope"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := start(t, f)
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	eventually(t, "the job", func() bool { return slices.Contains(s.status(), "Jobs running: 1") })
+	if lines, code := admin.send(restart(t)); code != "1" || len(lines) != 1 || !strings.Contains(lines[0], "htc-wsl restart -force") {
+		t.Errorf("restart with a job: %s %q", code, lines)
+	}
+	f.get(func() {
+		if len(f.restarts) != 0 {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+	if lines, code := admin.send(restart(t, "-force")); code != "0" {
+		t.Errorf("restart -force: %s %q", code, lines)
+	}
+	f.get(func() {
+		if !slices.Equal(f.restarts, []bool{false}) {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
+}
+
+// A restart while the link does not start; with -vm, only once the settings
+// are read.
+func TestServiceForcedRestartWhenDown(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.prepareErr = errors.New("htc-fleet's registry: busy")
+	s, _ := start(t, f)
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if lines, code := admin.send(restart(t, "-vm")); code != "1" || !strings.Contains(lines[0], "without -vm") {
+		t.Errorf("restart -vm without settings: %s %q", code, lines)
+	}
+	if lines, code := admin.send(restart(t)); code != "0" {
+		t.Errorf("restart: %s %q", code, lines)
+	}
+	f.get(func() {
+		if !slices.Equal(f.restarts, []bool{false}) {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+		f.prepareErr = nil
+	})
+	eventually(t, "the log in the distribution",
+		fileHas(filepath.Join(f.lp.Run, "log"), `while the distribution was down: `))
+	eventually(t, "the restart in it", fileHas(filepath.Join(f.lp.Run, "log"), `restarting the distribution: asked by PC\it`))
+}
+
+// After the uninstall, a restart is refused.
+func TestServiceForcedRestartRemoved(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.linkErr = errors.New("wsl.exe: no")
+	s, _ := start(t, f)
+	installer := newClient(t, s, Client{System: true})
+	if _, code := installer.do(Uninstall); code != "0" {
+		t.Fatalf("uninstall: %s", code)
+	}
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if lines, code := admin.send(restart(t)); code != "1" || !slices.Contains(lines, "the distribution was removed, for the uninstall") {
+		t.Errorf("restart after the uninstall: %s %q", code, lines)
+	}
+	f.get(func() {
+		if len(f.restarts) != 0 {
+			t.Errorf("restarts = %v", f.restarts)
+		}
+	})
 }
