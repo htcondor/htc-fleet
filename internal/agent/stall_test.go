@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,15 +148,27 @@ func TestJobInTime(t *testing.T) {
 }
 
 // A loop that finishes no round for stallAfter is a problem until it
-// finishes one again.
+// finishes one again. Once it has been stuck for restartAfter, the agent is
+// asked to restart, once, without another dump.
 func TestStuckLoop(t *testing.T) {
 	watching(t, func(d *watchdog, log *dogLog, stop func()) {
 		told := 0
+		var restarts []string
 		var mu sync.Mutex
 		d.told = func() {
 			mu.Lock()
 			defer mu.Unlock()
 			told++
+		}
+		d.restart = func(why string) {
+			mu.Lock()
+			defer mu.Unlock()
+			restarts = append(restarts, why)
+		}
+		restarted := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(restarts)
 		}
 		time.Sleep(time.Minute)
 		stop()
@@ -174,10 +187,26 @@ func TestStuckLoop(t *testing.T) {
 		if log.count("level=WARN", `msg="the engine's loop is stuck"`) != 1 || dumps(log.String()) != 1 {
 			t.Fatalf("no warning and dump\n%s", log)
 		}
+		d.mu.Lock()
+		since := d.round
+		d.mu.Unlock()
+		time.Sleep(time.Until(since.Add(restartAfter)) - watchEvery)
+		synctest.Wait()
+		if r := restarted(); len(r) != 0 {
+			t.Fatalf("restarted too soon: %q", r)
+		}
+		time.Sleep(2 * watchEvery)
+		synctest.Wait()
+		if r := restarted(); len(r) != 1 || !strings.Contains(r[0], "stuck while "+phasePublish) {
+			t.Fatalf("restarts %q", r)
+		}
+		if log.count("level=ERROR", `msg="restarting htc-zygote, as its engine's loop is stuck"`) != 1 || dumps(log.String()) != 1 {
+			t.Fatalf("not one restart logged, or dumped again\n%s", log)
+		}
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		if log.count(`msg="the engine's loop is stuck"`) != 1 || dumps(log.String()) != 1 {
-			t.Fatalf("warned again\n%s", log)
+		if log.count(`msg="the engine's loop is stuck"`) != 1 || dumps(log.String()) != 1 || len(restarted()) != 1 {
+			t.Fatalf("warned or restarted again\n%s", log)
 		}
 		d.done()
 		if d.trouble() != "" || log.count("level=INFO", "moves again") != 1 {
