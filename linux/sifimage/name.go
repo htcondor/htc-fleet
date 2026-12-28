@@ -38,8 +38,8 @@ const Host = "htc-ep.invalid"
 //
 // The first is shared by every user: it says what the bytes were, and the
 // image is made from them alone. The second is what a job names, so that
-// the docker wrapper knows which file to convert; it is the first on this
-// machine. The third says which object the federation reported with that
+// the docker wrapper knows which file to convert; on this machine the image
+// has both names. The third says which object the federation reported with that
 // MD5; the image is made from what was downloaded from there, after its MD5
 // was found to be the same. A crc32c is not enough to name an image by: it
 // checks a download, and does not stand for the object's content.

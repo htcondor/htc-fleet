@@ -43,6 +43,11 @@ import (
 // A .sif image becomes a Docker image with one layer, which "docker load"
 // reads as sif-image writes it, without an archive on disk.
 //
+// The image has the name that the job gives it, as any job's image does,
+// and a shared name, of the SHA-256 of the .sif image, that a job with the
+// same image under another name is given the image by. The shared name goes
+// once no other name is left; see dropShared.
+//
 // sif-image runs in a container of the release's own image, as the job's
 // user, with no network, within the job's CPUs, and with memory for the
 // number of inodes the image's superblock gives. It checks the file's
@@ -91,7 +96,11 @@ func (w wrapper) convert(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lock(name)
+	locked := name
+	if n.File != "" {
+		locked = sharedName(n.SHA256)
+	}
+	unlock, err := lock(locked)
 	if err != nil {
 		return failure(err.Error())
 	}
@@ -100,6 +109,11 @@ func (w wrapper) convert(ctx context.Context, j job) error {
 		return failure("docker: " + err.Error())
 	} else if found {
 		return nil
+	}
+	if n.File != "" {
+		if named, err := nameShared(ctx, sharedName(n.SHA256), name); err != nil || named {
+			return err
+		}
 	}
 	if least, _ := sif2oci.Memory(0); j.memory > 0 && j.memory < least {
 		return refusef("converting a .sif image takes at least %d MiB of memory, and the job has %d MiB", least>>20, j.memory>>20)
@@ -121,6 +135,29 @@ func (w wrapper) convert(ctx context.Context, j job) error {
 	}
 	htcep.Log("ContainerLog", fmt.Sprintf("image %s made from a .sif image in %.0f s", j.image, time.Since(began).Seconds()))
 	return nil
+}
+
+// sharedName is the name of the image of a .sif image of this SHA-256 that
+// every job with that image shares.
+func sharedName(sha256 string) string { return ours + sifimage.LocalName(sha256) }
+
+// isShared is whether a name is one that sharedName gives.
+func isShared(name string) bool { return strings.HasPrefix(name, ours+sifimage.Host+"/sif:") }
+
+// nameShared gives the image of a shared name another name, if Docker has
+// it, and says whether it did.
+func nameShared(ctx context.Context, shared, name string) (bool, error) {
+	found, err := present(ctx, shared)
+	if err != nil {
+		return false, failure("docker: " + err.Error())
+	}
+	if !found {
+		return false, nil
+	}
+	if err := exec.CommandContext(ctx, docker, "tag", shared, name).Run(); err != nil { //nolint:gosec // checked names
+		return false, failure("docker tag: " + err.Error())
+	}
+	return true, nil
 }
 
 // lock keeps two jobs from converting the same image at once.
@@ -191,9 +228,10 @@ func (w wrapper) convertFile(ctx context.Context, n sifimage.Name, name string, 
 	if err != nil {
 		return err
 	}
-	return load(ctx, []string{name}, func(out io.Writer) error {
+	shared := sharedName(n.SHA256)
+	return load(ctx, []string{name, shared}, func(out io.Writer) error {
 		return w.runConversion(ctx, j, conversion{memory: memory, out: out,
-			args: []string{"--sha256", n.SHA256, "--tag", name, "--", n.File}})
+			args: []string{"--sha256", n.SHA256, "--tag", name, "--tag", shared, "--", n.File}})
 	})
 }
 
@@ -386,14 +424,9 @@ func (w wrapper) convertObject(ctx context.Context, n sifimage.Name, name string
 	if !sums.Matches(n.Checksum) {
 		return failure("the .sif image changed while it was downloaded")
 	}
-	shared := ours + sifimage.LocalName(sums.SHA256)
-	if found, err := present(ctx, shared); err != nil {
-		return failure("docker: " + err.Error())
-	} else if found {
-		if err := exec.CommandContext(ctx, docker, "tag", shared, name).Run(); err != nil { //nolint:gosec // checked names
-			return failure("docker tag: " + err.Error())
-		}
-		return nil
+	shared := sharedName(sums.SHA256)
+	if named, err := nameShared(ctx, shared, name); err != nil || named {
+		return err
 	}
 	info, err := sif2oci.Inspect(f, sums.Size)
 	if err != nil {
@@ -473,5 +506,5 @@ func (w wrapper) checkConversion(ctx context.Context, j job, file string) error 
 		return err
 	}
 	return w.runConversion(ctx, j, conversion{memory: memory, out: io.Discard,
-		args: []string{"--sha256", sums.SHA256, "--tag", ours + sifimage.LocalName(sums.SHA256), "--", file}})
+		args: []string{"--sha256", sums.SHA256, "--tag", sharedName(sums.SHA256), "--", file}})
 }

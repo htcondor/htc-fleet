@@ -175,16 +175,16 @@ func TestEveryJobIsHeldAlike(t *testing.T) {
 	}
 }
 
-// TestSIFImages: a converted image is named on this machine by its SHA-256,
-// gets the job's directory as HOME as Apptainer gave it, and is never
-// downloaded.
+// TestSIFImages: a converted image is named on this machine as the job
+// names it, gets the job's directory as HOME as Apptainer gave it, and is
+// never downloaded.
 func TestSIFImages(t *testing.T) {
 	sum := strings.Repeat("c", 64)
 	file, _ := sifimage.FileName("a.sif", sum)
 	object, _ := sifimage.URLName("/ospool/a.sif", "md5-"+strings.Repeat("01020304", 4))
 	w := testWrapper(settings, nil)
 	for image, want := range map[string]string{
-		file:                          "chtc-job/" + sifimage.LocalName(sum),
+		file:                          "chtc-job/" + file,
 		object:                        "chtc-job/" + object,
 		sifimage.LocalName(sum):       "chtc-job/" + sifimage.LocalName(sum),
 		"htcondor.org/u_at_x/" + file: "htcondor.org/u_at_x/" + file,
@@ -202,7 +202,7 @@ func TestSIFImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(out, "--env=HOME="+sandbox+"/scratch") || !slices.Contains(out, "chtc-job/"+sifimage.LocalName(sum)) {
+	if !slices.Contains(out, "--env=HOME="+sandbox+"/scratch") || !slices.Contains(out, "chtc-job/"+file) {
 		t.Errorf("%q", out)
 	}
 	if j.image != file || j.sandbox != sandbox || j.workdir != sandbox+"/scratch" || j.uid != "1900000001" {
@@ -246,7 +246,7 @@ func TestSIFEnvironment(t *testing.T) {
 func TestSIFEntrypointOverride(t *testing.T) {
 	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
 	out := create(t, with(starter, []string{"--entrypoint", "/usr/bin/python3", file, "-c", "print(1)"}), nil)
-	at := slices.Index(out, "chtc-job/"+sifimage.LocalName(strings.Repeat("c", 64)))
+	at := slices.Index(out, "chtc-job/"+file)
 	if at < 0 || !slices.Equal(out[at+1:], []string{"/usr/bin/python3", "-c", "print(1)"}) ||
 		slices.ContainsFunc(out, func(o string) bool { return strings.HasPrefix(o, "--entrypoint") }) {
 		t.Errorf("%q", out)

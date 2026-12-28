@@ -185,8 +185,8 @@ func TestConvertFile(t *testing.T) {
 	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil {
 		t.Fatal(err)
 	}
-	name := "chtc-job/" + sifimage.LocalName(sha(data))
-	if tags := f.loadedTags(); !slices.Equal(tags, []string{name}) {
+	name, shared := "chtc-job/"+f.j.image, "chtc-job/"+sifimage.LocalName(sha(data))
+	if tags := f.loadedTags(); !slices.Equal(tags, []string{name, shared}) {
 		t.Errorf("tags %v", tags)
 	}
 	runs := f.runs()
@@ -199,7 +199,7 @@ func TestConvertFile(t *testing.T) {
 	}
 	memory, _ := sif2oci.Memory(info.Inodes)
 	for _, want := range []string{fmt.Sprintf("--memory=%d ", memory), fmt.Sprintf("--env=GOMEMLIMIT=%d ", memory/10*9), "--cpus=3 ",
-		"--env=GOMAXPROCS=3 ", "--network=none ", "--user=1900000001:1900000001 ", "--workdir=" + f.j.workdir + " ", "--tag " + name + " -- a.sif"} {
+		"--env=GOMAXPROCS=3 ", "--network=none ", "--user=1900000001:1900000001 ", "--workdir=" + f.j.workdir + " ", "--tag " + name + " --tag " + shared + " -- a.sif"} {
 		if !strings.Contains(runs[1]+" ", want) {
 			t.Errorf("no %q in %q", want, runs[1])
 		}
@@ -218,6 +218,14 @@ func TestConvertFile(t *testing.T) {
 	f.set("calls", "")
 	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil || len(f.runs()) != 0 {
 		t.Errorf("%v, %q", err, f.runs())
+	}
+	// Nor, with another file's name, is the same image: it is only named.
+	f.set("names", shared+"\n")
+	f.set("calls", "")
+	f.j.image, _ = sifimage.FileName("b.sif", sha(data))
+	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil || len(f.runs()) != 0 ||
+		!slices.Contains(f.calls(), "tag "+shared+" chtc-job/"+f.j.image) {
+		t.Errorf("%v, %q", err, f.calls())
 	}
 }
 
@@ -447,7 +455,7 @@ func TestConversionFailures(t *testing.T) {
 				return
 			}
 			if !slices.ContainsFunc(calls, func(s string) bool { return strings.HasPrefix(s, "rm -f "+conversionName) }) ||
-				!slices.Contains(calls, "rmi chtc-job/"+sifimage.LocalName(sha(data))) {
+				!slices.Contains(calls, "rmi chtc-job/"+f.j.image+" chtc-job/"+sifimage.LocalName(sha(data))) {
 				t.Errorf("calls %q", calls)
 			}
 		})

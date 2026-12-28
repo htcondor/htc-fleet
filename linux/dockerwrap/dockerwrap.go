@@ -566,19 +566,14 @@ func (w wrapper) gpuArgs(assigned bool) []string {
 	return strings.Fields(text)
 }
 
-// local is what an image is called on this machine. The image of a .sif
-// file is named by its SHA-256 alone.
+// local is what an image is called on this machine.
 func (w wrapper) local(image string) (string, error) {
 	if image == w.setting["IMAGE"] {
 		return image, nil
 	}
 	if sifimage.IsConverted(image) {
-		n, ok := sifimage.Parse(image)
-		if !ok {
+		if _, ok := sifimage.Parse(image); !ok {
 			return "", refusef("%.200q is not the name of a converted image", image)
-		}
-		if n.File != "" {
-			return ours + sifimage.LocalName(n.SHA256), nil
 		}
 		return ours + image, nil
 	}

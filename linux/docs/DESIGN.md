@@ -90,7 +90,9 @@ its superblock gives, no inode under more names than it has links, and no
 more blocks than one for every 64 bytes of the file system, or a million.
 
 - A file in the job's directory is converted there, after a smaller container
-  reads its superblock, and named by its SHA-256.
+  reads its superblock. The image is named by the file's name and SHA-256,
+  and by its SHA-256 alone; a job with the same image in a file of another
+  name only names it again.
 - An `osdf://` or `pelican://osg-htc.org/` image is not downloaded by
   `pelican_plugin` if the cache gives its MD5. The image is named by the
   object's path and that MD5. If no image of that name is on the machine,
@@ -104,6 +106,10 @@ more blocks than one for every 64 bytes of the file system, or a million.
   `pelican_plugin` and converted as a file.
 - A converted image, which every job with the same image shares, counts
   against no job's disk, as a downloaded registry image does not.
+- The starter sees, counts against `DOCKER_IMAGE_CACHE_SIZE` and removes a
+  converted image by the name its job gave it, as it does a registry image.
+  The name by the SHA-256 alone is not shown to the starter, and goes with
+  the image's last other name.
 
 `prepare-job` sends a `.sif` job back when the file system of the job's
 directory, which also holds Docker's, has less free than the conversion needs
