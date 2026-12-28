@@ -559,3 +559,27 @@ func TestAnswer(t *testing.T) {
 		t.Errorf("no network: %+v", d)
 	}
 }
+
+func TestReasonsAreClassAdStrings(t *testing.T) {
+	a := defaults()
+	a.limits = testLimits("LENDING_HOURS", "Mon-Fry")
+	s := away(map[string]value{"HostUtcOffset": wholeValue(cst)})
+	leave, wait := a.reasons(t, s)
+	got := output(s, a.disk, a.decide(t, s), leave, wait)
+	want := `JobsReason = "HTC_EP_LENDING_HOURS cannot be read: 'Fry' is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun"` + "\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("got\n%s\nwant a line\n%s", got, want)
+	}
+	for _, c := range []struct{ text, want string }{
+		{`a "b" c\d`, `a 'b' c/d`},
+		{"a\nb\tc\x7f", "a b c "},
+		{"\xff", "?"},
+		{strings.Repeat("x", mostText), strings.Repeat("x", mostText)},
+		{strings.Repeat("x", mostText+1), strings.Repeat("x", mostText-3) + "..."},
+		{strings.Repeat("x", mostText-4) + "ééé", strings.Repeat("x", mostText-4) + "..."},
+	} {
+		if got := classAdString(c.text); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+	}
+}

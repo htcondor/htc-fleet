@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/dockerwrap"
 
@@ -157,9 +158,38 @@ func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.R
 	}
 	fmt.Fprintf(&b, "HostDiskFreeMb = %d\nJobsMayStart = %s\nJobsMustLeave = %s\nOwnerBack = %s\n"+
 		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\n-\n",
-		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), d.why,
-		strings.Join(blockedBy(leave, wait), ", "), strings.Join(texts, "; "))
+		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), classAdString(d.why),
+		classAdString(strings.Join(blockedBy(leave, wait), ", ")), classAdString(strings.Join(texts, "; ")))
 	return b.String()
+}
+
+// mostText is the most bytes of text in one of the probe's strings.
+const mostText = 1000
+
+// classAdString is text that can go between the quotes of a ClassAd string,
+// in the old syntax that the startd reads its cron jobs' output in as well as
+// the new: double quotes become single ones, backslashes slashes, and
+// control characters spaces. It is cut to mostText bytes.
+func classAdString(text string) string {
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case r == '\\':
+			return '/'
+		case r < ' ' || r == 0x7f:
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(text, "?"))
+	if len(text) <= mostText {
+		return text
+	}
+	cut := mostText - len("...")
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "..."
 }
 
 // title is True or False.
