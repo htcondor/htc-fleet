@@ -66,6 +66,8 @@ func fakeDocker(t *testing.T, names, stuck []string) func() []string {
 d=$(dirname "$0")
 case $1 in
 images) cat "$d/names" ;;
+image) grep -qxF "$5" "$d/names" ;;
+load) cat "$4" >> "$d/names" ;;
 rmi)
     grep -qxF "$2" "$d/stuck" && { echo "conflict: $2" >&2; exit 1; }
     grep -qxF "$2" "$d/names" || { echo "No such image: $2" >&2; exit 1; }
@@ -145,5 +147,57 @@ func TestImagesThatNoUserHasANameForAreRemovedAtTheStart(t *testing.T) {
 	testWrapper(settings, nil).removeUnnamed(context.Background())
 	if got, want := left(), []string{"chtc-job/python:3.12", "htcondor.org/a_at_x/python:3.12", own}; !slices.Equal(got, want) {
 		t.Errorf("left %q, not %q", got, want)
+	}
+}
+
+// fakeSkopeo stands in for skopeo, and returns the images it downloaded.
+func fakeSkopeo(t *testing.T) func() []string {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+dest=${5#docker-archive:}
+echo "${dest#*:}" > "${dest%%:*}"
+echo "${4#docker://}" >> "$(dirname "$0")/log"
+`
+	if err := os.WriteFile(filepath.Join(dir, "skopeo"), []byte(script), 0o700); err != nil { //nolint:gosec // a script for the test
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	was := downloads
+	downloads = t.TempDir()
+	t.Cleanup(func() { downloads = was })
+	return func() []string {
+		b, _ := os.ReadFile(filepath.Join(dir, "log")) //nolint:gosec // the test's own file
+		return strings.Fields(string(b))
+	}
+}
+
+func TestCreatingAContainerDownloadsItsImageAgainIfItIsGone(t *testing.T) {
+	digest := strings.Repeat("e", 64)
+	left := fakeDocker(t, []string{"htcondor.org/a_at_x/alpine:3.22", "chtc-job/by_digest.sha256/a/b:sha256-" + digest}, nil)
+	downloaded := fakeSkopeo(t)
+	w := testWrapper(settings, nil)
+	ctx := context.Background()
+	for _, image := range []string{"alpine:3.22", "a/b@sha256:" + digest, own} {
+		if code := w.redownload(ctx, with(starter, []string{image, "x"})); code != 0 {
+			t.Fatalf("%s: %d", image, code)
+		}
+	}
+	if got := downloaded(); !slices.Equal(got, []string{"alpine:3.22"}) {
+		t.Errorf("downloaded %q", got)
+	}
+	if got := left(); !slices.Contains(got, "chtc-job/alpine:3.22") {
+		t.Errorf("left %q", got)
+	}
+	// The user's name for it is the starter's to give, as before.
+	if out, err := w.translate([]string{"tag", "alpine:3.22", "htcondor.org/b_at_x/alpine:3.22"}); err != nil ||
+		!slices.Equal(out, []string{"tag", "chtc-job/alpine:3.22", "htcondor.org/b_at_x/alpine:3.22"}) {
+		t.Errorf("%q, %v", out, err)
+	}
+	if code := w.redownload(ctx, with(starter, []string{"htcondor.org/a_at_x/alpine:3.22", "x"})); code == 0 {
+		t.Error("a user's name for an image was taken for the job's")
+	}
+	if got := downloaded(); len(got) != 1 {
+		t.Errorf("downloaded %q", got)
 	}
 }

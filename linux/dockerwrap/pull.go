@@ -32,6 +32,9 @@ import (
 // takes a tag or a digest, not both.
 var tagAndDigest = regexp.MustCompile(`:[^:/@]+@`)
 
+// downloads is where an image is kept while it is downloaded.
+var downloads = htcep.Execute
+
 // pull downloads an image here and hands it to Docker.
 func (w wrapper) pull(ctx context.Context, image string) int {
 	name, err := w.jobsImage(image)
@@ -63,7 +66,7 @@ func (w wrapper) pull(ctx context.Context, image string) int {
 	}
 	began := time.Now()
 	source := tagAndDigest.ReplaceAllString(image, "@")
-	folder, err := os.MkdirTemp(htcep.Execute, ".image-")
+	folder, err := os.MkdirTemp(downloads, ".image-")
 	if err != nil {
 		return report(failure(err.Error()))
 	}

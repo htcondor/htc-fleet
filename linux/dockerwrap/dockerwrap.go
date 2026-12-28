@@ -165,7 +165,38 @@ func (w wrapper) create(args []string) int {
 	if fault != "" {
 		return report(refusal(fault))
 	}
+	if code := w.redownload(ctx, args); code != 0 {
+		return code
+	}
 	return run(out[1:])
+}
+
+// redownload downloads a job's image again, as pull does, if it is gone:
+// HTCondor may have let it go for another job after this one's starter
+// downloaded it. Docker itself never downloads one.
+func (w wrapper) redownload(ctx context.Context, args []string) int {
+	_, image, _, err := parseCreate(args)
+	if err != nil {
+		return report(err)
+	}
+	if image == w.setting["IMAGE"] {
+		return 0
+	}
+	name, err := w.jobsImage(image)
+	if err != nil {
+		return report(err)
+	}
+	found, err := present(ctx, name)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if err != nil {
+		return report(failure(err.Error()))
+	}
+	if found {
+		return 0
+	}
+	return w.pull(ctx, image)
 }
 
 // translate is a command that main does not carry out itself as Docker
