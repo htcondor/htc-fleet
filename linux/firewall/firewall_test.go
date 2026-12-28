@@ -982,7 +982,7 @@ func TestWithoutAUsableDefaultRouteThereIsNoGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, text := windowsRules(t, w)
-	if len(s.Nexthops) != 0 || strings.Contains(text, `"lan0" . 172.28.0.1`) || !strings.Contains(text, "tcp dport 9618 accept") {
+	if len(s.Nexthops) != 0 || len(s.Gateways) != 0 || strings.Contains(text, `"lan0" . 172.28.0.1`) || !strings.Contains(text, "tcp dport 9618 accept") {
 		t.Error(text)
 	}
 }

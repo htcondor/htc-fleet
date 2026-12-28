@@ -144,7 +144,7 @@ func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Br
 		}
 		s.Block = sortedPrefixes(block)
 		if !windows.Usable {
-			s.Nexthops = nil
+			s.Nexthops, s.Gateways = nil, nil
 		}
 	}
 	if broker.Error != "" {
