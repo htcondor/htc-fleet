@@ -326,3 +326,42 @@ func TestAURLThatIsNotTheFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTheURLsTheCacheMayHave(t *testing.T) {
+	for _, c := range []struct {
+		url, federation string
+		want            bool
+	}{
+		{"osdf:///a/b", "osg-htc.org", true},
+		{"OSDF://ospool/a", "osg-htc.org", true},
+		{"stash:///a?recursive", "osg-htc.org", true},
+		{"pelican://osg-htc.org/a", "osg-htc.org", true},
+		{"pelican://OSG-HTC.org:443/a", "osg-htc.org", true},
+		{"pelican://fed.example/a", "fed.example", true},
+		{"osdf:///a", "fed.example", false},
+		{"stash:///a", "fed.example", false},
+		{"pelican://osg-htc.org/a", "fed.example", false},
+		{"pelican://osg-htc.org:8443/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org.x.org/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org@x.org/a", "osg-htc.org", false},
+		{"pelican://u@osg-htc.org/a", "osg-htc.org", false},
+		{"osdf://u@ospool/a", "osg-htc.org", false},
+		{"osdf://ospool:1/a", "osg-htc.org", false},
+		{"pelican://osg-htc.org/", "osg-htc.org", false},
+		{"osdf:///", "osg-htc.org", false},
+		{"pelican:///a", "osg-htc.org", false},
+		{"token+osdf:///a", "osg-htc.org", false},
+		{"https://osg-htc.org/a", "osg-htc.org", false},
+		{"osdf:a", "osg-htc.org", false},
+		{"osdf:///a b", "osg-htc.org", false},
+		{"osdf:///a\u00a0b", "osg-htc.org", false},
+		{"osdf:///a\u200bb", "osg-htc.org", false},
+		{`osdf:///a\"b`, "osg-htc.org", false},
+		{"osdf:///a\xffb", "osg-htc.org", false},
+		{"", "osg-htc.org", false},
+	} {
+		if got := cached(c.url, c.federation); got != c.want {
+			t.Errorf("cached(%q, %q) = %t", c.url, c.federation, got)
+		}
+	}
+}
