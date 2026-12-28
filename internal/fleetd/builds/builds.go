@@ -155,6 +155,13 @@ func (s *Set) Update(trusted []*mldsa.PublicKey) (*Update, error) {
 	return out, nil
 }
 
+// HasMacPackage reports whether the update's signed package list names its
+// Mac package.
+func (u *Update) HasMacPackage() bool {
+	_, ok := u.Packages[release.MacPackage(u.Version)]
+	return ok
+}
+
 func (s *Set) readUpdate() (*release.UpdateFile, map[string]*Build, error) {
 	all, dir, err := s.find()
 	if err != nil || len(all) == 0 {
