@@ -3,6 +3,9 @@
 // owners and installers run.
 package main
 
+// The manifest goes into htc-wsl.exe through rsrc_windows_amd64.syso.
+//go:generate go run ../../tools/rsrc -manifest htc-wsl.manifest -o rsrc_windows_amd64.syso
+
 import (
 	"fmt"
 	"os"
@@ -16,7 +19,8 @@ const usage = `usage: htc-wsl COMMAND
   pause, resume     stop and start lending the PC
   enroll, key       as htc-zygote's
   logs              the end of htc-wsl's log
-  connect           wait for the distribution, then connect the PC to its fleet
+  connect [-window] wait for the distribution, then connect the PC to its fleet;
+                    with -window, in a window rather than text (the setup program runs it)
 
   prepare [-service URL] [-log FILE] [-ui LEVEL]
                     check Windows and install WSL (the setup program runs it)

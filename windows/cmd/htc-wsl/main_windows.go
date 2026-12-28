@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/htcondor/htc-fleet/windows/service"
 	"github.com/htcondor/htc-fleet/windows/setup"
 	"github.com/htcondor/htc-fleet/windows/winsvc"
 )
 
 func run(command string, args []string) int {
+	stdio()
 	var err error
 	switch {
 	case command == "service":
@@ -64,4 +67,26 @@ func properties(args []string) (map[string]string, error) {
 		out[name] = value
 	}
 	return out, nil
+}
+
+// stdio gives NUL for each standard handle that the process lacks. Started
+// without a console, as the manifest lets Windows do, it has none, and writes
+// to them would fail.
+func stdio() {
+	for _, s := range []struct {
+		id   uint32
+		file **os.File
+		flag int
+	}{
+		{windows.STD_INPUT_HANDLE, &os.Stdin, os.O_RDONLY},
+		{windows.STD_OUTPUT_HANDLE, &os.Stdout, os.O_WRONLY},
+		{windows.STD_ERROR_HANDLE, &os.Stderr, os.O_WRONLY},
+	} {
+		if h, err := windows.GetStdHandle(s.id); err == nil && h != 0 {
+			continue
+		}
+		if f, err := os.OpenFile(os.DevNull, s.flag, 0); err == nil {
+			*s.file = f
+		}
+	}
 }

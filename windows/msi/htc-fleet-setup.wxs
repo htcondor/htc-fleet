@@ -13,7 +13,8 @@
      carries on after the next sign-in.
   2. The MSI, with FLEETD_URL and FLEET_RELEASE_KEYS when an address was
      given; without one, the PC keeps its settings.
-  Then "Connect this PC" runs htc-wsl connect, as an administrator.
+  Then "Connect this PC" runs "htc-wsl connect -window", as an administrator:
+  a window, with no console.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
@@ -21,7 +22,7 @@
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" ThemeFile="$(Theme)"
           SuppressOptionsUI="yes" SuppressRepair="yes"
-          LaunchTarget="[ProgramFiles64Folder]htc-fleet\htc-wsl.exe" LaunchTargetElevatedId="HtcWsl" LaunchArguments="connect" />
+          LaunchTarget="[ProgramFiles64Folder]htc-fleet\htc-wsl.exe" LaunchTargetElevatedId="HtcWsl" LaunchArguments="connect -window" />
     </BootstrapperApplication>
     <!-- The MSI writes where htc-wsl.exe is. -->
     <ApprovedExeForElevation Id="HtcWsl" Key="SOFTWARE\HTC Fleet" Value="Program" Bitness="always64" />

@@ -88,6 +88,9 @@ type Waiter struct {
 	Status func(ctx context.Context) (string, int)
 	Say    func(string)
 	Warn   func(string)
+	// Step, if set, hears after each look what is happening and the
+	// problem, if there is one.
+	Step func(doing, problem string)
 
 	Every   time.Duration // between two looks
 	Limit   time.Duration // for it all
@@ -153,6 +156,9 @@ func (w *Waiter) Wait(ctx context.Context) (string, error) {
 		case problem != "" && w.Now().Sub(problemSince) >= w.Problem:
 			return status, &NotStarted{Status: status, Problem: problem}
 		}
+		if w.Step != nil {
+			w.Step(Doing(status), problem)
+		}
 		if doing := Doing(status); doing != shown || w.Now().Sub(shownAt) >= 15*time.Second {
 			w.Say(fmt.Sprintf("  %s (%s)", doing, elapsed(w.Now().Sub(start))))
 			shown, shownAt = doing, w.Now()
@@ -198,6 +204,21 @@ func Address(line, fleetd string) (string, bool) {
 		return a, true
 	}
 	return "", false
+}
+
+// browsable checks an address before a browser gets it: https, with a host,
+// and nothing that a command line would split or quote.
+func browsable(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || !strings.HasPrefix(address, "https://") || u.Host == "" || u.User != nil {
+		return fmt.Errorf("%q is not an https address", address)
+	}
+	for _, r := range address {
+		if r <= ' ' || r >= 0x7f || strings.ContainsRune("\"'<>\\^|`", r) {
+			return fmt.Errorf("%q has a character that a browser does not get from htc-wsl: %q", address, r)
+		}
+	}
+	return nil
 }
 
 // ErrNoService is what prepare says when it has no fleet to set the PC up
