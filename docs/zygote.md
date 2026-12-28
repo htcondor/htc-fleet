@@ -432,7 +432,9 @@ line, each with the hash of the one before. Older files are compressed.
   release's networks or starts any of its components. It keeps them as the
   routes, the name servers and the addresses of the zones' hosts change; it
   looks the hosts up every 10 seconds, IPv4 and IPv6, and makes no rules for a
-  release before its hosts have been looked up.
+  release before its hosts have been looked up. A host that cannot be looked
+  up, or has no address, keeps the addresses it last had for 10 minutes after
+  they were found.
 - The table isolates the zones of the release that runs and of every other
   release whose containers still run, as while jobs drain after a switch or a
   return to the previous release. Where two releases have a zone on the same
