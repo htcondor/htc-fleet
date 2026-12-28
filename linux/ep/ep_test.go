@@ -70,7 +70,7 @@ func TestDrain(t *testing.T) {
 		{"fails", address, "echo 'no such startd'; echo; exit 1", "ep: condor_drain: no such startd\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			fake(t, map[string]string{"condor_config_val": "echo " + c.file, "condor_drain": c.drain})
+			fake(t, map[string]string{"condor_config_val": "echo STARTD_ADDRESS_FILE = " + c.file, "condor_drain": c.drain})
 			e := testEP(t)
 			if code := e.drain(); code != 0 {
 				t.Errorf("exit %d", code)
@@ -147,14 +147,14 @@ func TestAwaitCache(t *testing.T) {
 	e := testEP(t)
 	c := &container{ep: e, begun: time.Now(), stop: make(chan struct{})}
 	for _, size := range []string{"", "0", "x"} {
-		fake(t, map[string]string{"condor_config_val": "echo " + size})
+		fake(t, map[string]string{"condor_config_val": "echo HTC_EP_PELICAN_CACHE_SIZE = " + size})
 		began := time.Now()
 		c.awaitCache()
 		if time.Since(began) > 2*time.Second {
 			t.Errorf("waited for a cache of %q", size)
 		}
 	}
-	fake(t, map[string]string{"condor_config_val": "echo 1000"})
+	fake(t, map[string]string{"condor_config_val": "echo HTC_EP_PELICAN_CACHE_SIZE = 1000"})
 	if err := os.WriteFile(e.cache, []byte("Time = 1\nSizeMb = 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -175,5 +175,46 @@ func TestAwaitCache(t *testing.T) {
 	c.awaitCache()
 	if time.Since(began) > 2*time.Second {
 		t.Error("waited while stopping")
+	}
+}
+
+func TestAKnobThatIsNotSetIsNotAFailure(t *testing.T) {
+	e := testEP(t)
+	fake(t, map[string]string{"condor_config_val": "echo '# Configuration from machine: x'; echo 'CCB_VPN_SOCKET = /run/x.sock'"})
+	if v, ok := e.configValue("CCB_VPN_SOCKET"); !ok || v != "/run/x.sock" {
+		t.Errorf("%q, %v", v, ok)
+	}
+	if v, ok := e.configValue("CCB_OUTBOUND_NEXT_HOP"); !ok || v != "" {
+		t.Errorf("not set: %q, %v", v, ok)
+	}
+	fake(t, map[string]string{"condor_config_val": "echo 'CCB_VPN_SOCKET = /run/x.sock'; exit 1"})
+	if _, ok := e.configValue("CCB_VPN_SOCKET"); ok {
+		t.Error("read a configuration that cannot be read")
+	}
+}
+
+func TestTheVPNIsNotSkippedWhileTheConfigurationCannotBeRead(t *testing.T) {
+	e := testEP(t)
+	c := &container{ep: e, begun: time.Now(), stop: make(chan struct{})}
+	flag := t.TempDir() + "/readable"
+	fake(t, map[string]string{"condor_config_val": "[ -e " + flag + " ] || exit 1; echo 'CCB_VPN_SOCKET = /run/x.sock'"})
+	go func() {
+		time.Sleep(time.Second)
+		_ = os.WriteFile(flag, nil, 0o600)
+	}()
+	began := time.Now()
+	if got := c.vpnSocket(); got != "/run/x.sock" {
+		t.Errorf("socket %q", got)
+	}
+	if took := time.Since(began); took < time.Second {
+		t.Errorf("gave up after %v", took)
+	}
+}
+
+func TestAReloadThatCannotReadTheConfigurationFails(t *testing.T) {
+	e := testEP(t)
+	fake(t, map[string]string{"condor_config_val": "exit 1"})
+	if code := e.reload(); code != 1 {
+		t.Errorf("exit %d", code)
 	}
 }

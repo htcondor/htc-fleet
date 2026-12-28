@@ -205,16 +205,17 @@ var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)
 // that its reaper knows of, so that it does not reap the command first.
 var Output = func(cmd *exec.Cmd) ([]byte, error) { return cmd.Output() }
 
-// config is HTCondor's configuration here, with names in upper case, or an
-// empty map if it cannot be read.
-func config() map[string]string {
+// Config is HTCondor's configuration here, with names in upper case. The
+// error says that it cannot be read, which is not the same as a knob that is
+// not set: a knob that is not set is missing.
+func Config() (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := Output(exec.CommandContext(ctx, "condor_config_val", "-dump", "-expanded"))
 	if err != nil {
-		return map[string]string{}
+		return nil, fmt.Errorf("HTCondor's configuration cannot be read: condor_config_val: %w", err)
 	}
-	return parseConfig(string(out))
+	return parseConfig(string(out)), nil
 }
 
 func parseConfig(text string) map[string]string {
@@ -236,8 +237,19 @@ var settingKnobs = [][2]string{
 }
 
 // Settings is what the programs take from the release's settings, by the
-// names they use. What is not set is missing.
-func Settings() map[string]string { return settingsOf(config()) }
+// names they use. What is not set is missing, and so is everything if the
+// configuration cannot be read; LoadSettings tells the two apart.
+func Settings() map[string]string {
+	found, _ := LoadSettings()
+	return found
+}
+
+// LoadSettings is Settings, and the error if the configuration cannot be
+// read; the map is then empty.
+func LoadSettings() (map[string]string, error) {
+	found, err := Config()
+	return settingsOf(found), err
+}
 
 func settingsOf(found map[string]string) map[string]string {
 	out := map[string]string{}
@@ -253,18 +265,27 @@ func settingsOf(found map[string]string) map[string]string {
 }
 
 // SaveLimits keeps in Limits what evict, which looks every second, takes
-// from the settings.
-func SaveLimits() {
-	found := Settings()
+// from the settings. If the settings cannot be read, what was kept before
+// stays, and the error says why.
+func SaveLimits() error {
+	found, err := LoadSettings()
+	if err != nil {
+		return err
+	}
+	return saveLimits(Limits, found)
+}
+
+func saveLimits(path string, found map[string]string) error {
 	var b strings.Builder
 	for _, name := range []string{"KILL_FREE_MB"} {
 		if v, ok := found[name]; ok {
 			fmt.Fprintf(&b, "%s = %s\n", name, v)
 		}
 	}
-	if os.WriteFile(Limits+".new", []byte(b.String()), 0o644) == nil { //nolint:gosec // evict reads it
-		_ = os.Rename(Limits+".new", Limits)
+	if err := os.WriteFile(path+".new", []byte(b.String()), 0o644); err != nil { //nolint:gosec // evict reads it
+		return err
 	}
+	return os.Rename(path+".new", path)
 }
 
 var limitLine = regexp.MustCompile(`(?m)^([A-Z_]+) = (.*)$`)
@@ -380,10 +401,15 @@ var (
 )
 
 // VPNWaiting is what the VPN still waits for, or "" if it is ready or
-// nothing here uses it.
+// nothing here uses it. While the configuration cannot be read, it waits for
+// that.
 func VPNWaiting() string {
+	setting, err := LoadSettings()
+	if err != nil {
+		return "the configuration cannot be read"
+	}
 	report, _ := Read(filepath.Join(Local, "vpn"))
-	return vpnWaiting(Settings(), report, Uptime())
+	return vpnWaiting(setting, report, Uptime())
 }
 
 func vpnWaiting(setting map[string]string, report string, now float64) string {

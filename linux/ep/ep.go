@@ -99,18 +99,24 @@ func Main(args []string) int {
 	return 2
 }
 
-// configValue is a knob of HTCondor's configuration, or "".
-func (e *ep) configValue(name string) string {
-	var out bytes.Buffer
-	cmd := exec.CommandContext(context.Background(), "condor_config_val", name) //nolint:gosec // a knob's name
-	cmd.Stdout = &out
-	_ = e.children.run(cmd)
-	return strings.TrimRight(out.String(), "\n")
+// configValue is a knob of HTCondor's configuration, "" if it is not set,
+// and false if the configuration cannot be read.
+func (e *ep) configValue(name string) (string, bool) {
+	found, err := htcep.Config()
+	if err != nil {
+		warn(err)
+		return "", false
+	}
+	return found[strings.ToUpper(name)], true
 }
 
 // startd is the startd's own address, which needs no central manager.
 func (e *ep) startd() (string, bool) {
-	text, err := os.ReadFile(e.configValue("STARTD_ADDRESS_FILE"))
+	path, ok := e.configValue("STARTD_ADDRESS_FILE")
+	if !ok || path == "" {
+		return "", false
+	}
+	text, err := os.ReadFile(path) //nolint:gosec // HTCondor's file
 	if err != nil {
 		return "", false
 	}
@@ -179,8 +185,14 @@ func (e *ep) reload() int {
 	if fi, err := os.Stat(e.run + "/tokens"); err == nil && fi.IsDir() {
 		e.installToken()
 	}
-	htcep.SaveLimits()
+	// What evict keeps of the settings stays as it was if they cannot be
+	// read; the agent then tries again.
+	err := htcep.SaveLimits()
 	signalAll("condor_master", syscall.SIGHUP) // which tells the others; before it runs there is nothing to reload
+	if err != nil {
+		warn(err)
+		return 1
+	}
 	return 0
 }
 

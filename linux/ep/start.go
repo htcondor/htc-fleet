@@ -202,7 +202,7 @@ func (e *ep) start() int {
 	}
 	remove(e.run + "/logs-started")
 	go c.loop("logs", 10*time.Second)
-	htcep.SaveLimits()
+	limitsSaved := htcep.SaveLimits() == nil
 	go c.loop("evict", time.Second)
 	c.trapped.Store(true)
 	write(e.run+"/detected.conf", "")
@@ -211,7 +211,7 @@ func (e *ep) start() int {
 	// and may carry the jobs' and HTCondor's own connections. The cache's
 	// container cannot start before it runs.
 	remove(e.shared) // an earlier run's address
-	if e.configValue("CCB_VPN_SOCKET") != "" {
+	if c.vpnSocket() != "" {
 		if fi, err := os.Stat("/usr/local/bin/htc-ccb"); err != nil || fi.Mode()&0o111 == 0 || fi.IsDir() {
 			say("this image was built without htc-ccb; there will be no VPN")
 		}
@@ -246,6 +246,11 @@ func (e *ep) start() int {
 		wait = nextWait(wait)
 	}
 	if !c.stopping.Load() {
+		if !limitsSaved {
+			if err := htcep.SaveLimits(); err != nil {
+				warn(err)
+			}
+		}
 		c.awaitCache()
 		if appendTo(e.run+"/detected.new", "ReadyDaemons = , STARTD\n") {
 			if err := os.Rename(e.run+"/detected.new", e.run+"/detected.conf"); err != nil {
@@ -359,6 +364,21 @@ func (e *ep) hostDockerGroup() {
 	e.children.loud("usermod", "-aG", group, "condor")
 }
 
+// vpnSocket is where the VPN's broker takes the Docker driver's connections,
+// or "" if this release has no VPN. Until the configuration can be read, it
+// waits; the container exits if it is asked to stop meanwhile.
+func (c *container) vpnSocket() string {
+	for said := false; ; said = true {
+		if socket, ok := c.configValue("CCB_VPN_SOCKET"); ok {
+			return socket
+		}
+		if !said {
+			say("HTCondor's configuration cannot be read; trying again every 5 s")
+		}
+		c.pause(5 * time.Second)
+	}
+}
+
 // awaitVPN waits for the VPN, and is false if the container is asked to
 // stop meanwhile.
 func (c *container) awaitVPN() bool {
@@ -373,7 +393,7 @@ func (c *container) awaitVPN() bool {
 		}
 		if now := int(time.Since(c.begun).Seconds()); why != said || now >= next {
 			text := "waiting for the VPN: " + why
-			if hop := c.configValue("CCB_OUTBOUND_NEXT_HOP"); hop != "" {
+			if hop, _ := c.configValue("CCB_OUTBOUND_NEXT_HOP"); hop != "" {
 				text += " (" + hop + ")"
 			}
 			say(text)
@@ -422,7 +442,7 @@ var cacheReady = regexp.MustCompile(`(?m)^SizeMb = [1-9]`)
 // awaitCache gives the Pelican cache a minute to start: the startd counts
 // its disk if it runs when the startd starts.
 func (c *container) awaitCache() {
-	size := c.configValue("HTC_EP_PELICAN_CACHE_SIZE")
+	size, _ := c.configValue("HTC_EP_PELICAN_CACHE_SIZE")
 	if size == "" {
 		size = "0"
 	}
