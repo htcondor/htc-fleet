@@ -26,33 +26,16 @@ import (
 	"time"
 )
 
-func appendTo(t *testing.T, path, text string) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // below the test's directory
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(text); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// runningSince says that the processes that write the logs started at a
-// time, or that none runs if it is the zero time.
+// runningSince says that the shared port started at a time, or that none
+// runs if it is the zero time.
 func runningSince(t *testing.T, since time.Time) {
 	was := started
 	t.Cleanup(func() { started = was })
 	started = func(string) (time.Time, bool) { return since, !since.IsZero() }
 }
 
-// oldBroker is a broker that does not report its upstreams.
-func oldBroker() (bool, bool) { return false, false }
-
 // answer is what a broker answers on its socket with a reply.
-func answer(t *testing.T, reply string) (registered, says bool) {
+func answer(t *testing.T, reply string) bool {
 	t.Helper()
 	c, broker := net.Pipe()
 	got := make(chan map[string]any, 1)
@@ -65,89 +48,42 @@ func answer(t *testing.T, reply string) (registered, says bool) {
 		got <- q
 		_, _ = broker.Write([]byte(reply))
 	}()
-	registered, says = exchange(c)
+	registered := exchange(c)
 	_ = c.Close()
 	if q := <-got; q["upstreams_only"] != true {
 		t.Errorf("query %v", q)
 	}
-	return registered, says
+	return registered
 }
 
 func TestAsksTheBroker(t *testing.T) {
 	for _, c := range []struct {
-		reply            string
-		registered, says bool
+		reply      string
+		registered bool
 	}{
-		{`{"upstreams":[{"next_hop":"ccb.example.org:9618","state":"Connected","reconnects":0}]}` + "\n", true, true},
-		{`{"upstreams":[{"state":"Connected"},{"state":"Connected"}]}`, true, true},
-		{`{"upstreams":[{"state":"Connected"},{"state":"Disconnected"}]}`, false, true},
-		{`{"upstreams":[{"state":"Connecting"}]}`, false, true},
-		{`{"upstreams":[{"state":"connected"}]}`, false, true},
-		{`{"upstreams":[{}]}`, false, true},
-		{`{"upstreams":[]}`, false, true},
-		{`{}`, false, true},
-		{`{"error":"unreadable query"}`, false, true},
-		{`{"upstreams":[{"state":"Connected"}]`, false, true},
-		{``, false, true},
-		{`{"report":{"live":{}},"upstreams":[{"state":"Connected"}]}`, true, true},
-		{`{"report":{"live":{}}}`, false, false},
+		{`{"upstreams":[{"next_hop":"ccb.example.org:9618","state":"Connected","reconnects":0}]}` + "\n", true},
+		{`{"upstreams":[{"state":"Connected"},{"state":"Connected"}]}`, true},
+		{`{"upstreams":[{"state":"Connected"},{"state":"Disconnected"}]}`, false},
+		{`{"upstreams":[{"state":"Connecting"}]}`, false},
+		{`{"upstreams":[{"state":"connected"}]}`, false},
+		{`{"upstreams":[{}]}`, false},
+		{`{"upstreams":[]}`, false},
+		{`{}`, false},
+		{`{"error":"unreadable query"}`, false},
+		{`{"upstreams":[{"state":"Connected"}]`, false},
+		{``, false},
+		{`{"report":{"live":{}},"upstreams":[{"state":"Connected"}]}`, true},
+		{`{"report":{"live":{}}}`, false},
 	} {
-		registered, says := answer(t, c.reply)
-		if registered != c.registered || says != c.says {
-			t.Errorf("%s: registered %v, says %v", c.reply, registered, says)
+		if registered := answer(t, c.reply); registered != c.registered {
+			t.Errorf("%s: registered %v", c.reply, registered)
 		}
 	}
 }
 
 func TestABrokerThatDoesNotAnswer(t *testing.T) {
-	if registered, says := askBroker(filepath.Join(t.TempDir(), "htc-ccb.top")); registered || !says {
-		t.Errorf("registered %v, says %v", registered, says)
-	}
-}
-
-func TestTheBrokersAnswerOverItsLog(t *testing.T) {
-	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
-	runningSince(t, began)
-	path := filepath.Join(t.TempDir(), "CcbLog")
-	appendTo(t, path, brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
-	e := newFarEnd(path)
-	defer e.log.Close()
-	registered := false
-	e.ask = func() (bool, bool) { return registered, true }
-	if e.update() {
-		t.Error("registered when the broker says not")
-	}
-	appendTo(t, path, brokerLine(began.Add(time.Minute), "upstream registration dropped; reconnecting"))
-	registered = true
-	if !e.update() {
-		t.Error("not registered when the broker says so")
-	}
-	e.ask = oldBroker
-	if e.update() {
-		t.Error("registered when the log says not")
-	}
-}
-
-func TestFollowsTheBrokersLog(t *testing.T) {
-	runningSince(t, time.Unix(1, 0))
-	path := filepath.Join(t.TempDir(), "CcbLog")
-	e := newFarEnd(path)
-	e.ask = oldBroker
-	defer e.log.Close()
-	if e.update() {
-		t.Error("connected before the log says so")
-	}
-	for _, c := range []struct {
-		text string
-		want bool
-	}{{"** CCB starting", false}, {"inside CCB registered upstream", true}, {"rate limits", true},
-		{"upstream registration dropped; reconnecting", false}, {"carrier session established", false},
-		{"upstream registration resumed", true}, {"upstream registration dropped; reconnecting", false},
-		{"upstream assigned this CCB a new tunnel contact; registrants", true}, {"** CCB starting", false}} {
-		appendTo(t, path, fmt.Sprintf("time=2026-12-16T19:05:02.484Z level=INFO msg=%q pid=110\n", c.text))
-		if got := e.update(); got != c.want {
-			t.Errorf("%s: %v", c.text, got)
-		}
+	if askBroker(filepath.Join(t.TempDir(), "htc-ccb.top")) {
+		t.Error("registered")
 	}
 }
 
@@ -289,51 +225,6 @@ func TestTheReport(t *testing.T) {
 	b, _ := os.ReadFile(report) //nolint:gosec // below the test's directory
 	if !strings.HasPrefix(string(b), "Time = ") || !strings.HasSuffix(string(b), "\nConnected = True\nReachable = False\n") {
 		t.Errorf("%q", b)
-	}
-}
-
-func brokerLine(at time.Time, msg string) string {
-	return fmt.Sprintf("time=%s level=INFO msg=%q pid=110\n", at.UTC().Format("2006-01-02T15:04:05.000Z"), msg)
-}
-
-func TestTheBrokersLogBeforeItWasRotated(t *testing.T) {
-	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
-	runningSince(t, began)
-	path := filepath.Join(t.TempDir(), "CcbLog")
-	appendTo(t, path+".old", brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
-	appendTo(t, path, brokerLine(began.Add(time.Hour), "rate limits"))
-	e := newFarEnd(path)
-	e.ask = oldBroker
-	defer e.log.Close()
-	for range 2 {
-		if !e.update() {
-			t.Error("not connected")
-		}
-	}
-}
-
-func TestWhatTheBrokerSaidBeforeItStarted(t *testing.T) {
-	began := time.Date(2026, 12, 16, 19, 0, 0, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "CcbLog")
-	appendTo(t, path, brokerLine(began, "** CCB starting")+brokerLine(began.Add(time.Second), "inside CCB registered upstream"))
-	runningSince(t, time.Time{})
-	e := newFarEnd(path)
-	e.ask = oldBroker
-	defer e.log.Close()
-	if e.update() {
-		t.Error("connected without a broker")
-	}
-	runningSince(t, began.Add(time.Minute)) // started again, and has yet to say so
-	if e.update() {
-		t.Error("connected as the broker before")
-	}
-	appendTo(t, path, brokerLine(began.Add(time.Minute), "** CCB starting"))
-	if e.update() {
-		t.Error("connected as it starts")
-	}
-	appendTo(t, path, brokerLine(began.Add(61*time.Second), "inside CCB registered upstream"))
-	if !e.update() {
-		t.Error("not connected")
 	}
 }
 

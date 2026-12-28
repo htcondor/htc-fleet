@@ -27,8 +27,7 @@
 //
 // Whether the broker is registered, the broker says when asked on the socket
 // where it answers `htc-ccb top`: it is if every upstream it has is
-// connected. A broker too old to say is judged by its log instead, by what
-// the broker that runs now wrote in it.
+// connected. A broker that does not answer is not registered.
 package vpncheck
 
 import (
@@ -49,7 +48,6 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
-	"github.com/htcondor/htc-fleet/linux/logs"
 )
 
 const (
@@ -71,20 +69,11 @@ var (
 	procs = "/proc/[0-9]*/comm"
 )
 
-var (
-	state = regexp.MustCompile(`msg="(?:(\*\* CCB starting|upstream registration dropped)|inside CCB registered upstream` +
-		`|upstream registration resumed|upstream assigned this CCB a new tunnel contact)`)
-	myAddress = regexp.MustCompile(`(?m)^MyAddress = "<(.*)>"$`)
-	// brokerTime is the time of a line of the broker's.
-	brokerTime = regexp.MustCompile(`(?:^|\s)time=(\S+)`)
-)
+var myAddress = regexp.MustCompile(`(?m)^MyAddress = "<(.*)>"$`)
 
-// The processes that write the broker's log and the shared port's address,
-// as /proc names them
-const (
-	brokerName     = "htc-ccb"
-	sharedPortName = "condor_shared_p"
-)
+// sharedPortName is the name of the process that writes the shared port's
+// address, as /proc gives it.
+const sharedPortName = "condor_shared_p"
 
 // slack is how much sooner than a process started what it wrote may seem to
 // have been written: the times are to the second.
@@ -138,38 +127,6 @@ func current(at time.Time, name string) bool {
 	return ok && !at.IsZero() && !at.Before(since.Add(-slack))
 }
 
-// timeOf is when a line of the broker's was written, or the zero time.
-func timeOf(line string) time.Time {
-	m := brokerTime.FindStringSubmatch(line)
-	if m == nil {
-		return time.Time{}
-	}
-	t, _ := time.Parse(time.RFC3339Nano, m[1])
-	return t
-}
-
-// history is a log, followed from the start of its rotation to the other
-// name.
-type history struct {
-	log    *logs.Follower
-	before []string
-}
-
-func newHistory(path string) history {
-	h := history{log: logs.NewFollower(path, false)}
-	if text, ok := htcep.Read(path + ".old"); ok {
-		h.before = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	}
-	return h
-}
-
-// lines are those written since the last call.
-func (h *history) lines() []string {
-	found := slices.Concat(h.before, h.log.Lines())
-	h.before = nil
-	return found
-}
-
 // answers is whether Docker's driver for the VPN answers.
 func answers() bool {
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{
@@ -220,39 +177,33 @@ func brokerRuns() bool {
 }
 
 // askBroker asks the broker at a socket whether it is registered with every
-// upstream it has, and whether it can say: a broker too old to say answers
-// with a report and no upstreams. One that does not answer, or has no
-// upstream, is not registered.
-func askBroker(path string) (registered, says bool) {
+// upstream it has. One that does not answer, or has no upstream, is not.
+func askBroker(path string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 	if err != nil {
-		return false, true
+		return false
 	}
 	defer func() { _ = c.Close() }()
 	if deadline, _ := ctx.Deadline(); c.SetDeadline(deadline) != nil {
-		return false, true
+		return false
 	}
 	return exchange(c)
 }
 
 // exchange is askBroker's query and its answer on a connection.
-func exchange(c io.ReadWriter) (registered, says bool) {
+func exchange(c io.ReadWriter) bool {
 	if _, err := io.WriteString(c, `{"upstreams_only": true}`+"\n"); err != nil {
-		return false, true
+		return false
 	}
 	var reply struct {
-		Report    json.RawMessage `json:"report"`
-		Upstreams []upstream      `json:"upstreams"`
+		Upstreams []upstream `json:"upstreams"`
 	}
 	if json.NewDecoder(io.LimitReader(c, 16<<20)).Decode(&reply) != nil {
-		return false, true
+		return false
 	}
-	if reply.Upstreams == nil && reply.Report != nil {
-		return false, false
-	}
-	return len(reply.Upstreams) > 0 && !slices.ContainsFunc(reply.Upstreams, upstream.down), true
+	return len(reply.Upstreams) > 0 && !slices.ContainsFunc(reply.Upstreams, upstream.down)
 }
 
 // upstream is one upstream of the broker as it reports it.
@@ -262,32 +213,11 @@ type upstream struct {
 
 func (u upstream) down() bool { return u.State != "Connected" }
 
-// farEnd is whether the broker is registered with the one at the other end.
-type farEnd struct {
-	history
-	ask       func() (registered, says bool)
-	connected bool
-	at        time.Time // when the broker's log said so
-}
+// farEnd is whether the broker is registered with the one at the other end,
+// as it says on topSocket.
+type farEnd struct{}
 
-func newFarEnd(path string) *farEnd {
-	return &farEnd{history: newHistory(path), ask: func() (bool, bool) { return askBroker(topSocket) }}
-}
-
-func (e *farEnd) update() bool {
-	for _, line := range e.lines() {
-		if m := state.FindStringSubmatchIndex(line); m != nil {
-			e.connected, e.at = m[2] < 0, timeOf(line)
-		}
-	}
-	if registered, says := e.ask(); says {
-		return registered
-	}
-	// The broker's log, for a broker that does not say: kept until
-	// linux/ccb.env names a golang-ccb release whose broker reports its
-	// upstreams.
-	return e.connected && current(e.at, brokerName)
-}
+func (farEnd) update() bool { return askBroker(topSocket) }
 
 // The shared port is told to reconfigure at once, then after first, then
 // twice as long each time up to longest, until the daemons have an address
@@ -373,7 +303,7 @@ func writeReport(connected, reachable bool) error {
 func Main([]string) int {
 	start := time.Now()
 	clock := func() float64 { return time.Since(start).Seconds() }
-	far := newFarEnd(filepath.Join(htcep.Logs, "CcbLog"))
+	far := farEnd{}
 	pool := newPoolCCB(clock)
 	outbound, readAt := false, math.Inf(-1)
 	for {
