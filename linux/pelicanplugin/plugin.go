@@ -80,7 +80,7 @@ func cached(raw, federation string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil {
+	if err != nil || u.Opaque != "" || u.User != nil || federation == "" {
 		return false
 	}
 	switch u.Scheme {

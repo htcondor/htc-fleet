@@ -574,6 +574,27 @@ func TestTheReservationAsConfiguration(t *testing.T) {
 	}
 }
 
+func TestAnOldStatusCountsWhileTheDoorAnswers(t *testing.T) {
+	status := "Time = 1\nSizeMb = 500\nUsedMb = 120\nReady = True\nDevice = 7\n"
+	asked := false
+	for _, c := range []struct {
+		why     string
+		fresh   bool
+		answers bool
+		want    int64
+	}{
+		{"fresh", true, false, 380},
+		{"old, and the door answers", false, true, 380},
+		{"old, and no door", false, false, 0},
+	} {
+		asked = false
+		got := reservation(status, c.fresh, func() bool { asked = true; return c.answers }, 7, true)
+		if got != c.want || c.fresh && asked {
+			t.Errorf("%s: %d (asked the door: %t)", c.why, got, asked)
+		}
+	}
+}
+
 func TestWhatTheCacheMayStillTake(t *testing.T) {
 	status := func(time float64, size, used int64, dev uint64) string {
 		return fmt.Sprintf("Time = %g\nSizeMb = %d\nUsedMb = %d\nReady = True\nDevice = %d\n", time, size, used, dev)

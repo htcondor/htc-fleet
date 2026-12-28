@@ -359,6 +359,8 @@ func TestTheURLsTheCacheMayHave(t *testing.T) {
 		{`osdf:///a\"b`, "osg-htc.org", false},
 		{"osdf:///a\xffb", "osg-htc.org", false},
 		{"", "osg-htc.org", false},
+		{"pelican:///a", "", false},
+		{"osdf:///a", "", false},
 	} {
 		if got := cached(c.url, c.federation); got != c.want {
 			t.Errorf("cached(%q, %q) = %t", c.url, c.federation, got)

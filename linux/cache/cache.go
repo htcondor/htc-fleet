@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -548,16 +549,38 @@ func ReserveMain([]string) int {
 func reserve(w io.Writer) {
 	status, _ := htcep.Read(statusPath())
 	dev, err := device(htcep.Execute)
-	_, _ = fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", unfilled(status, dev, err == nil))
+	_, _ = fmt.Fprintf(w, "PelicanCacheUnfilled = %d\n", reservation(status, htcep.Fresh(status, 30), doorAnswers, dev, err == nil))
+}
+
+// reservation is what unfilled says of a status, unless the status is old and
+// the door does not answer: then it was left by a cache that was stopped
+// before it could say so.
+func reservation(status string, fresh bool, answers func() bool, dev uint64, devKnown bool) int64 {
+	if !fresh && !answers() {
+		return 0
+	}
+	return unfilled(status, dev, devKnown)
+}
+
+// doorAnswers is whether the cache's door takes connections, as it does while
+// the cache runs, whether or not Pelican answers.
+var doorAnswers = func() bool {
+	dialer := net.Dialer{Timeout: time.Second}
+	c, err := dialer.DialContext(context.Background(), "unix", htcep.CacheSocket)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 var statusLine = regexp.MustCompile(`(?m)^(SizeMb|UsedMb|Device) = (\d+)$`)
 
 // unfilled is the MB that a cache with this status may still take from the
 // disk with this device, if that is known: nothing if there is no cache, or
-// it is on another disk. A status that is old counts as well, for Pelican
-// may run while its status is not written; the cache reports a size of 0
-// when it stops Pelican.
+// it is on another disk. A status that is old counts as well while the door
+// answers, for Pelican may run while its status is not written; the cache
+// reports a size of 0 when it stops Pelican.
 func unfilled(status string, dev uint64, devKnown bool) int64 {
 	found := map[string]string{}
 	for _, m := range statusLine.FindAllStringSubmatch(status, -1) {
