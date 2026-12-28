@@ -187,15 +187,64 @@ func GPUArgs() []string {
 	return strings.Fields(text)
 }
 
+// mostLog is the size at which a log that "logs" forwards is moved to
+// NAME.old, as HTCondor's own logs are, and a new one begun.
+const mostLog = 1 << 20
+
 // Log adds a line to one of the logs that "logs" forwards. What cannot be
 // written is dropped.
-func Log(name, text string) {
-	f, err := os.OpenFile(filepath.Join(Logs, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a log, which "logs" forwards
+func Log(name, text string) { logTo(filepath.Join(Logs, name), text, mostLog) }
+
+func logTo(path, text string, most int64) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a log, which "logs" forwards
 	if err != nil {
 		return
 	}
+	if fi, err := f.Stat(); err == nil && fi.Size() >= most {
+		if rotated := rotate(path, fi); rotated != nil {
+			_ = f.Close()
+			f = rotated
+		}
+	}
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("01/02/06 15:04:05"), strings.Join(strings.Fields(text), " "))
 	_ = f.Close()
+}
+
+// rotate moves a log to path.old, unless another process has just done so,
+// and begins a new one with the same owner and mode, which it returns open
+// for appending; nil if it did not.
+func rotate(path string, was os.FileInfo) *os.File {
+	if now, err := os.Stat(path); err != nil || !os.SameFile(now, was) {
+		return nil
+	}
+	if os.Rename(path, path+".old") != nil {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a log, which "logs" forwards
+	if err != nil {
+		return nil // another process has begun it
+	}
+	ownLike(f, was)
+	_ = f.Chmod(was.Mode().Perm())
+	return f
+}
+
+// Tail is the end of a file, at most most bytes of it; "" if it cannot be
+// read.
+func Tail(path string, most int64) string {
+	f, err := os.Open(path) //nolint:gosec // the programs read the files they name
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	start := max(0, fi.Size()-most)
+	b := make([]byte, fi.Size()-start)
+	n, _ := f.ReadAt(b, start)
+	return string(b[:n])
 }
 
 var configLine = regexp.MustCompile(`(?m)^([A-Za-z_][A-Za-z0-9_.]*) = (.*)$`)

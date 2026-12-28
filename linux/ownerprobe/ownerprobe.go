@@ -99,7 +99,7 @@ func Main([]string) (code int) {
 	}
 	fmt.Print(out)
 	answered = true
-	logged, _ := htcep.Read(filepath.Join(htcep.Logs, "PolicyLog"))
+	logged := htcep.Tail(filepath.Join(htcep.Logs, "PolicyLog"), 4*mostText)
 	if line := logLine(logged, d); line != "" {
 		htcep.Log("PolicyLog", line)
 	}
@@ -156,14 +156,15 @@ func answer(in inputs) (string, decision, error) {
 }
 
 // logLine is what the policy log is to say of a decision, or "" if its last
-// line says it already.
+// line says it already. The log may be given from anywhere before its last
+// line.
 func logLine(log string, d decision) string {
 	state := d.state()
 	lines := htcep.SplitLines(log)
 	if len(lines) > 0 && strings.Contains(lines[len(lines)-1], " "+state+": ") {
 		return ""
 	}
-	return state + ": " + d.why
+	return state + ": " + classAdString(d.why)
 }
 
 // environ is the environment, by name.

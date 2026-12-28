@@ -544,6 +544,8 @@ func TestTheLogSaysWhatChanged(t *testing.T) {
 		{"12/16/26 17:53:31 jobs may start: x\n", leave, "jobs must leave: the owner was active 3 s ago"},
 		{"12/16/26 17:53:31 no job may start: x", wait, ""},
 		{"jobs may start: x\n", may, "jobs may start: idle for 16 min"}, // not after a time
+		{"x\n12/16/26 17:53:31 jobs may start: x\n", may, ""},           // the tail of a log
+		{"", decision{mustLeave: true, why: strings.Repeat("y", 2*mostText)}, "jobs must leave: " + strings.Repeat("y", mostText-3) + "..."},
 	} {
 		if got := logLine(c.log, c.d); got != c.want {
 			t.Errorf("%q, %+v: %q, want %q", c.log, c.d, got, c.want)
