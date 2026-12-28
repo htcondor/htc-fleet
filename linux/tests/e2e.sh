@@ -275,7 +275,7 @@ slots 'regexp("ccbid", MyAddress, "i")' || die "not reachable through CCB"
 slots 'IsDesktop && BackfillSlot' || die "IsDesktop or BackfillSlot is missing"
 sif_method=$(on_cm condor_status -constraint PartitionableSlot -af SifMethod)
 echo "   .sif images: $sif_method"
-if [[ $sif_method != fuse ]]; then skip "mounting a .sif image with FUSE"; fi
+[[ $sif_method == oci ]] || die "SifMethod is $sif_method, not oci"
 if [[ $(host 'if [ -d /host/sys/kernel/security/apparmor ]; then echo yes; fi') == yes ]]; then
     docker inspect -f '{{.AppArmorProfile}}' spark-ep spark-watch | grep -c '^htc-ep' | has -x 2 || die "AppArmor profiles are not in use"
     ok "AppArmor profiles are in use"
@@ -721,6 +721,23 @@ arguments = hello
 transfer_input_files = pelican://$cm:8444/public/hello
 $runs")
 finish "$k" "without the cache"; said uncached hello
+docker start spark-cache >/dev/null
+wait_for "the cache" 120 docker exec spark-cache grep -qx 'Ready = True' /run/htc-ep-cache/status
+docker cp "$work/alpine.sif" spark-federation:/data/public/alpine.sif
+docker exec spark-federation chown xrootd: /data/public/alpine.sif
+objects() { docker images --format '{{.Repository}}' | grep -c '/htc-ep.invalid/url/' || true; }
+sif_object="universe = container
+container_image = pelican://$cm:8444/public/alpine.sif
+executable = /bin/cat
+transfer_executable = false
+arguments = /etc/alpine-release
+$runs"
+l=$(submit osdfsif "$sif_object")
+finish "$l" "with a .sif object"; output osdfsif | has '^3\.22\.' || die "job osdfsif did not run in alpine"
+((  $(objects) > 0 )) || die "the .sif object was not converted as an object"
+m=$(submit osdfsif2 "$sif_object")
+finish "$m" "with the same .sif object"; output osdfsif2 | has '^3\.22\.' || die "job osdfsif2 did not run in alpine"
+ok "a .sif object runs as a Docker image, converted once"
 docker rm -f spark-federation >/dev/null
 
 step "HTC_EP_JOB_NETWORK = none"

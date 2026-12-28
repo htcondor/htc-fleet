@@ -58,11 +58,27 @@ then loaded into Docker. The Docker daemon itself uses the host's network and
 follows redirects. Jobs' images are named `chtc-job/...` on the machine, so
 they neither replace nor remove the owner's.
 
-**`.sif` images** run in a container of the release's own image, which starts
-Apptainer on the file. That container gets `/dev/fuse` and profiles that allow
-user namespaces and mounts. Where FUSE does not work, the image is unpacked
-first. `self-test` finds out which when `ep` starts, with a container made the
-way a job's is, and also that such a container can be killed.
+**`.sif` images** become Docker images, and their jobs run as any other job's:
+no FUSE, user namespaces or mounts. `sif-image` reads the image's SquashFS
+partition and writes a `docker load` archive of one layer, with
+`/.singularity.d/actions/exec` as the entrypoint and the job's directory as
+`HOME`, as Apptainer gives them. Device nodes are left out, and setuid and
+setgid bits cleared. The image is converted when the starter creates the
+job's container, and named by its content, so a later job with the same image
+starts from it:
+
+- A file in the job's directory is read by a container of the release's image,
+  as the slot user and without a network, and named by its SHA-256.
+- An `osdf://` or `pelican://osg-htc.org/` image is not downloaded by
+  `pelican_plugin` if the cache gives its checksum (crc32c or MD5). The image
+  is named by the object's path and that checksum. If no image of that name is
+  on the machine, `docker` downloads the object through the cache in `ep`,
+  checks the checksum, and converts it; with an image of the same SHA-256 it
+  only names it again. Blocks already in the layer are freed from the
+  downloaded file as the conversion goes.
+
+`self-test` checks, when `ep` starts, that a container made the way a job's is
+starts and can be killed.
 
 **The GPU** goes to the job through `--gpus all`, so that it gets the driver's
 libraries as well as the devices. On a machine without a GPU, the containers

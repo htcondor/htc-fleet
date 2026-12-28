@@ -189,7 +189,7 @@ The pool token needs the identity `EP@POOL` and only the `ADVERTISE_STARTD`
 authorization.
 
 The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
-(`fuse` or `unpacked`), `JobNetwork`, `JobsReason`, which says why it takes
+(`oci`: `.sif` images run as Docker images), `JobNetwork`, `JobsReason`, which says why it takes
 jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
 `unseen`, `memory`, `disk`, `load`, `schedule`, `fault`, `vpn` and `draining`, and
 `JobsBlockedReason`, the reasons of those categories that come first: a
@@ -215,7 +215,9 @@ the same path. Objects that need a token, and those larger than a quarter of the
 cache, are downloaded without it. The machine's owner can read what is cached.
 
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
-and `.sif` images. These do not work: images in private registries, images in
+and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip or
+zstd, and not encrypted; an `osdf://` one whose checksum the cache gives is
+downloaded only if the machine has not converted it before. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
 `condor_ssh_to_job`, `condor_chirp`, jobs' own transfer plugins, and
 pre- and post-commands.
@@ -288,6 +290,6 @@ release.
 |---|---|
 | `ZYGOTE=DIR` | The htc-zygote module. Default: the parent directory if it holds one, otherwise `~/projects/htc-fleet`. |
 | `CCB=DIR` | Where `htc-ccb` and `htc-ccb-vpn` for Linux are. Without them the VPN is tested only with a driver that fails. |
-| `STRICT=1` | Fail instead of skipping a check, such as those that need FUSE or AppArmor |
+| `STRICT=1` | Fail instead of skipping a check, such as those that need AppArmor |
 | `MAY_SKIP=TEXT` | With `STRICT`, still skip a check whose reason contains TEXT |
 | `KEEP=1` | Leave everything running at the end |
