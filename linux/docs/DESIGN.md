@@ -70,6 +70,9 @@ action; the layer makes those two files writable by any user. The job gets
 `APPTAINER_CONTAINER`, `APPTAINER_NAME` and their `SINGULARITY_` equivalents.
 With `docker_override_entrypoint`, the image keeps its entrypoint and the
 executable comes first in the command, as with `apptainer exec`.
+The conversion is the top-level `sif2oci` directory, which uses nothing else
+of the repository and builds a standalone `sif2oci` command;
+`linux/sifimage` adds the image names, the cache and `sif-image`.
 
 The image is converted when the starter creates the job's container, and
 named by its content, so a later job with the same image starts from it.
