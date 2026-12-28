@@ -18,6 +18,7 @@
 package htcep
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -469,6 +471,50 @@ func blockedIn(report string, now float64) ([]netip.Prefix, bool) {
 		return nil, false
 	}
 	return n, true
+}
+
+var gatewaysLine = regexp.MustCompile(`(?m)^Gateways = "([0-9.,]*)"$`)
+
+// WayOut is whether jobs on the network nat may reach the internet, as the
+// guard's report says: it names a gateway, and the networks it blocks leave
+// some IPv4 addresses out. It is false if the guard is not at work, and while
+// the machine has no way out, as when a VPN takes all its traffic, whether by
+// its default route or by routes such as 0.0.0.0/1 and 128.0.0.0/1.
+func WayOut() bool {
+	report, _ := Read(Guard)
+	return wayOutIn(report, Uptime())
+}
+
+func wayOutIn(report string, now float64) bool {
+	blocked, ok := blockedIn(report, now)
+	if !ok {
+		return false
+	}
+	m := gatewaysLine.FindStringSubmatch(report)
+	return m != nil && m[1] != "" && !coverIPv4(blocked)
+}
+
+// coverIPv4 is whether networks cover every IPv4 address.
+func coverIPv4(networks []netip.Prefix) bool {
+	type span struct{ first, last uint64 }
+	var spans []span
+	for _, n := range networks {
+		if !n.Addr().Is4() {
+			continue
+		}
+		b := n.Masked().Addr().As4()
+		first := uint64(b[0])<<24 | uint64(b[1])<<16 | uint64(b[2])<<8 | uint64(b[3])
+		spans = append(spans, span{first, first + 1<<(32-n.Bits()) - 1})
+	}
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.first, b.first) })
+	next := uint64(0) // the first address not yet covered
+	for _, s := range spans {
+		if s.first > next {
+			return false
+		}
+		next = max(next, s.last+1)
+	}
+	return next > math.MaxUint32
 }
 
 // CacheRoom is the MB that the Pelican cache may use: its size, or half of

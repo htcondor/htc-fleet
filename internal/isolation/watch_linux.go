@@ -11,12 +11,12 @@ import (
 )
 
 // ReadNetwork lists the IPv4 and IPv6 routes of every table, the
-// interfaces' names and flags, and the far ends of their point-to-point
+// interfaces' names, flags and kinds, and the far ends of their point-to-point
 // addresses, as the kernel has them now, in the network namespace
 // NetNS (zero: the caller's), and works out what the rules need of them. A
 // route over a nexthop object (RTA_NH_ID), without nexthop_compat_mode,
-// names no interface: it counts as one through a point-to-point interface,
-// so no gateway of it is a way out and traffic over it is refused.
+// names no interface: it counts as one through a tunnel, so no gateway of
+// it is a way out and traffic over it is refused.
 func ReadNetwork(netns int) (Network, error) {
 	c, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{NetNS: netns})
 	if err != nil {

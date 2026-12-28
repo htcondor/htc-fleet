@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package nets reads lists of IP networks as fleet settings write them.
+// Package nets reads lists of IP networks as fleet settings write them, and
+// tells which kinds of interface lead out of a machine.
 package nets
 
 import (

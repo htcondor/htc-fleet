@@ -42,6 +42,7 @@ type run struct {
 	blocked  string
 	unready  bool
 	failure  error // of the lookup
+	noWayOut bool
 }
 
 // hookOut is the hook's output for an ad, by name.
@@ -65,6 +66,7 @@ func hookOut(t *testing.T, lines []string, r run) map[string]string {
 			n, err := nets.Parse(r.blocked)
 			return n, err == nil
 		},
+		wayOut: func() bool { return !r.noWayOut },
 		lookup: func(string, int) ([]netip.Addr, error) {
 			if r.failure != nil || r.address == "none" {
 				return nil, r.failure
@@ -161,10 +163,11 @@ func TestOnlyVanillaJobs(t *testing.T) {
 }
 
 func TestRegistriesNearTheOwnerAreRefused(t *testing.T) {
-	for _, address := range []string{"192.168.1.5", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "26.7.8.9", "::1",
+	for _, address := range []string{"192.168.1.5", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1",
 		"fd00::1", "::ffff:10.0.0.1", "64:ff9b::c0a8:101", "64:ff9b::a00:1", "64:ff9b:1:c0a8:1:100::", "64:ff9b:1::5db8:d822",
 		"::c0a8:101", "::5db8:d822", "64:ff9b:0:1::5db8:d822"} {
-		if out := hookOut(t, dockerJob, run{address: address}); !strings.Contains(out["HookStatusMessage"], "private or local") {
+		if out := hookOut(t, dockerJob, run{address: address}); out["HookStatusCode"] != "1" ||
+			!strings.Contains(out["HookStatusMessage"], "private or local") {
 			t.Errorf("%s: %q", address, out)
 		}
 	}
@@ -193,6 +196,32 @@ func TestARegistryThatCannotBeLookedUpIsNotAllowed(t *testing.T) {
 	} {
 		if out := hookOut(t, dockerJob, c.r); out["HookStatusCode"] != c.want {
 			t.Errorf("%v: %q", c.r.failure, out)
+		}
+	}
+}
+
+func TestARegistryThatTheFirewallBlocksSendsTheJobBack(t *testing.T) {
+	// One in BLOCK_NETS, and one behind a VPN that takes all traffic
+	for _, r := range []run{{address: "26.7.8.9"}, {address: "93.184.216.34", blocked: "0.0.0.0/1,128.0.0.0/1"}} {
+		if out := hookOut(t, dockerJob, r); out["HookStatusCode"] != "300" ||
+			out["HookStatusMessage"] != `"this machine's firewall blocks the container image's registry"` {
+			t.Errorf("%s: %q", r.address, out)
+		}
+	}
+}
+
+func TestAMachineWithNoWayOutSendsTheJobBack(t *testing.T) {
+	for _, job := range [][]string{dockerJob, {"JobUniverse = 5"}, {"JobUniverse = 5", "WantSIF = true"}} {
+		if out := hookOut(t, job, run{noWayOut: true}); out["HookStatusCode"] != "300" {
+			t.Errorf("%q: %q", job, out)
+		}
+	}
+	// Jobs on another network do not leave through it.
+	for _, network := range []string{"none", "vpn"} {
+		s := maps.Clone(settings)
+		s["JOB_NETWORK"] = network
+		if out := hookOut(t, []string{"JobUniverse = 5"}, run{settings: s, noWayOut: true}); out["HookStatusCode"] != "" {
+			t.Errorf("%s: %q", network, out)
 		}
 	}
 }

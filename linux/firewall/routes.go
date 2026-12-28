@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // Netlink, from linux/netlink.h and linux/rtnetlink.h. The numbers are the
@@ -43,9 +45,13 @@ const (
 	rtaOif        = 4
 	rtaGateway    = 5
 	rtaMultipath  = 9
+	rtaTable      = 15
 	rtnUnicast    = 1
 	rtScopeLink   = 253
+	rtTableMain   = 254
 	iflaIfname    = 3
+	iflaLinkinfo  = 18
+	iflaInfoKind  = 1
 	iffLoopback   = 0x8
 	iffPointToPnt = 0x10
 	afInet        = 2
@@ -113,6 +119,7 @@ type Hop struct {
 type Route struct {
 	Destination netip.Prefix
 	Kind, Scope uint8
+	Table       uint32
 	Hops        []Hop
 }
 
@@ -146,7 +153,7 @@ func ParseRoute(payload []byte) (Route, error) {
 		size = 4
 	}
 	dstLen := int(payload[1])
-	r := Route{Scope: payload[6], Kind: payload[7]}
+	r := Route{Scope: payload[6], Kind: payload[7], Table: uint32(payload[4])}
 	var gateway netip.Addr
 	var oif int32
 	var hops []Hop
@@ -165,6 +172,8 @@ func ParseRoute(payload []byte) (Route, error) {
 			gateway, _ = addressOf(v, size)
 		case a.Type == rtaMultipath:
 			hops = append(hops, nexthops(v, size)...)
+		case a.Type == rtaTable && len(v) == 4:
+			r.Table = binary.NativeEndian.Uint32(v)
 		}
 	}
 	if !found {
@@ -206,20 +215,39 @@ func nexthops(v []byte, size int) []Hop {
 type Link struct {
 	Name  string
 	Flags uint32
+	// Kind is its driver's kind, as ip -d link names it: tun (tap
+	// interfaces too), wireguard, gre, vxlan, bridge, veth and so on. It is
+	// "" for network hardware.
+	Kind string
 }
 
 // ParseLink reads an interface from an RTM_NEWLINK message of at least 16
-// bytes: its index, name and flags.
+// bytes: its index, name, flags and kind.
 func ParseLink(payload []byte) (int32, Link) {
 	index := int32(binary.NativeEndian.Uint32(payload[4:])) // #nosec G115 -- an interface index
 	l := Link{Flags: binary.NativeEndian.Uint32(payload[8:])}
 	for _, a := range Attributes(payload[16:]) {
-		if a.Type == iflaIfname {
-			name, _, _ := strings.Cut(string(a.Value), "\x00")
-			l.Name = name
+		switch a.Type {
+		case iflaIfname:
+			l.Name, _, _ = strings.Cut(string(a.Value), "\x00")
+		case iflaLinkinfo:
+			for _, info := range Attributes(a.Value) {
+				if info.Type == iflaInfoKind {
+					l.Kind, _, _ = strings.Cut(string(info.Value), "\x00")
+				}
+			}
 		}
 	}
 	return index, l
+}
+
+// Tunnel is whether jobs may not leave through an interface: one that is
+// point-to-point, of a kind that nets.WayOutKind refuses, such as tun (tap
+// interfaces too), wireguard, gre or vxlan, or not in links.
+func Tunnel(links map[int32]Link, i int32) bool {
+	l, known := links[i]
+	ptp := l.Flags&iffPointToPnt != 0 && l.Flags&iffLoopback == 0
+	return !known || ptp || !nets.WayOutKind(l.Kind)
 }
 
 // ParsePeer reads the far end of a point-to-point address from an
@@ -248,18 +276,6 @@ func ParsePeer(payload []byte) (netip.Addr, bool) {
 	return addressOf(address, size)
 }
 
-// PointToPoint are the point-to-point interfaces, such as VPNs' tunnels, by
-// index. Loopback is not one.
-func PointToPoint(links map[int32]Link) map[int32]string {
-	out := map[int32]string{}
-	for i, l := range links {
-		if l.Flags&iffPointToPnt != 0 && l.Flags&iffLoopback == 0 {
-			out[i] = l.Name
-		}
-	}
-	return out
-}
-
 // Nexthop is a gateway and the interface it is reached through.
 type Nexthop struct {
 	Interface string
@@ -271,8 +287,9 @@ type Nexthop struct {
 type Network struct {
 	// Gateways are the addresses of Nexthops.
 	Gateways []netip.Addr
-	// Nexthops are the gateways that jobs may leave through: reached through
-	// an interface that is not a tunnel, whose name the rules may hold, and
+	// Nexthops are the gateways that jobs may leave through: those of the
+	// default routes of the main routing table, reached through an
+	// interface that is not a tunnel and whose name the rules may hold, and
 	// neither reached through a tunnel too nor a far end.
 	Nexthops []Nexthop
 	// RefusedGateways are every gateway, and the far ends of point-to-point
@@ -284,8 +301,8 @@ type Network struct {
 	// BareDefault is whether a default route has no gateway or goes through
 	// a tunnel, so that jobs cannot use it.
 	BareDefault bool
-	// Tunnels are the names of the point-to-point interfaces that a route
-	// leads through, other than to their far ends alone.
+	// Tunnels are the names of the tunnels that a route leads through,
+	// other than to their far ends alone.
 	Tunnels []string
 	// Tunnelled are the networks that routes lead to through a tunnel.
 	Tunnelled []netip.Prefix
@@ -315,33 +332,32 @@ func multicastNet(p netip.Prefix) bool {
 
 // NetworkState works out what the rules need of this machine's routes,
 // interfaces and the far ends of its point-to-point addresses. Each way a
-// route goes is judged by its interface: one that is point-to-point, or that
-// is not in links, is a tunnel.
+// route goes is judged by its interface, which Tunnel decides on. Only the
+// default routes of the main table lead out: a gateway that another route
+// names, such as one that a VPN on the LAN adds, does not.
 func NetworkState(routes []Route, links map[int32]Link, farEnds []netip.Addr) Network {
-	ptp := PointToPoint(links)
 	ends := map[netip.Addr]bool{}
 	refused := map[netip.Addr]bool{}
 	for _, e := range farEnds {
 		ends[e], refused[e] = true, true
 	}
-	tunnel := func(i int32) bool {
-		_, p := ptp[i]
-		_, known := links[i]
-		return p || !known
-	}
+	tunnel := func(i int32) bool { return Tunnel(links, i) }
 	out, through := map[Nexthop]bool{}, map[netip.Addr]bool{}
 	local, tunnelled, multipath := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
 	used := map[string]bool{}
 	var n Network
 	for _, r := range routes {
+		d := r.Destination
+		leads := r.Kind == rtnUnicast && r.Table == rtTableMain && d.Bits() == 0
 		for _, h := range r.Hops {
 			if !h.Gateway.IsValid() {
 				continue
 			}
 			refused[h.Gateway] = true
-			if tunnel(h.Index) {
+			switch {
+			case tunnel(h.Index):
 				through[h.Gateway] = true
-			} else {
+			case leads:
 				out[Nexthop{links[h.Index].Name, h.Gateway}] = true
 			}
 		}
@@ -354,7 +370,6 @@ func NetworkState(routes []Route, links map[int32]Link, farEnds []netip.Addr) Ne
 				tunnels = append(tunnels, h.Index)
 			}
 		}
-		d := r.Destination
 		switch {
 		case len(tunnels) > 0:
 			if d.Bits() == 0 {
@@ -366,8 +381,8 @@ func NetworkState(routes []Route, links map[int32]Link, farEnds []netip.Addr) Ne
 				continue
 			}
 			for _, i := range tunnels {
-				if name, ok := ptp[i]; ok {
-					used[name] = true
+				if l, ok := links[i]; ok {
+					used[l.Name] = true
 				}
 			}
 			tunnelled[d] = true

@@ -60,12 +60,13 @@ type attribute struct{ name, value string }
 type hook struct {
 	settings func() map[string]string
 	blocked  func() ([]netip.Prefix, bool)
+	wayOut   func() bool
 	lookup   func(host string, port int) ([]netip.Addr, error)
 }
 
 // Main reads a job's ad and prints what changes in it.
 func Main([]string) int {
-	h := hook{settings: htcep.Settings, blocked: htcep.BlockedNetworks, lookup: lookup}
+	h := hook{settings: htcep.Settings, blocked: htcep.BlockedNetworks, wayOut: htcep.WayOut, lookup: lookup}
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
@@ -221,9 +222,12 @@ func inetAton(s string) (netip.Addr, bool) {
 }
 
 // checkRegistry refuses a registry on this machine or near it, or one whose
-// addresses cannot be found: a name that does not exist holds the job, as
-// the download would, and any other failure sends it back to run, here or
-// elsewhere.
+// addresses cannot be found. One on a private or local network is the job's
+// to change; one at a public address that this machine's firewall blocks,
+// such as on its own networks or behind its VPN, may be reached from another
+// machine, and the job is sent back. A name that does not exist holds the
+// job, as the download would, and any other failure of the lookup sends it
+// back to run, here or elsewhere.
 func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error {
 	host, port := htcep.Registry(image)
 	found, err := h.lookup(host, port)
@@ -238,8 +242,11 @@ func (h hook) checkRegistry(image string, blocked, allowed []netip.Prefix) error
 		if contains(allowed, address) {
 			continue
 		}
-		if !global(address) || contains(blocked, address) {
+		if !global(address) {
 			return refusal{hold, "the container image is in a registry on a private or local network"}
+		}
+		if contains(blocked, address) {
+			return refusal{requeue, "this machine's firewall blocks the container image's registry"}
 		}
 	}
 	return nil
@@ -266,6 +273,9 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 	blocked, ok := h.blocked()
 	if !ok {
 		return nil, refusal{requeue, "this machine's firewall is not in place"}
+	}
+	if setting["JOB_NETWORK"] == "nat" && !h.wayOut() {
+		return nil, refusal{requeue, "this machine has no way to the internet at the moment"}
 	}
 	out := []attribute{
 		{"JobUniverse", "5"},

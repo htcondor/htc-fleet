@@ -16,7 +16,10 @@ const Table = "htc_zygote"
 // Priority is that of the hooks, before Docker's filter chains at 0.
 const Priority = -10
 
-// Baseline are the ranges never reached from a zone, whatever the routes say.
+// Baseline are the ranges never reached from a zone, whatever the routes say:
+// the private, shared and reserved ranges, and the cloud's own services for a
+// virtual machine, at 169.254.169.254 on most clouds and at 168.63.129.16, a
+// public address, on Azure.
 var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -29,6 +32,7 @@ var Baseline = []netip.Prefix{
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("224.0.0.0/4"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("168.63.129.16/32"),
 }
 
 // Baseline6 are the IPv6 ranges never reached from a zone: unique local,
@@ -241,6 +245,10 @@ func Compile(spec *Spec) (*Rules, error) {
 		{CtDNAT: true, Verdict: Verdict{Kind: RejectAdmin}},
 	}}
 	var reaches []Chain
+	// What the zones' bridges may reach on the host itself: the name
+	// servers at its own addresses
+	var local []Rule
+	ways := wayOut{v4: interfacesOf(r.Gateways4), v6: interfacesOf(r.Gateways6)}
 	names, seen := map[string]bool{}, map[string]string{}
 	for i := range spec.Zones {
 		z := &spec.Zones[i]
@@ -264,7 +272,7 @@ func Compile(spec *Spec) (*Rules, error) {
 				bridges = append(bridges, b)
 			}
 		}
-		chain, sets, dropped, err := compileReach(z, spec, refused)
+		chain, sets, here, dropped, err := compileReach(z, spec, refused, ways)
 		if err != nil {
 			bad("zone %s: %w", z.Name, err)
 			continue
@@ -278,6 +286,10 @@ func Compile(spec *Spec) (*Rules, error) {
 		reaches = append(reaches, chain)
 		for _, b := range bridges {
 			zone.Rules = append(zone.Rules, Rule{IIf: b, Verdict: Verdict{Kind: Jump, Chain: chain.Name}})
+			for _, l := range here {
+				l.IIf = b
+				local = append(local, l)
+			}
 		}
 	}
 	zone.Rules = append(zone.Rules,
@@ -310,6 +322,7 @@ func Compile(spec *Spec) (*Rules, error) {
 			Rule{IIf: b, ND: NDSolicit, Verdict: Verdict{Kind: Accept}},
 			Rule{IIf: b, ND: NDAdvert, Verdict: Verdict{Kind: Accept}})
 	}
+	input.Rules = append(input.Rules, local...)
 	for _, b := range r.Bridges {
 		forward.Rules = append(forward.Rules, Rule{OIf: b, CtNot: CtEstablished | CtRelated, Verdict: Verdict{Kind: Drop}})
 		input.Rules = append(input.Rules, Rule{IIf: b, Verdict: Verdict{Kind: RejectPort}})
@@ -332,15 +345,32 @@ func Compile(spec *Spec) (*Rules, error) {
 	return r, nil
 }
 
+// wayOut are the interfaces that the gateways are reached through, IPv4
+// and IPv6.
+type wayOut struct{ v4, v6 []string }
+
+// interfacesOf lists the gateways' interfaces, sorted, each once.
+func interfacesOf(gateways []Gateway) []string {
+	var out []string
+	for _, g := range gateways {
+		out = append(out, g.Interface)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // compileReach makes a zone's chain of exceptions and the sets it uses: for
 // each exception, a set of its IPv4 addresses or networks, named
 // reach_ZONE_N, and one of its IPv6 ones, reach6_ZONE_N, each with its rules
-// if it is not empty.
-func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, sets []Set, dropped []string, err error) {
+// if it is not empty. The name servers are reached only through the
+// interfaces of ways, those of the family's gateways, and, at the host's own
+// addresses, by local's rules, for the input hook, which need the bridge's
+// name, and only if the family has a gateway.
+func compileReach(z *Zone, spec *Spec, refused []netip.Prefix, ways wayOut) (chain Chain, sets []Set, local []Rule, dropped []string, err error) {
 	chain.Name = "reach_" + z.Name
 	for j, x := range z.Reach {
 		if err := checkReach(&x); err != nil {
-			return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
+			return chain, nil, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
 		}
 		set4 := Set{Name: fmt.Sprintf("%s_%d", chain.Name, j+1)}
 		set6 := Set{Name: fmt.Sprintf("reach6_%s_%d", z.Name, j+1), Type: IPv6}
@@ -348,7 +378,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 		switch {
 		case x.Resolvers:
 			if len(ports) > 0 {
-				return chain, nil, nil, fmt.Errorf("reach %d: resolvers takes no ports", j+1)
+				return chain, nil, nil, nil, fmt.Errorf("reach %d: resolvers takes no ports", j+1)
 			}
 			var addrs []netip.Addr
 			for _, a := range spec.Resolvers {
@@ -364,7 +394,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 		case x.Nets != nil:
 			nets4, nets6, err := splitNets(x.Nets)
 			if err != nil {
-				return chain, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
+				return chain, nil, nil, nil, fmt.Errorf("reach %d: %w", j+1, err)
 			}
 			set4.Interval, set6.Interval = true, true
 			set4.Elements, set6.Elements = merge(nets4), merge(nets6)
@@ -393,8 +423,23 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 			}
 			sets = append(sets, set)
 			match := Rule{DAddr: set.Name}
+			out := ways.v4
 			if set.Type == IPv6 {
-				match = Rule{DAddr6: set.Name}
+				match, out = Rule{DAddr6: set.Name}, ways.v6
+			}
+			if x.Resolvers {
+				for _, p := range ports {
+					match.Port, match.Verdict = p, Verdict{Kind: Accept}
+					if len(out) > 0 {
+						local = append(local, match)
+					}
+					for _, o := range out {
+						match.OIf = o
+						chain.Rules = append(chain.Rules, match)
+					}
+					match.OIf = ""
+				}
+				continue
 			}
 			if len(ports) == 0 {
 				match.Verdict = Verdict{Kind: Accept}
@@ -406,7 +451,7 @@ func compileReach(z *Zone, spec *Spec, refused []netip.Prefix) (chain Chain, set
 			}
 		}
 	}
-	return chain, sets, dropped, nil
+	return chain, sets, local, dropped, nil
 }
 
 // checkOnce checks that at most one exception of a zone is the pool.

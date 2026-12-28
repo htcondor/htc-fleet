@@ -46,6 +46,13 @@
           "target": "/run/systemd/resolve",
           "read_only": true,
           "optional": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-zygote/host",
+          "target": "/run/htc-zygote/host",
+          "read_only": true,
+          "optional": true
         }
       ],
       "pids_limit": 64,

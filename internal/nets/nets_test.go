@@ -27,3 +27,12 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestWayOutKinds(t *testing.T) {
+	for kind, want := range map[string]bool{"": true, "bridge": true, "veth": true, "vlan": true, "bond": true,
+		"tun": false, "wireguard": false, "gre": false, "gretap": false, "vxlan": false, "ipip": false, "something new": false} {
+		if WayOutKind(kind) != want {
+			t.Errorf("%q: %v", kind, !want)
+		}
+	}
+}

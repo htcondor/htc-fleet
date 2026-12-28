@@ -189,8 +189,8 @@ try "job to the name server, anything else" no job 203.0.113.50 80
 echo "With a name server on the desktop itself"
 echo 'nameserver 203.0.113.1' > /run/systemd/resolve/resolv.conf
 configure 192.0.2.80 "" ""; /files/firewall
-# The desktop refuses whatever comes from the bridges, the name server included.
-try "job to the desktop's name server, DNS" no job 203.0.113.1 53
+# The desktop refuses whatever comes from the bridges but DNS to its name server.
+try "job to the desktop's name server, DNS" yes job 203.0.113.1 53
 try "job to the desktop's name server, anything else" no job 203.0.113.1 80
 echo "With allow_nets and block_nets"
 configure 192.0.2.80 10.1.2.0/24 192.0.2.80/32; /files/firewall
@@ -210,8 +210,11 @@ ip route add 10.88.0.0/16 dev vpn0
 ip route add 128.104.9.0/24 via 128.105.82.1 dev vpn0
 ip route add 198.18.0.0/15 dev vpn0
 ip route add 240.0.0.0/4 dev vpn0
+printf 'nameserver 10.88.0.5\nnameserver 203.0.113.50\n' > /run/systemd/resolve/resolv.conf   # the VPN's, and the LAN's
 configure 192.0.2.80 "" ""; /files/firewall
 for from in job ep; do
+    try "$from to the VPN's name server, DNS" no $from 10.88.0.5 53
+    try "$from to the LAN's name server, DNS" yes $from 203.0.113.50 53
     try "$from to a public network through the tunnel" no $from 128.105.82.217 80
     try "$from to a public network through the tunnel's far end" no $from 128.104.9.9 80
     try "$from to the tunnel's far end itself" no $from 128.105.82.1 80
@@ -272,6 +275,21 @@ ip route replace default via 203.0.113.254
 configure 192.0.2.80 "" ""; /files/firewall
 try "job to the internet through the LAN again" yes job 192.0.2.80 80
 ip link del vpn0
+echo "A VPN on a tap interface, which is not point-to-point, as OpenVPN's and ZeroTier's are"
+if ip tuntap add tap0 mode tap 2>/dev/null; then
+    ip addr add 10.8.0.2/24 dev tap0; ip link set tap0 up
+    ip route add 0.0.0.0/1 via 10.8.0.1 dev tap0 onlink; ip route add 128.0.0.0/1 via 10.8.0.1 dev tap0 onlink
+    configure 192.0.2.80 "" ""
+    rules=$(/files/firewall --print)
+    [[ $rules != *'"tap0"'* && $rules == *'"lan0" . 203.0.113.254'* ]] && pass "the tap interface's gateway is no way out" ||
+        fail "the tap interface's gateway is no way out: $rules"
+    blocked=$(/files/firewall --blocked)
+    [[ ,$blocked, == *,0.0.0.0/1,* && ,$blocked, == *,128.0.0.0/1,* ]] && pass "the networks through the tap interface are reported" ||
+        fail "the networks through the tap interface are reported: $blocked"
+    ip link del tap0
+else
+    echo "  skipped: no tap interface can be made here"
+fi
 for profile in ep watch; do
     apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"
 done

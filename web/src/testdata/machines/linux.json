@@ -371,7 +371,8 @@
         "env": {},
         "mounts": [
           "/run/htc-ep at /run/htc-ep",
-          "/run/systemd/resolve at /run/systemd/resolve, read-only"
+          "/run/systemd/resolve at /run/systemd/resolve, read-only",
+          "/run/htc-zygote/host at /run/htc-zygote/host, read-only"
         ],
         "powers": [
           "shares the machine's network",

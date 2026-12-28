@@ -23,29 +23,39 @@
 // exceptions: the pool on port 9618 at any address, unless HTCondor reaches it
 // through the broker; the broker on its port at its public addresses, or at
 // those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers
-// on port 53.
+// on port 53, but only those on the machine itself, on the network of a way
+// out, or reached through one of its gateways: not one behind a VPN, and none
+// when there is no way out.
 //
 // The rules decide each packet as it comes, without a list of this machine's
 // networks: a packet from the jobs or the execution point is let out only if
-// the route it takes leads to one of the machine's gateways, through the
-// interface it is on. A packet for a network the machine is directly on goes
-// to its destination itself, not to a gateway, and is refused, even when the
-// machine joined that network a moment ago. A gateway counts only if it is
-// reached through an interface that is not point-to-point, such as a VPN's
-// tunnel, and that is known; the far end of a point-to-point address never
-// counts. A network that a route spreads over a tunnel and another way is
-// refused outright. The gateways are the only list, and one that is missing
-// refuses traffic rather than letting it through. guard keeps it current. The
-// private, shared and reserved ranges are refused wherever they lead. The
-// exceptions come before all of that.
+// the route it takes leads to a gateway of one of the default routes of the
+// main routing table, through the interface it is on. A packet for a network
+// the machine is directly on goes to its destination itself, not to a
+// gateway, and is refused, even when the machine joined that network a moment
+// ago; so is one that another route sends to another gateway. A gateway
+// counts only if it is reached through an interface that is no tunnel: known,
+// not point-to-point, and network hardware or a bridge, bond, VLAN, macvlan,
+// ipvlan or veth interface, so that the tun, tap and WireGuard interfaces of
+// VPNs never count, nor do kinds that are not known here; the far end of a
+// point-to-point address never counts. A network that a route spreads over a
+// tunnel and another way is refused outright. The gateways are the only
+// list, and one that is missing refuses traffic rather than letting it
+// through. guard keeps it current. The private, shared and reserved ranges,
+// and the cloud's services for virtual machines, are refused wherever they
+// lead. The exceptions come before all of that.
 //
 // In WSL, the only gateway is Windows, which passes traffic on to its own
 // networks too. There Windows' report, /run/htc-wsl/host, lists the networks
 // Windows reaches other than by its default route, and they are refused.
 // Without a recent report, or when Windows' default route is not through its
 // network hardware, as with a VPN that takes all traffic, there is no
-// gateway: only the pool, the broker, the name servers and the allowed
-// networks can be reached.
+// gateway: only the pool, the broker and the allowed networks can be
+// reached.
+//
+// When the rules cannot be worked out, as when the settings cannot be read,
+// rules that let nothing out but connections to the pool are loaded in
+// their place.
 package firewall
 
 import (
@@ -74,9 +84,13 @@ const (
 // release's.
 var eps = []string{"htc-ep0", "chtc-ep0"}
 
-// private are never reachable, whatever the routes say.
+// private are never reachable, whatever the routes say: the private, shared
+// and reserved ranges, and the cloud's own services for a virtual machine.
+// Those are at 169.254.169.254 on most clouds (AWS, Google, Azure, Oracle and
+// others), and at 168.63.129.16 on Azure, which is a public address. IPv6,
+// where AWS's are also at fd00:ec2::254, is dropped altogether.
 var private = mustNetworks("0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4")
+	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "168.63.129.16/32")
 
 func mustNetworks(texts ...string) []netip.Prefix {
 	out := make([]netip.Prefix, len(texts))
@@ -102,7 +116,7 @@ type State struct {
 // NewState works out the rules' state from the pool's addresses, the
 // machine's routes, interfaces and the far ends of its point-to-point
 // addresses, the broker and, in WSL, Windows' report; it reads the settings
-// and the name servers.
+// and the name servers. Settings that cannot be read are an error.
 func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
 	windows *WindowsReport) (*State, error) {
 	s := &State{Network: NetworkState(routes, links, farEnds)}
@@ -112,11 +126,15 @@ func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Br
 	}
 	s.Pool = sortedAddrs(found)
 	s.Resolvers = Resolvers()
-	var err error
-	if s.Allow, err = Networks(Setting("ALLOW_NETS"), 4); err != nil {
+	// Without the settings, the networks the owner blocks are not known.
+	conf, err := readSettings()
+	if err != nil {
 		return nil, err
 	}
-	if s.Block, err = Networks(Setting("BLOCK_NETS"), 4); err != nil {
+	if s.Allow, err = Networks(conf["ALLOW_NETS"], 4); err != nil {
+		return nil, err
+	}
+	if s.Block, err = Networks(conf["BLOCK_NETS"], 4); err != nil {
 		return nil, err
 	}
 	if windows != nil {
@@ -143,6 +161,14 @@ func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Br
 	}
 	s.Broker = sortedAddrs(addresses)
 	return s, nil
+}
+
+// Closed is the state of rules that let the jobs and the execution point
+// start nothing but connections to the pool: no gateway leads out, and no
+// name server, allowed network or broker is reached. They are loaded in place
+// of rules that cannot be worked out or loaded.
+func Closed(pool []netip.Addr) *State {
+	return &State{Pool: slices.Clone(pool)}
 }
 
 func within(a netip.Addr, nets []netip.Prefix) bool {
@@ -203,11 +229,13 @@ func Rules(s *State, comment string) string {
 	}
 	ep := strings.Join(quoted, ", ")
 	bridges := ep + `, "` + jobs + `"`
-	var exceptions []string
 	// Docker looks names up at this machine's own resolvers, which may be
-	// local.
-	if len(s.Resolvers) > 0 {
-		exceptions = append(exceptions, "ip daddr { "+Elements(s.Resolvers)+" } meta l4proto { tcp, udp } th dport 53 accept")
+	// on its networks, or the machine itself.
+	exceptions := []string{"meta l4proto { tcp, udp } th dport 53 ip daddr . oifname . rt ip nexthop @resolvers accept"}
+	resolvers, local := "", ""
+	if elements := s.resolverHops(); len(elements) > 0 {
+		resolvers = "elements = { " + strings.Join(elements, ", ") + " }"
+		local = "iifname { " + bridges + " } ip daddr { " + Elements(s.Resolvers) + " } meta l4proto { tcp, udp } th dport 53 accept\n        "
 	}
 	// The pool and the broker may be on a network this machine is on, or in
 	// a private range.
@@ -235,8 +263,35 @@ func Rules(s *State, comment string) string {
 	// Earlier releases loaded these rules as the table chtc_spark, which the
 	// first two lines remove: left in place, its old settings would still
 	// apply to the jobs' network.
-	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways,
-		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, bridges)
+	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways, resolvers,
+		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
+}
+
+// resolverHops are the ways to the name servers that the rules let DNS take,
+// as elements of the set resolvers: a name server, the interface of a way out
+// and the next hop there, which is either a gateway of Nexthops or the name
+// server itself, on the network of that interface. A name server that the
+// routes lead to otherwise, such as through a VPN, is not reached. Without a
+// way out, there are none.
+func (s *State) resolverHops() []string {
+	var interfaces []string
+	for _, h := range s.Nexthops {
+		interfaces = append(interfaces, h.Interface)
+	}
+	slices.Sort(interfaces)
+	interfaces = slices.Compact(interfaces)
+	var out []string
+	for _, r := range s.Resolvers {
+		for _, i := range interfaces {
+			out = append(out, r.String()+` . "`+i+`" . `+r.String())
+		}
+		for _, h := range s.Nexthops {
+			if h.Gateway != r {
+				out = append(out, r.String()+` . "`+h.Interface+`" . `+h.Gateway.String())
+			}
+		}
+	}
+	return out
 }
 
 const rulesText = `table inet chtc_spark {}
@@ -251,10 +306,16 @@ table inet %s {
         auto-merge
         elements = { %s }
     }
-    # Where this machine's routes lead to, other than to their destinations themselves,
-    # and not through a point-to-point interface, with the interface they lead out of
+    # The gateways of the main table's default routes, not through a tunnel, with the
+    # interface they lead out of
     set gateways {
         type ifname . ipv4_addr
+        %s
+    }
+    # The ways to this machine's name servers: each, the interface of a way out, and
+    # the next hop, a gateway or the name server itself
+    set resolvers {
+        type ipv4_addr . ifname . ipv4_addr
         %s
     }
     chain from_container {
@@ -279,7 +340,7 @@ table inet %s {
     chain input {
         type filter hook input priority -10; policy accept;
         iifname { %s } ct state established,related accept
-        iifname { %s } reject
+        %siifname { %s } reject
     }
 }
 `
@@ -319,16 +380,21 @@ func Main(args []string) int {
 		fmt.Fprintf(os.Stderr, "usage: %s [--print | --blocked]\n", name())
 		return 1
 	}
-	state, err := Current(Lookup(PoolName()), BrokerState())
-	if err == nil {
-		switch {
-		case len(args) == 0:
-			_, err = Load(state, Nonce())
-		case args[0] == "--blocked":
-			fmt.Println(state.Blocked())
-		default:
-			fmt.Print(Rules(state, Comment))
+	pool := Lookup(PoolName())
+	state, err := Current(pool, BrokerState())
+	switch {
+	case err != nil && len(args) == 0:
+		// Rules that let nothing out, in place of those loaded before
+		if _, closeErr := Load(Closed(pool), Nonce()); closeErr != nil {
+			err = fmt.Errorf("%w; nor could rules that let nothing out be loaded: %w", err, closeErr)
 		}
+	case err != nil:
+	case len(args) == 0:
+		_, err = Load(state, Nonce())
+	case args[0] == "--blocked":
+		fmt.Println(state.Blocked())
+	default:
+		fmt.Print(Rules(state, Comment))
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "firewall: %v\n", err)

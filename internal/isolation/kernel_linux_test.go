@@ -378,9 +378,10 @@ func (w *world) build() {
 	w.ip("host", "route", "add", "default", "via", "203.0.113.254")
 	// IPv6: unique local addresses on the bridges, masqueraded, as Docker
 	// gives them, and a public LAN. The router's link-local address is the
-	// default gateway, as for a router that advertises itself, and its public
-	// one is the gateway to 2001:db8:ee::/48. Behind it are "the internet",
-	// 2001:db8:ff::80 and 2001:db8:ee::80, a unique local network further
+	// default gateway, as for a router that advertises itself, its public
+	// one 2001:db8:1::fe is a second, and another, 2001:db8:1::fd, is the
+	// gateway to 2001:db8:ee::/48 alone, which is no way out. Behind it are
+	// "the internet", 2001:db8:ff::80 and 2001:db8:ee::80, a unique local network further
 	// away, and addresses in the ranges that embed IPv4 ones and in
 	// site-local.
 	w.run("netns", "exec", w.prefix+"host", "sysctl", "-q", "-w", "net.ipv6.conf.all.forwarding=1")
@@ -395,12 +396,14 @@ func (w *world) build() {
 	w.ip("lan", "addr", "add", "2001:db8:1::50/64", "dev", "eth0", "nodad")
 	w.ip("lan", "-6", "route", "add", "fd00::/8", "via", "2001:db8:1::1")
 	w.ip("router", "addr", "add", "2001:db8:1::fe/64", "dev", "eth0", "nodad")
+	w.ip("router", "addr", "add", "2001:db8:1::fd/64", "dev", "eth0", "nodad")
 	w.ip("router", "addr", "add", "fe80::1/64", "dev", "eth0", "nodad")
 	for _, a := range append([]string{"2001:db8:ff::80/128", "2001:db8:ee::80/128", "fd99::3/128"}, embedded...) {
 		w.ip("router", "addr", "add", a, "dev", "lo")
 	}
 	w.ip("host", "-6", "route", "add", "default", "via", "fe80::1", "dev", "lan0")
-	w.ip("host", "-6", "route", "add", "2001:db8:ee::/48", "via", "2001:db8:1::fe")
+	w.ip("host", "-6", "route", "add", "default", "via", "2001:db8:1::fe", "metric", "2048")
+	w.ip("host", "-6", "route", "add", "2001:db8:ee::/48", "via", "2001:db8:1::fd")
 	masquerade(w.t, w.fds["host"])
 	for _, role := range []string{"lan", "router", "job", "ep", "oldep"} {
 		w.listen(role, 25, 53, 80, 9618)
@@ -709,7 +712,7 @@ func TestKernel(t *testing.T) {
 		}
 		reload(t, "a name server on the host", func(c *config) { c.resolvers = "nameserver 203.0.113.1\nnameserver 2001:db8:1::1\n" })
 		for _, a := range []string{"203.0.113.1", "2001:db8:1::1"} {
-			w.try("job to the host's name server, DNS", false, "job", a, 53)
+			w.try("job to the host's name server, DNS", true, "job", a, 53)
 			w.try("job to the host's name server, anything else", false, "job", a, 80)
 		}
 	})
@@ -730,7 +733,6 @@ func TestKernel(t *testing.T) {
 		w.try("job to a blocked address", false, "job", "192.0.2.80", 80)
 		w.try("job to an allowed unique local network", true, "job", "fd99::3", 80)
 		w.try("job to a blocked IPv6 address", false, "job", "2001:db8:ff::80", 80)
-		w.try("job to the internet over IPv6 elsewhere", true, "job", "2001:db8:ee::80", 80)
 		if !echoes(c) {
 			t.Error("a connection open before its address was blocked was cut")
 		}
@@ -963,7 +965,7 @@ func bridgeGateways(t *testing.T, w *world, cfg *config, kp *keeper) {
 // withThem checks what the first rules the Keeper loads refuse and let
 // through.
 func withThem(t *testing.T, w *world, first Status) {
-	if got := first.Rules.BlockedText(); got != "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+	if got := first.Rules.BlockedText(); got != "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,"+
 		"172.29.0.0/24,172.30.0.0/24,172.31.0.0/24,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,203.0.113.254/32,"+
 		"224.0.0.0/4,240.0.0.0/4" {
 		t.Errorf("blocked: %s", got)
@@ -991,7 +993,7 @@ func withThem(t *testing.T, w *world, first Status) {
 	w.try("LAN to the execution point", false, "lan", "172.31.0.2", 9618)
 	for _, from := range []string{"job", "ep", "oldep"} {
 		w.try("to the internet over IPv6", true, from, "2001:db8:ff::80", 80)
-		w.try("to the internet over IPv6, through the router's public address", true, from, "2001:db8:ee::80", 80)
+		w.try("to the internet over IPv6, through a route other than a default one", false, from, "2001:db8:ee::80", 80)
 		w.try("to the host's bridge address over IPv6", false, from, "fd00:30::1", 80)
 		w.try("to the host's LAN address over IPv6", false, from, "2001:db8:1::1", 80)
 		w.try("to a neighbour on the LAN over IPv6", false, from, "2001:db8:1::50", 80)
@@ -1225,7 +1227,7 @@ func withoutIPv6Gateway(t *testing.T, w *world, kp *keeper) {
 		"net.ipv6.conf.all.proxy_ndp=1", "net.ipv6.neigh.eth0.proxy_delay=0")
 	w.ip("router", "-6", "neigh", "add", "proxy", "2001:db8:ff::80", "dev", "eth0")
 	w.ip("host", "-6", "route", "del", "default", "via", "fe80::1", "dev", "lan0")
-	w.ip("host", "-6", "route", "del", "2001:db8:ee::/48", "via", "2001:db8:1::fe")
+	w.ip("host", "-6", "route", "del", "default", "via", "2001:db8:1::fe", "metric", "2048")
 	w.ip("host", "-6", "route", "add", "default", "dev", "lan0")
 	s := kp.loaded(t, "no IPv6 gateway", func(s Status) bool { return len(s.Rules.Gateways6) == 0 })
 	if len(s.Rules.Gateways) == 0 {
@@ -1237,10 +1239,10 @@ func withoutIPv6Gateway(t *testing.T, w *world, kp *keeper) {
 	w.ip("host", "-6", "route", "del", "default", "dev", "lan0")
 	w.ip("router", "-6", "neigh", "del", "proxy", "2001:db8:ff::80", "dev", "eth0")
 	w.ip("host", "-6", "route", "add", "default", "via", "fe80::1", "dev", "lan0")
-	w.ip("host", "-6", "route", "add", "2001:db8:ee::/48", "via", "2001:db8:1::fe")
+	w.ip("host", "-6", "route", "add", "default", "via", "2001:db8:1::fe", "metric", "2048")
 	kp.loaded(t, "the IPv6 gateways again", func(s Status) bool { return len(s.Rules.Gateways6) == 2 })
 	w.try("job to the internet over IPv6, with a gateway again", true, "job", "2001:db8:ff::80", 80)
-	w.try("job to the internet over IPv6 through the router's public address", true, "job", "2001:db8:ee::80", 80)
+	w.try("job to the internet over IPv6 through a route other than a default one", false, "job", "2001:db8:ee::80", 80)
 }
 
 // sameAsNFT loads Text with nft in a namespace of its own and compares nft's

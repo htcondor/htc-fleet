@@ -146,6 +146,7 @@ func reported(path string) bool {
 type passes struct {
 	*Guard
 	loads   int
+	loaded  []*firewall.State
 	listing string
 	listed  bool
 	loadErr error
@@ -163,8 +164,9 @@ func newPasses(t *testing.T) *passes {
 	p.Guard = &Guard{said: map[string]time.Time{}, state: a, listing: &listing, news: &news, now: time.Now, say: func(string) {},
 		current: func([]netip.Addr, firewall.Broker) (*firewall.State, error) { return p.current() },
 		listed:  func() (string, bool) { return p.listing, p.listed },
-		load: func(*firewall.State, string) (string, error) {
+		load: func(s *firewall.State, _ string) (string, error) {
 			p.loads++
+			p.loaded = append(p.loaded, s)
 			if p.loadErr != nil {
 				return "", p.loadErr
 			}
@@ -202,6 +204,39 @@ func TestRulesThatCannotBeLoadedAgainWithdrawTheReport(t *testing.T) {
 	}
 }
 
+func TestRulesThatCannotBeWorkedOutAreReplacedByRulesThatLetNothingOut(t *testing.T) {
+	p := newPasses(t)
+	p.pool = []netip.Addr{a80}
+	p.current = func() (*firewall.State, error) { return nil, errors.New("the settings cannot be read") }
+	if p.apply() || exists(report) || p.loads != 1 || !p.loaded[0].Equal(firewall.Closed([]netip.Addr{a80})) {
+		t.Error(p.loads, p.loaded)
+	}
+	text := firewall.Rules(p.loaded[0], firewall.Comment)
+	if strings.Contains(text, "elements = { \"") || !strings.Contains(text, "ip daddr { 192.0.2.80 } tcp dport 9618 accept") {
+		t.Error(text)
+	}
+	// The next pass that succeeds loads the rules again.
+	p.current = func() (*firewall.State, error) { return &firewall.State{}, nil }
+	if !p.apply() || p.loads != 2 || !reported(report) {
+		t.Error(p.loads)
+	}
+	// The closed rules' load is the guard's own.
+	if p.transactions.Read(cat(nft(0, "htc_ep", nfprotoInet, p.transactions.ours[0]), newgen)) {
+		t.Error("the closed rules' load is foreign")
+	}
+}
+
+func TestAPanicWhileClosingIsSurvived(t *testing.T) {
+	p := newPasses(t)
+	var said []string
+	p.say = func(s string) { said = append(said, s) }
+	p.current = func() (*firewall.State, error) { return nil, errors.New("unexpected") }
+	p.load = func(*firewall.State, string) (string, error) { panic("nft") }
+	if p.apply() || len(said) != 2 || said[1] != "nor could rules that let nothing out be loaded: nft" {
+		t.Error(said)
+	}
+}
+
 func TestAnUnexpectedErrorWithdrawsTheReportAndIsSurvived(t *testing.T) {
 	for _, failure := range []func() (*firewall.State, error){
 		func() (*firewall.State, error) { return nil, errors.New("unexpected") },
@@ -231,7 +266,7 @@ func TestTheReport(t *testing.T) {
 	}
 	b, _ := os.ReadFile(report) //nolint:gosec // below the test's directory
 	_, rest, _ := strings.Cut(string(b), "\n")
-	if !strings.HasPrefix(string(b), "Time = ") || rest != `BlockedNets = "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,`+
+	if !strings.HasPrefix(string(b), "Time = ") || rest != `BlockedNets = "0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,`+
 		`172.16.0.0/12,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4"`+"\n"+
 		`Gateways = "203.0.113.253,203.0.113.254"`+"\n" {
 		t.Error(string(b))
@@ -249,8 +284,8 @@ func TestWhatIsSaid(t *testing.T) {
 	p.apply()
 	p.listing = "loaded again"
 	p.apply()
-	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; point-to-point tun0, wg0",
-		"a default route has no gateway, or goes through a point-to-point or unknown interface; jobs cannot use it"}) {
+	if !slices.Equal(said, []string{"rules loaded; blocking " + s.Blocked() + "; gateways 203.0.113.254; tunnels tun0, wg0",
+		"a default route has no gateway, or goes through a tunnel or an unknown interface; jobs cannot use it"}) {
 		t.Error(said)
 	}
 }

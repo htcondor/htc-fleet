@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,9 +42,12 @@ var (
 	Conf = envOr("HTC_EP_CONF", "/etc/htc-ep/network")
 	// Windows is where Windows' report is; it is there only in WSL.
 	Windows = envOr("HTC_EP_WINDOWS", "/run/htc-wsl")
-	// ResolvConfs are where the name servers are: the first if it can be
-	// read, else the second.
-	ResolvConfs = [2]string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
+	// ResolvConfs are where the name servers are: the first that can be
+	// read. The first is the fleet agent's copy of those that Docker gives
+	// containers, which it keeps current; the others are what this
+	// container sees without it, of which /etc/resolv.conf is as it was when
+	// the container started.
+	ResolvConfs = []string{"/run/htc-zygote/host/resolv.conf", "/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
 )
 
 func envOr(name, otherwise string) string {
@@ -53,16 +57,28 @@ func envOr(name, otherwise string) string {
 	return otherwise
 }
 
-// Setting is a NAME=value setting of the rendered network file, split at
-// commas and spaces.
-func Setting(name string) []string {
-	text, _ := htcep.Read(Conf)
-	for line := range strings.Lines(text) {
-		if v, ok := strings.CutPrefix(line, name+"="); ok {
-			return strings.Fields(strings.ReplaceAll(v, ",", " "))
+// readSettings reads the rendered network file's NAME=value settings, each
+// split at commas and spaces. A file that cannot be read is an error.
+func readSettings() (map[string][]string, error) {
+	b, err := os.ReadFile(Conf) // #nosec G304 -- the rendered network file
+	if err != nil {
+		return nil, fmt.Errorf("the settings cannot be read: %w", err)
+	}
+	out := map[string][]string{}
+	for line := range strings.Lines(string(b)) {
+		name, v, ok := strings.Cut(line, "=")
+		if _, seen := out[name]; ok && !seen {
+			out[name] = strings.Fields(strings.ReplaceAll(v, ",", " "))
 		}
 	}
-	return nil
+	return out, nil
+}
+
+// Setting is a NAME=value setting of the rendered network file, split at
+// commas and spaces; none if the file cannot be read.
+func Setting(name string) []string {
+	found, _ := readSettings()
+	return found[name]
 }
 
 // Networks are the networks named, of one IP version. A name that is not a
@@ -81,23 +97,53 @@ func Networks(texts []string, version int) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// Lookup gives the IPv4 addresses of a name, or none if it cannot be looked
-// up in 5 seconds.
+// Remember is how long a name's last addresses stand in for it while it
+// cannot be looked up.
+const Remember = 10 * time.Minute
+
+var (
+	resolve = func(ctx context.Context, name string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
+	}
+	clock = time.Now
+
+	answersMu sync.Mutex
+	answers   = map[string]answer{} // the last addresses found of each name
+)
+
+type answer struct {
+	addrs []netip.Addr
+	at    time.Time
+}
+
+// Lookup gives the IPv4 addresses of a name. If it cannot be looked up in 5
+// seconds, they are those it last had, if that was less than Remember ago,
+// and otherwise none.
 func Lookup(name string) []netip.Addr {
 	if name == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
-	if err != nil {
-		return nil
+	found, err := resolve(ctx, name)
+	now := clock()
+	answersMu.Lock()
+	defer answersMu.Unlock()
+	for n, a := range answers {
+		if now.Sub(a.at) >= Remember {
+			delete(answers, n)
+		}
+	}
+	if err != nil || len(found) == 0 {
+		return slices.Clone(answers[name].addrs)
 	}
 	for i, a := range found {
 		found[i] = a.Unmap()
 	}
 	slices.SortFunc(found, netip.Addr.Compare)
-	return slices.Compact(found)
+	found = slices.Compact(found)
+	answers[name] = answer{slices.Clone(found), now}
+	return found
 }
 
 // PoolName is the pool that the execution point reaches directly, or "" if
@@ -212,11 +258,13 @@ func windowsHost(now *float64) (*WindowsReport, error) {
 // Resolvers are this machine's own IPv4 name servers, to which Docker sends
 // the containers' lookups.
 func Resolvers() []netip.Addr {
-	path := ResolvConfs[0]
-	if syscall.Access(path, 4) != nil { // R_OK
-		path = ResolvConfs[1]
+	text := ""
+	for _, path := range ResolvConfs {
+		if syscall.Access(path, 4) == nil { // R_OK
+			text, _ = htcep.Read(path)
+			break
+		}
 	}
-	text, _ := htcep.Read(path)
 	found := map[netip.Addr]bool{}
 	for line := range strings.Lines(text) {
 		words := strings.Fields(line)
