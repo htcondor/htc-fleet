@@ -218,7 +218,11 @@ func outsideHours(text string, offset value, now float64) *htcep.Reason {
 	if !offset.defined() {
 		return &htcep.Reason{Category: "unseen", Text: "the machine's local time cannot be seen"}
 	}
-	minute := minuteOfWeek(now + offset.f)
+	local := now + offset.f
+	if math.IsNaN(local) || math.Abs(local) > 1e15 {
+		return &htcep.Reason{Category: "unseen", Text: "the machine's local time cannot be seen"}
+	}
+	minute := minuteOfWeek(local)
 	if week[minute] {
 		return nil
 	}

@@ -1,6 +1,7 @@
 package ownerprobe
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -235,6 +236,12 @@ func TestDecidedByTheHours(t *testing.T) {
 	a.now = at(2, 20, 0, cst)
 	if !a.decide(t, seen).mayStart {
 		t.Error("no job may start in the hours")
+	}
+}
+
+func TestATimeThatCannotBeToldIsUnseen(t *testing.T) {
+	if got := outsideHours(nights, decimalValue(math.Inf(1)), 0); got == nil || got.Category != "unseen" {
+		t.Errorf("%v", got)
 	}
 }
 

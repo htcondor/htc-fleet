@@ -225,12 +225,11 @@ func run(args []string) error {
 // imageFile is the name of the file that HTCondor transferred an image to:
 // the last part of the path of its URL, or of the path that it is.
 func imageFile(image string) string {
-	if u, err := url.Parse(image); err == nil {
-		image = u.EscapedPath()
-		if u.Opaque != "" {
-			image = u.Opaque
-		}
+	if u, err := url.Parse(image); err == nil && u.Opaque != "" {
+		return basename(u.Opaque)
 	}
+	image, _, _ = strings.Cut(image, "#")
+	image, _, _ = strings.Cut(image, "?")
 	return basename(image)
 }
 
