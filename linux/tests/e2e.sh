@@ -30,7 +30,7 @@ cleanup() {
     if [[ -n ${KEEP:-} ]]; then echo "kept: $work; image $image"; return; fi
     if [[ -n $image && -s $rendered ]]; then agent down "$rendered" || true; fi
     if [[ -n $image ]]; then
-        host "ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
+        host "set +e; ip link del spark-cm0 2>/dev/null; ip link del spark-lan0 2>/dev/null; nft delete table inet htc_ep 2>/dev/null
               rm -rf /host/run/htc-ep /host/run/htc-ccb /host/run/htc-zygote/host/owner /host/run/htc-zygote/docker /host/run/systemd/sessions/spark-test /host/var/lib/htc-ep
               rmdir /host/run/htc-zygote/host /host/run/htc-zygote /host/run/systemd/sessions /host/run/systemd 2>/dev/null
               rmdir /host/sys/fs/cgroup/htc.slice/htc-jobs.slice /host/sys/fs/cgroup/htc.slice 2>/dev/null; true" || true
