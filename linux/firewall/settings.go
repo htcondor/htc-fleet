@@ -53,16 +53,28 @@ func envOr(name, otherwise string) string {
 	return otherwise
 }
 
-// Setting is a NAME=value setting of the rendered network file, split at
-// commas and spaces.
-func Setting(name string) []string {
-	text, _ := htcep.Read(Conf)
-	for line := range strings.Lines(text) {
-		if v, ok := strings.CutPrefix(line, name+"="); ok {
-			return strings.Fields(strings.ReplaceAll(v, ",", " "))
+// readSettings reads the rendered network file's NAME=value settings, each
+// split at commas and spaces. A file that cannot be read is an error.
+func readSettings() (map[string][]string, error) {
+	b, err := os.ReadFile(Conf)
+	if err != nil {
+		return nil, fmt.Errorf("the settings cannot be read: %w", err)
+	}
+	out := map[string][]string{}
+	for line := range strings.Lines(string(b)) {
+		name, v, ok := strings.Cut(line, "=")
+		if _, seen := out[name]; ok && !seen {
+			out[name] = strings.Fields(strings.ReplaceAll(v, ",", " "))
 		}
 	}
-	return nil
+	return out, nil
+}
+
+// Setting is a NAME=value setting of the rendered network file, split at
+// commas and spaces; none if the file cannot be read.
+func Setting(name string) []string {
+	found, _ := readSettings()
+	return found[name]
 }
 
 // Networks are the networks named, of one IP version. A name that is not a

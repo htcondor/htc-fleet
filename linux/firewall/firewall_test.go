@@ -774,6 +774,29 @@ func TestABadSettingStopsTheRules(t *testing.T) {
 	}
 }
 
+func TestMissingSettingsStopTheRules(t *testing.T) {
+	settings(t, map[string]string{"BLOCK_NETS": "26.0.0.0/8"})
+	if err := os.Remove(Conf); err != nil {
+		t.Fatal(err)
+	}
+	found := parse(t, route(via("203.0.113.254")))
+	if s, err := NewState(nil, found, interfaces(nil), Broker{}, nil, nil); err == nil {
+		t.Error("rules without BLOCK_NETS:", s.Blocked())
+	}
+	if len(Setting("BLOCK_NETS")) != 0 {
+		t.Error("a setting of no file")
+	}
+}
+
+func TestTheFirstOfASettingCounts(t *testing.T) {
+	settings(t, nil)
+	if err := os.WriteFile(Conf, []byte("BLOCK_NETS=26.0.0.0/8, 27.0.0.0/8\nBLOCK_NETS=\nPOOL=cm.example.org\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, Setting("BLOCK_NETS"), []string{"26.0.0.0/8", "27.0.0.0/8"})
+	equal(t, Setting("POOL"), []string{"cm.example.org"})
+}
+
 func TestEqualStatesMakeEqualRules(t *testing.T) {
 	a, _ := rules(t, rulesCase{})
 	b, _ := rules(t, rulesCase{})

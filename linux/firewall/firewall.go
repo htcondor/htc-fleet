@@ -110,7 +110,7 @@ type State struct {
 // NewState works out the rules' state from the pool's addresses, the
 // machine's routes, interfaces and the far ends of its point-to-point
 // addresses, the broker and, in WSL, Windows' report; it reads the settings
-// and the name servers.
+// and the name servers. Settings that cannot be read are an error.
 func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Broker, farEnds []netip.Addr,
 	windows *WindowsReport) (*State, error) {
 	s := &State{Network: NetworkState(routes, links, farEnds)}
@@ -120,11 +120,15 @@ func NewState(pool []netip.Addr, routes []Route, links map[int32]Link, broker Br
 	}
 	s.Pool = sortedAddrs(found)
 	s.Resolvers = Resolvers()
-	var err error
-	if s.Allow, err = Networks(Setting("ALLOW_NETS"), 4); err != nil {
+	// Without the settings, the networks the owner blocks are not known.
+	conf, err := readSettings()
+	if err != nil {
 		return nil, err
 	}
-	if s.Block, err = Networks(Setting("BLOCK_NETS"), 4); err != nil {
+	if s.Allow, err = Networks(conf["ALLOW_NETS"], 4); err != nil {
+		return nil, err
+	}
+	if s.Block, err = Networks(conf["BLOCK_NETS"], 4); err != nil {
 		return nil, err
 	}
 	if windows != nil {
