@@ -162,8 +162,14 @@ func TestOnlyVanillaJobs(t *testing.T) {
 
 func TestRegistriesNearTheOwnerAreRefused(t *testing.T) {
 	for _, address := range []string{"192.168.1.5", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "26.7.8.9", "::1",
-		"fd00::1", "::ffff:10.0.0.1"} {
+		"fd00::1", "::ffff:10.0.0.1", "64:ff9b::c0a8:101", "64:ff9b::a00:1", "64:ff9b:1:c0a8:1:100::", "64:ff9b:1::5db8:d822",
+		"::c0a8:101", "::5db8:d822", "64:ff9b:0:1::5db8:d822"} {
 		if out := hookOut(t, dockerJob, run{address: address}); !strings.Contains(out["HookStatusMessage"], "private or local") {
+			t.Errorf("%s: %q", address, out)
+		}
+	}
+	for _, address := range []string{"64:ff9b::5db8:d822", "64:ff9b:1:808:8:808:808:808", "2606:4700::1111"} {
+		if out := hookOut(t, dockerJob, run{address: address}); out["HookStatusCode"] != "" {
 			t.Errorf("%s: %q", address, out)
 		}
 	}
