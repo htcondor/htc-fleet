@@ -1,8 +1,12 @@
 package server
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
@@ -179,5 +183,51 @@ func TestOutdatedNotes(t *testing.T) {
 	}
 	if n.note("h", webState{Key: "running"}) || !n.note("h", out) {
 		t.Error("a machine that is outdated again is noted again")
+	}
+}
+
+// While a machine's htc-zygote is older than the release it runs needs, what
+// it says is a problem shows as needing an update. What it said before stays.
+func TestOutdatedActivity(t *testing.T) { synctest.Test(t, testOutdatedActivity) }
+
+func testOutdatedActivity(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	h := f.joined(stan, "a")
+	time.Sleep(time.Hour)
+	h.Machine.OS = "Ubuntu 24.04.1 LTS"
+	f.report(h, api.SelfUpdatePackage, "v0.1.0-rc.19", "")
+	before := f.desired(h).Release.Digest()
+	f.commit(map[string]any{"releases/2.json": usernsRelease(), "profiles/default.json": profile{"release": "r/2"}})
+	f.srv.Sync(t.Context())
+	if f.desired(h).Release.Digest() == before {
+		t.Fatal("the machine was not sent r 2")
+	}
+	f.report(h, api.SelfUpdatePackage, "v0.1.0-rc.19", "")
+	start := time.Now().Add(-30 * time.Minute)
+	problem := func(first int64, from time.Duration) {
+		t.Helper()
+		b := api.ActivityBatch{StreamID: "s", First: first, Records: []api.ActivityRecord{{Interval: &api.ActivityInterval{
+			Start: start.Add(from), End: start.Add(from + 10*time.Minute), State: api.ActivityProblem, Why: "the release does not start"}}}}
+		if _, err := h.SendActivity(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	problem(1, 0)
+	// Its package is put back to an older one.
+	f.report(h, api.SelfUpdatePackage, "v0.1.0-rc.18", "")
+	problem(2, 10*time.Minute)
+
+	var got machineActivity
+	stan.expect(http.StatusOK, "GET", "/machines/"+h.Token.HostID+"/activity?period=24h", nil, &got)
+	var states []string
+	for _, sp := range got.Spans {
+		states = append(states, sp.State)
+	}
+	if !slices.Equal(states, []string{stateOff, api.ActivityProblem, stateOutdated, stateOff}) {
+		t.Errorf("spans %+v", got.Spans)
+	}
+	if got.Totals.States[stateOutdated] != 600 || got.Totals.States[api.ActivityProblem] != 600 {
+		t.Errorf("totals %+v", got.Totals.States)
 	}
 }

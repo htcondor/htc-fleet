@@ -698,7 +698,9 @@ access point, job ID and project, when it started and ended, and whether it
 finished or had to stop. The states are `working` (jobs run),
 `paused` (by the owner or by staff, or outside the machine's lending hours), `problem`, `updating`, `owner` (jobs are
 kept off for the owner) and `ready`. A time that no machine's record covers is
-`off`.
+`off`. The service keeps `problem` as `outdated` while the machine's
+htc-zygote is older than the release it runs needs; what it took before stays
+as it was.
 
 A batch holds at most 2000 records, and an interval is at most a day long.
 A batch that is much work is taken in part, and the machine sends the rest

@@ -5,7 +5,7 @@ import type { ActivityBucket, ActivityMark, ActivityNow, ActivityState, Activity
 import { count, number } from './format';
 
 // states are in the order in which charts stack them.
-export const states: ActivityState[] = ['working', 'ready', 'owner', 'paused', 'updating', 'problem', 'off'];
+export const states: ActivityState[] = ['working', 'ready', 'owner', 'paused', 'updating', 'outdated', 'problem', 'off'];
 
 const names: Record<ActivityState, string> = {
   working: 'Running jobs',
@@ -13,6 +13,7 @@ const names: Record<ActivityState, string> = {
   owner: 'In use by you',
   paused: 'Paused',
   updating: 'Updating',
+  outdated: 'Needs an htc-zygote update',
   problem: 'Not working',
   off: 'Off or out of touch',
 };
@@ -20,7 +21,7 @@ const names: Record<ActivityState, string> = {
 // stateNames names the states to the machine's owner, or to others.
 export const stateNames = (own: boolean): Record<ActivityState, string> => (own ? names : { ...names, owner: 'In use by its owner' });
 
-const tones: Record<ActivityState, State['tone']> = { working: 'good', ready: 'good', owner: 'idle', paused: 'idle', updating: 'busy', problem: 'bad', off: 'bad' };
+const tones: Record<ActivityState, State['tone']> = { working: 'good', ready: 'good', owner: 'idle', paused: 'idle', updating: 'busy', outdated: 'busy', problem: 'bad', off: 'bad' };
 
 // nowState is what a machine does now, as the badge of its state. The
 // service's own state says it for a machine that sends no activity, and

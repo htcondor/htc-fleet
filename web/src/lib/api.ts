@@ -931,7 +931,7 @@ export interface BoardChart {
   series: BoardSeries[];
 }
 
-export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
+export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'outdated' | 'problem' | 'off';
 export type ActivityPeriod = '24h' | '7d';
 
 // ActivityTotals add up what machines did. states are seconds. Bytes are left
