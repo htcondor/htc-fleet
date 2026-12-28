@@ -50,8 +50,12 @@
 // Windows reaches other than by its default route, and they are refused.
 // Without a recent report, or when Windows' default route is not through its
 // network hardware, as with a VPN that takes all traffic, there is no
-// gateway: only the pool, the broker, the name servers and the allowed
-// networks can be reached.
+// gateway: only the pool, the broker and the allowed networks can be
+// reached.
+//
+// When the rules cannot be worked out, as when the settings cannot be read,
+// rules that let nothing out but connections to the pool are loaded in
+// their place.
 package firewall
 
 import (
