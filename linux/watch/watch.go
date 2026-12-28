@@ -238,6 +238,36 @@ func countOwners(out string, ok bool, ours map[int]bool, oursOK bool, alive func
 	return len(owners), true
 }
 
+// A value that cannot be read for a moment, as when nvidia-smi or gdbus is
+// slow to answer, keeps its last reading for up to keepMisses samples and
+// keepFor seconds; after that it is unknown.
+const (
+	keepMisses = 2
+	keepFor    = 30
+)
+
+// kept is the last reading of a value, and how many samples have failed
+// since.
+type kept struct {
+	value  any
+	at     float64
+	misses int
+}
+
+// update is a sample's value, or nil if it failed: then the last reading,
+// while it is recent enough, or nil.
+func (k *kept) update(v any, now float64) any {
+	if v != nil {
+		k.value, k.at, k.misses = v, now, 0
+		return v
+	}
+	k.misses++
+	if k.value != nil && k.misses <= keepMisses && now-k.at <= keepFor {
+		return k.value
+	}
+	return nil
+}
+
 // sample is a moment's account of the processors: when, in seconds, and the
 // busy seconds of all of them and of ours.
 type sample struct{ when, busy, ours float64 }
@@ -532,6 +562,40 @@ func ownerIdle(users []int, usersOK bool, terminal int64, terminalOK bool, uptim
 	return idle
 }
 
+// keptFor are the last readings of the desktops of users, without those of
+// users who no longer have one.
+func keptFor(was map[int]*kept, users []int) map[int]*kept {
+	out := map[int]*kept{}
+	for _, uid := range users {
+		if k, ok := was[uid]; ok {
+			out[uid] = k
+		} else {
+			out[uid] = &kept{}
+		}
+	}
+	return out
+}
+
+// steadyDesktop is desktop, with each user's last reading kept for a while
+// when it fails.
+func steadyDesktop(readings map[int]*kept, now float64, desktop func(uid int) (int64, bool)) func(uid int) (int64, bool) {
+	return func(uid int) (int64, bool) {
+		var v any
+		if d, ok := desktop(uid); ok {
+			v = d
+		}
+		k, ok := readings[uid]
+		if !ok {
+			k = &kept{}
+			readings[uid] = k
+		}
+		if d, ok := k.update(v, now).(int64); ok {
+			return d, true
+		}
+		return 0, false
+	}
+}
+
 var (
 	windowsLine  = regexp.MustCompile(`(?m)^(\w+) = (.*)$`)
 	windowsWhole = regexp.MustCompile(`^\d+$`)
@@ -700,6 +764,8 @@ func Main([]string) int {
 	var p presence
 	var said []string
 	saidYet := false
+	var gpus kept
+	desktops := map[int]*kept{}
 	for {
 		up := htcep.Uptime()
 		var fields []field
@@ -707,11 +773,14 @@ func Main([]string) int {
 		if w := windowsOwner(up); w == nil {
 			users, usersOK := graphicalSessions(sessions)
 			terminal, terminalOK := terminalIdle(float64(time.Now().UnixNano())/1e9, terminalPaths())
-			desktop := func(uid int) (int64, bool) { return desktopIdle(uid, processesOf(uid), askGNOME) }
+			desktops = keptFor(desktops, users)
+			desktop := steadyDesktop(desktops, clock(), func(uid int) (int64, bool) {
+				return desktopIdle(uid, processesOf(uid), askGNOME)
+			})
 			fields = []field{
 				{"OwnerPaused", paused(agent)},
 				{"OwnerIdleSeconds", ownerIdle(users, usersOK, terminal, terminalOK, uptimeText(), desktop)},
-				{"OwnerGpuProcs", ownerGPUProcs()},
+				{"OwnerGpuProcs", gpus.update(ownerGPUProcs(), clock())},
 				{"OwnerLoad", l.measure()},
 				{"NetworkMetered", metered(agent)},
 			}

@@ -427,3 +427,51 @@ func TestUnknowns(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+func TestAFailedSampleKeepsTheLastReadingForAWhile(t *testing.T) {
+	var k kept
+	for _, c := range []struct {
+		v    any
+		now  float64
+		want any
+	}{
+		{nil, 0, nil}, // nothing read yet
+		{int64(0), 5, int64(0)},
+		{nil, 10, int64(0)},
+		{nil, 15, int64(0)},
+		{nil, 20, nil}, // a third failure
+		{int64(1), 25, int64(1)},
+		{nil, 56, nil}, // too long after
+		{int64(0), 60, int64(0)},
+		{nil, 65, int64(0)},
+	} {
+		if got := k.update(c.v, c.now); got != c.want {
+			t.Errorf("at %v: %v, want %v", c.now, got, c.want)
+		}
+	}
+}
+
+func TestAFailedDesktopKeepsItsLastIdleTime(t *testing.T) {
+	readings := keptFor(nil, []int{1000})
+	answer := map[int]*int64{1000: n(600)}
+	ask := func(uid int) (int64, bool) {
+		if answer[uid] == nil {
+			return 0, false
+		}
+		return *answer[uid], true
+	}
+	if got := ownerIdle([]int{1000}, true, 90000, true, "90000", steadyDesktop(readings, 0, ask)); got != int64(600) {
+		t.Errorf("read: %v", got)
+	}
+	answer[1000] = nil
+	if got := ownerIdle([]int{1000}, true, 90000, true, "90000", steadyDesktop(readings, 5, ask)); got != int64(600) {
+		t.Errorf("one failure: %v", got)
+	}
+	ownerIdle([]int{1000}, true, 90000, true, "90000", steadyDesktop(readings, 10, ask))
+	if got := ownerIdle([]int{1000}, true, 90000, true, "90000", steadyDesktop(readings, 15, ask)); got != int64(0) {
+		t.Errorf("three failures: %v, want 0, in use", got)
+	}
+	if got := keptFor(readings, []int{1001}); len(got) != 1 || got[1001] == nil {
+		t.Errorf("kept %v", got)
+	}
+}
