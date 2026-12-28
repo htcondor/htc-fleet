@@ -1,0 +1,548 @@
+// Copyright 2026 Morgridge Institute for Research
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+package dockerwrap
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/md5" //nolint:gosec // as the federation reports it
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/htcondor/htc-fleet/linux/sifimage"
+)
+
+// TestMain runs sif-image in place of the tests when the fake Docker asks.
+func TestMain(m *testing.M) {
+	if os.Getenv("HTC_TEST_SIF_IMAGE") == "1" {
+		os.Exit(sifimage.Main(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// fake is Docker for the conversion's tests: its directory, where a test
+// leaves files that change what it does, and the job it converts for.
+type fake struct {
+	t   *testing.T
+	dir string
+	j   job
+}
+
+// fakeScript stands in for Docker. "docker run" runs sif-image, as this
+// test binary, in the job's directory, unless run-exit, run-sleep or
+// inspect.json say otherwise.
+const fakeScript = `#!/bin/sh
+d=DIR
+echo "$*" >> "$d/calls"
+case $1 in
+image) grep -qxF "$5" "$d/names" 2>/dev/null ;;
+load) cat > "$d/loaded.tar"; exit "$(cat "$d/load-exit" 2>/dev/null || echo 0)" ;;
+container) cat "$d/oom" 2>/dev/null || echo false ;;
+run)
+	mode=
+	for a in "$@"; do case $a in --inspect) mode=inspect ;; esac; done
+	[ -f "$d/run-sleep" ] && exec sleep 30
+	if [ "$mode" = inspect ] && [ -f "$d/inspect.json" ]; then cat "$d/inspect.json"; exit 0; fi
+	if [ -z "$mode" ] && [ -f "$d/run-exit" ]; then
+		printf 'part of an archive'
+		echo "sif-image: $(cat "$d/run-msg" 2>/dev/null)" >&2
+		exit "$(cat "$d/run-exit")"
+	fi
+	wd=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--workdir=*) wd=${1#--workdir=} ;;
+		*/sif-image) shift; break ;;
+		esac
+		shift
+	done
+	cd "$wd" && HTC_TEST_SIF_IMAGE=1 exec BIN "$@"
+	;;
+esac
+`
+
+func newFake(t *testing.T) *fake {
+	t.Helper()
+	dir := t.TempDir()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("DIR", dir, "BIN", bin).Replace(fakeScript)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil { //nolint:gosec // a script for the test
+		t.Fatal(err)
+	}
+	wasDocker, wasLock, wasChown := docker, lockDir, chown
+	docker, lockDir = filepath.Join(dir, "docker"), t.TempDir()
+	chown = func(*os.File, int, int) error { return nil }
+	t.Cleanup(func() { docker, lockDir, chown = wasDocker, wasLock, wasChown })
+	sandbox := t.TempDir()
+	return &fake{t: t, dir: dir, j: job{sandbox: sandbox, workdir: sandbox, uid: "1900000001", gid: "1900000001", shares: "300"}}
+}
+
+func (f *fake) set(name, text string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// calls are the commands Docker was given.
+func (f *fake) calls() []string {
+	b, _ := os.ReadFile(filepath.Join(f.dir, "calls")) //nolint:gosec // the test's file
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+func (f *fake) runs() []string {
+	return slices.DeleteFunc(f.calls(), func(c string) bool { return !strings.HasPrefix(c, "run ") })
+}
+
+// loadedTags are the names in the archive that "docker load" read.
+func (f *fake) loadedTags() []string {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.dir, "loaded.tar"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tr := tar.NewReader(bytes.NewReader(b))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			f.t.Fatalf("no manifest: %v", err)
+		}
+		if h.Name == "manifest.json" {
+			var m []struct{ RepoTags []string }
+			data, _ := io.ReadAll(tr)
+			if err := json.Unmarshal(data, &m); err != nil || len(m) != 1 {
+				f.t.Fatalf("manifest %s: %v", data, err)
+			}
+			return m[0].RepoTags
+		}
+	}
+}
+
+func image(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("../squashfs/testdata/apptainer.sqfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func sha(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func conversionWrapper(socket string) wrapper {
+	w := testWrapper(settings, nil)
+	w.cacheSocket = socket
+	return w
+}
+
+// TestConvertFile: sif-image reads the superblock in a small container,
+// then converts the file in one with memory for its inodes and the job's
+// CPUs; both containers are removed.
+func TestConvertFile(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.j.image, _ = sifimage.FileName("a.sif", sha(data))
+	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil {
+		t.Fatal(err)
+	}
+	name := "chtc-job/" + sifimage.LocalName(sha(data))
+	if tags := f.loadedTags(); !slices.Equal(tags, []string{name}) {
+		t.Errorf("tags %v", tags)
+	}
+	runs := f.runs()
+	if len(runs) != 2 || !strings.Contains(runs[0], "--inspect") || !strings.Contains(runs[0], fmt.Sprintf("--memory=%d", inspectMemory)) {
+		t.Fatalf("runs %q", runs)
+	}
+	info, err := sifimage.Inspect(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, _ := sifimage.Memory(info.Inodes)
+	for _, want := range []string{fmt.Sprintf("--memory=%d ", memory), fmt.Sprintf("--env=GOMEMLIMIT=%d ", memory/10*9), "--cpus=3 ",
+		"--env=GOMAXPROCS=3 ", "--network=none ", "--user=1900000001:1900000001 ", "--workdir=" + f.j.workdir + " ", "--tag " + name + " -- a.sif"} {
+		if !strings.Contains(runs[1]+" ", want) {
+			t.Errorf("no %q in %q", want, runs[1])
+		}
+	}
+	removed := 0
+	for _, c := range f.calls() {
+		if strings.HasPrefix(c, "rm -f "+conversionName) {
+			removed++
+		}
+	}
+	if removed != 2 {
+		t.Errorf("%d containers removed: %q", removed, f.calls())
+	}
+	// Once Docker has it, it is not converted again.
+	f.set("names", name+"\n")
+	f.set("calls", "")
+	if err := conversionWrapper("").convert(t.Context(), f.j); err != nil || len(f.runs()) != 0 {
+		t.Errorf("%v, %q", err, f.runs())
+	}
+}
+
+// serveObject serves an object at a path on a Unix socket, as the cache
+// does, with its MD5 and crc32c if digest is set. get counts the downloads;
+// fail makes them fail.
+func serveObject(t *testing.T, path string, body []byte, digest string, fail *atomic.Bool, get *atomic.Int32) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "sif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // a test
+		if r.URL.Path != path {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if digest != "" {
+			w.Header().Set("Digest", digest)
+		}
+		if r.Method == http.MethodGet {
+			get.Add(1)
+			if fail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(body)
+		}
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return socket
+}
+
+func md5Of(b []byte) (string, string) {
+	s := md5.Sum(b) //nolint:gosec // as the federation reports it
+	return "md5-" + hex.EncodeToString(s[:]), "md5=" + base64.StdEncoding.EncodeToString(s[:])
+}
+
+// TestConvertObject: an object is downloaded into the job's directory,
+// converted there with its blocks given up, under its name and that of
+// its SHA-256, and removed; with an image of that SHA-256 already, it is
+// only named.
+func TestConvertObject(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	socket := serveObject(t, "/ospool/a.sif", data, digest, &fail, &gets)
+	f.j.image, _ = sifimage.URLName("/ospool/a.sif", sum)
+	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil {
+		t.Fatal(err)
+	}
+	name, shared := "chtc-job/"+f.j.image, "chtc-job/"+sifimage.LocalName(sha(data))
+	if tags := f.loadedTags(); !slices.Equal(tags, []string{name, shared}) {
+		t.Errorf("tags %v", tags)
+	}
+	runs := f.runs()
+	if len(runs) != 1 || !strings.Contains(runs[0], "--punch") || !strings.Contains(runs[0], "--workdir="+f.j.workdir) {
+		t.Errorf("runs %q", runs)
+	}
+	if left, _ := os.ReadDir(f.j.workdir); len(left) != 0 {
+		t.Errorf("left in the job's directory: %v", left)
+	}
+	f.set("names", shared+"\n")
+	f.set("calls", "")
+	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil || len(f.runs()) != 0 || !slices.Contains(f.calls(), "tag "+shared+" "+name) {
+		t.Errorf("%v, %q", err, f.calls())
+	}
+	// An object whose MD5 is not the one named is not converted.
+	f.set("names", "")
+	other, _ := sifimage.URLName("/ospool/a.sif", "md5-"+strings.Repeat("0", 32))
+	f.j.image = other
+	err := conversionWrapper(socket).convert(t.Context(), f.j)
+	if _, ok := errors.AsType[failure](err); !ok || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestConvertObjectWithPlugin: when the cache cannot give the object,
+// HTCondor's plugin downloads it, with an environment of its own.
+func TestConvertObjectWithPlugin(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	sum, digest := md5Of(data)
+	var fail atomic.Bool
+	var gets atomic.Int32
+	fail.Store(true)
+	socket := serveObject(t, "/ospool/a.sif", data, digest, &fail, &gets)
+	source := filepath.Join(t.TempDir(), "source.sif")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := t.TempDir()
+	script := `#!/bin/sh
+env > ` + pluginDir + `/env
+echo "$*" > ` + pluginDir + `/args
+to=$(sed -n 's/.*LocalFileName = "\([^"]*\)".*/\1/p' "$2")
+cp ` + source + ` "$to"
+echo 'TransferSuccess = true' > "$4"
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin"), []byte(script), 0o700); err != nil { //nolint:gosec // a script for the test
+		t.Fatal(err)
+	}
+	was := plugin
+	plugin = filepath.Join(pluginDir, "plugin")
+	t.Cleanup(func() { plugin = was })
+	t.Setenv("PELICAN_DIRECTOR_URL", "https://elsewhere.example")
+	f.j.image, _ = sifimage.URLName("/ospool/a.sif", sum)
+	if err := conversionWrapper(socket).convert(t.Context(), f.j); err != nil {
+		t.Fatal(err)
+	}
+	if gets.Load() != 1 || len(f.runs()) != 1 {
+		t.Errorf("%d downloads from the cache, runs %q", gets.Load(), f.runs())
+	}
+	env, _ := os.ReadFile(filepath.Join(pluginDir, "env")) //nolint:gosec // the test's file
+	var names []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(env)), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		if name != "PWD" && name != "SHLVL" && name != "_" && name != "OLDPWD" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"HOME", "PATH", "TMPDIR"}) {
+		t.Errorf("the plugin's environment: %s", env)
+	}
+	if args, _ := os.ReadFile(filepath.Join(pluginDir, "args")); !strings.HasPrefix(string(args), "-infile ") { //nolint:gosec // the test's file
+		t.Errorf("args %s", args)
+	}
+}
+
+// TestConversionFailures: a bad image is refused, which holds the job;
+// running out of memory or disk and Docker's failures are failures; each
+// container is removed, and what "docker load" took is removed again.
+func TestConversionFailures(t *testing.T) {
+	data := image(t)
+	for _, c := range []struct {
+		name, exit, oom, msg, inspect string
+		refused                       bool
+		says                          string
+	}{
+		{name: "bad image", exit: "1", msg: "not a valid squashfs file system", refused: true, says: "not a valid squashfs"},
+		{name: "killed", exit: "137", says: "out of memory"},
+		{name: "out of memory", exit: "2", oom: "true", says: "out of memory"},
+		{name: "no room", exit: "3", says: "disk space"},
+		{name: "docker", exit: "125", msg: "daemon", says: "status 125"},
+		{name: "too many inodes", inspect: fmt.Sprintf(`{"Inodes":%d}`, sifimage.MaxInodes+1), refused: true, says: "at most"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t)
+			if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.j.image, _ = sifimage.FileName("a.sif", sha(data))
+			for file, text := range map[string]string{"run-exit": c.exit, "oom": c.oom, "run-msg": c.msg, "inspect.json": c.inspect} {
+				if text != "" {
+					f.set(file, text)
+				}
+			}
+			err := conversionWrapper("").convert(t.Context(), f.j)
+			_, refused := errors.AsType[refusal](err)
+			_, failed := errors.AsType[failure](err)
+			if err == nil || refused != c.refused || failed == c.refused || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("%v (refused %v)", err, refused)
+			}
+			calls := f.calls()
+			runs := f.runs()
+			if c.inspect != "" {
+				if len(runs) != 1 {
+					t.Errorf("runs %q", runs)
+				}
+				return
+			}
+			if !slices.ContainsFunc(calls, func(s string) bool { return strings.HasPrefix(s, "rm -f "+conversionName) }) ||
+				!slices.Contains(calls, "rmi chtc-job/"+sifimage.LocalName(sha(data))) {
+				t.Errorf("calls %q", calls)
+			}
+		})
+	}
+}
+
+// TestCancelledConversion: a conversion that is stopped removes its
+// container.
+func TestCancelledConversion(t *testing.T) {
+	f := newFake(t)
+	data := image(t)
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.j.image, _ = sifimage.FileName("a.sif", sha(data))
+	f.set("run-sleep", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if err := conversionWrapper("").convert(ctx, f.j); err == nil {
+		t.Error("a stopped conversion succeeded")
+	}
+	if time.Since(began) > 15*time.Second {
+		t.Errorf("stopping took %s", time.Since(began))
+	}
+	if !slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "rm -f "+conversionName) }) {
+		t.Errorf("calls %q", f.calls())
+	}
+}
+
+// TestLock: one conversion of an image at a time.
+func TestLock(t *testing.T) {
+	was := lockDir
+	lockDir = t.TempDir()
+	t.Cleanup(func() { lockDir = was })
+	unlock, err := lock("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := lock("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	got := make(chan struct{})
+	go func() {
+		u, err := lock("a")
+		if err == nil {
+			u()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("the same image locked twice")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lock was not given up")
+	}
+}
+
+// TestLoad: an archive that "docker load" reads, a failure of it, and a
+// write that fails after it took the archive.
+func TestLoad(t *testing.T) {
+	f := newFake(t)
+	if err := load(t.Context(), []string{"x:1"}, func(w io.Writer) error { _, err := w.Write([]byte("archive")); return err }); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, "loaded.tar")); string(b) != "archive" { //nolint:gosec // the test's file
+		t.Errorf("loaded %q", b)
+	}
+	f.set("load-exit", "1")
+	err := load(t.Context(), []string{"x:1"}, func(w io.Writer) error { _, err := w.Write([]byte("archive")); return err })
+	if _, ok := errors.AsType[failure](err); !ok {
+		t.Errorf("%v", err)
+	}
+	f.set("load-exit", "0")
+	f.set("calls", "")
+	err = load(t.Context(), []string{"x:1", "y:2"}, func(io.Writer) error { return refusal("no") })
+	if _, ok := errors.AsType[refusal](err); !ok || !slices.Contains(f.calls(), "rmi x:1 y:2") {
+		t.Errorf("%v, %q", err, f.calls())
+	}
+}
+
+// TestConversionCPUs: a conversion gets the job's CPU set, as many CPUs as
+// its shares, or a few.
+func TestConversionCPUs(t *testing.T) {
+	for _, c := range []struct {
+		cpuset, shares, option string
+		n                      int
+	}{
+		{"0-3,8", "", "--cpuset-cpus=0-3,8", 5},
+		{"2", "800", "--cpuset-cpus=2", 1},
+		{"", "800", "--cpus=8", 8},
+		{"", "50", "--cpus=1", 1},
+		{"", "", "--cpus=2", 2},
+		{"3-1", "", "--cpus=2", 2},
+	} {
+		if option, n := conversionCPUs(job{cpuset: c.cpuset, shares: c.shares}); option != c.option || n != c.n {
+			t.Errorf("%q %q: %s %d", c.cpuset, c.shares, option, n)
+		}
+	}
+	_, j, err := testWrapper(settings, nil).createCommand(with([]string{"--cpuset-cpus=1,2"}, starter, []string{"alpine"}))
+	if err != nil || j.cpuset != "1,2" || j.shares != "100" {
+		t.Errorf("%+v %v", j, err)
+	}
+}
+
+// TestFailedConversionWaitsForAFault: a refused image is held at once; a
+// conversion that failed for another reason waits, as a job does, for the
+// startd to evict it over a fault of the machine, and is held if none comes.
+func TestFailedConversionWaitsForAFault(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	for _, c := range []struct {
+		name   string
+		err    error
+		faulty bool
+		asked  int
+	}{
+		{"refused", refusal("bad"), false, 0},
+		{"failed", failure("no room"), false, 1},
+		{"failed, with a fault", failure("docker"), true, 90},
+	} {
+		asked := 0
+		w := testWrapper(settings, nil)
+		w.converter = func(context.Context, job) error { return c.err }
+		w.fault = func(context.Context, string) string {
+			asked++
+			if c.faulty {
+				return "the firewall is not in place"
+			}
+			return ""
+		}
+		w.sleep = func(context.Context, time.Duration) bool { return true }
+		if code := w.create(with(starter, []string{file, "./run"})); code != 1 || asked != c.asked {
+			t.Errorf("%s: %d, asked %d times", c.name, code, asked)
+		}
+	}
+}

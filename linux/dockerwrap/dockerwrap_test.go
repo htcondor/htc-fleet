@@ -161,7 +161,8 @@ func TestEveryJobIsHeldAlike(t *testing.T) {
 	want := slices.DeleteFunc(create(t, with(starter, []string{"alpine"}), files), func(o string) bool { return !strings.HasPrefix(o, "-") })
 	for _, image := range []string{own, sif} {
 		got := slices.DeleteFunc(create(t, with(starter, []string{image, "x"}), files), func(o string) bool {
-			return !strings.HasPrefix(o, "-") || strings.HasPrefix(o, "--env=HOME=")
+			return !strings.HasPrefix(o, "-") || strings.HasPrefix(o, "--env=HOME=") ||
+				strings.HasPrefix(o, "--env=APPTAINER_") || strings.HasPrefix(o, "--env=SINGULARITY_")
 		})
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: %q, not %q", image, got, want)
@@ -216,6 +217,49 @@ func TestSIFImages(t *testing.T) {
 	}
 	if code := w.pull(t.Context(), file); code != 0 {
 		t.Errorf("pull: %d", code)
+	}
+}
+
+// TestSIFEnvironment: Apptainer's variables name the image's file in the
+// job's directory, for a file or an object; a registry image gets none.
+func TestSIFEnvironment(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	object, _ := sifimage.URLName("/ospool/u/py.sif", "md5-"+strings.Repeat("01020304", 4))
+	for image, name := range map[string]string{file: "a.sif", object: "py.sif"} {
+		out := create(t, with(starter, []string{image, "./run"}), nil)
+		for _, want := range []string{"--env=APPTAINER_CONTAINER=" + sandbox + "/scratch/" + name, "--env=APPTAINER_NAME=" + name,
+			"--env=SINGULARITY_CONTAINER=" + sandbox + "/scratch/" + name, "--env=SINGULARITY_NAME=" + name} {
+			if !slices.Contains(out, want) {
+				t.Errorf("%s: no %s in %q", image, want, out)
+			}
+		}
+	}
+	if slices.ContainsFunc(create(t, with(starter, []string{"alpine"}), nil), func(o string) bool { return strings.Contains(o, "APPTAINER") }) {
+		t.Error("a registry image's job got Apptainer's variables")
+	}
+}
+
+// TestSIFEntrypointOverride: with docker_override_entrypoint, a converted
+// image keeps its entrypoint, which runs Apptainer's action, and the
+// executable comes first in the command, as with "apptainer exec"; a
+// registry image's entrypoint is replaced.
+func TestSIFEntrypointOverride(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	out := create(t, with(starter, []string{"--entrypoint", "/usr/bin/python3", file, "-c", "print(1)"}), nil)
+	at := slices.Index(out, "chtc-job/"+sifimage.LocalName(strings.Repeat("c", 64)))
+	if at < 0 || !slices.Equal(out[at+1:], []string{"/usr/bin/python3", "-c", "print(1)"}) ||
+		slices.ContainsFunc(out, func(o string) bool { return strings.HasPrefix(o, "--entrypoint") }) {
+		t.Errorf("%q", out)
+	}
+	out = create(t, with(starter, []string{"--entrypoint", "/usr/bin/python3", "alpine", "-c", "print(1)"}), nil)
+	if !slices.Contains(out, "--entrypoint=/usr/bin/python3") || !slices.Equal(out[len(out)-3:], []string{"chtc-job/alpine:latest", "-c", "print(1)"}) {
+		t.Errorf("%q", out)
+	}
+	// With container_target_dir, the executable is named there.
+	files := map[string]string{htcep.Local + "/cgroup-parent": "x", sandbox + "/.job.ad": "ContainerTargetDir = \"/srv\"\n"}
+	out = create(t, with(starter, []string{"--entrypoint", sandbox + "/scratch/run.sh", file, "a"}), files)
+	if !slices.Equal(out[len(out)-2:], []string{"/srv/scratch/run.sh", "a"}) {
+		t.Errorf("%q", out[len(out)-3:])
 	}
 }
 

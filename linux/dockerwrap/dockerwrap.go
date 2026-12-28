@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -89,6 +90,8 @@ type wrapper struct {
 	// HTC_EP_JOB_NETWORK.
 	fault func(ctx context.Context, network string) string
 	sleep func(ctx context.Context, d time.Duration) bool
+	// converter makes the image of a .sif job; nil is convert.
+	converter func(ctx context.Context, j job) error
 }
 
 // Main runs a docker command for HTCondor, or refuses it.
@@ -157,16 +160,23 @@ func (w wrapper) create(args []string) int {
 	if err != nil {
 		return report(err)
 	}
+	var converting error
 	if sifimage.IsConverted(j.image) {
-		if err := w.convert(ctx, j); err != nil {
-			if ctx.Err() != nil {
-				return 1
-			}
-			return report(err)
+		convert := w.converter
+		if convert == nil {
+			convert = w.convert
+		}
+		converting = convert(ctx, j)
+		if ctx.Err() != nil {
+			return 1
+		}
+		if _, ok := errors.AsType[refusal](converting); ok {
+			return report(converting)
 		}
 	}
 	// The startd evicts the job over the same fault, and then it runs
-	// elsewhere. Failing at once would put it on hold.
+	// elsewhere. Failing at once would put it on hold. A conversion that
+	// failed, not for its image, waits for that as well.
 	var fault string
 	for range 90 {
 		if fault = w.fault(ctx, w.setting["JOB_NETWORK"]); fault == "" || !w.sleep(ctx, time.Second) {
@@ -178,6 +188,9 @@ func (w wrapper) create(args []string) int {
 	}
 	if fault != "" {
 		return report(refusal(fault))
+	}
+	if converting != nil {
+		return report(converting)
 	}
 	if code := w.redownload(ctx, args); code != 0 {
 		return code
@@ -350,6 +363,7 @@ func userOf(found map[string][]string) (string, string, error) {
 // job is what a job's container is made of.
 type job struct {
 	image, sandbox, workdir, uid, gid string
+	cpuset, shares                    string // as the starter gave them, if it did
 }
 
 // createCommand is the docker command for a job's container, and what the
@@ -403,19 +417,28 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
+	j := job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid}
 	for _, o := range []struct {
 		name    string
 		pattern *regexp.Regexp
-	}{{"--cpu-shares", shares}, {"--cpuset-cpus", cpus}, {"--hostname", hostname}} {
+		keep    *string
+	}{{"--cpu-shares", shares, &j.shares}, {"--cpuset-cpus", cpus, &j.cpuset}, {"--hostname", hostname, nil}} {
 		if _, ok := found[o.name]; ok {
 			value, err := one(found, o.name, o.pattern)
 			if err != nil {
 				return nil, job{}, err
 			}
 			out = append(out, o.name+"="+value)
+			if o.keep != nil {
+				*o.keep = value
+			}
 		}
 	}
-	out = append(out, environment(found["-e"], sifimage.IsConverted(image), sandbox, target, inside)...)
+	converted := sifimage.IsConverted(image)
+	out = append(out, environment(found["-e"], converted, sandbox, target, inside)...)
+	if converted {
+		out = append(out, apptainerEnvironment(image, workdir)...)
+	}
 	if folder := filepath.Dir(w.cacheSocket); network != "none" && w.exists(w.cacheSocket) {
 		// For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
 		out = append(out, fmt.Sprintf("--mount=type=bind,source=%s,target=%s,readonly", folder, folder),
@@ -426,7 +449,13 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 		if err != nil {
 			return nil, job{}, err
 		}
-		out = append(out, "--entrypoint="+entrypoint)
+		if converted {
+			// As "apptainer exec": the image's entrypoint, which runs
+			// Apptainer's action, runs the command.
+			command = append([]string{entrypoint}, command...)
+		} else {
+			out = append(out, "--entrypoint="+entrypoint)
+		}
 	}
 	local, err := w.jobsImage(image)
 	if err != nil {
@@ -435,7 +464,25 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if target != "" && len(command) > 0 {
 		command = append([]string{retarget(command[0], sandbox, target)}, command[1:]...)
 	}
-	return append(append(out, local), command...), job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid}, nil
+	return append(append(out, local), command...), j, nil
+}
+
+// apptainerEnvironment is what Apptainer says of the image in a container:
+// its file, in the job's directory, and the file's name.
+func apptainerEnvironment(image, workdir string) []string {
+	n, ok := sifimage.Parse(image)
+	file := n.File
+	if n.Path != "" {
+		file = path.Base(n.Path)
+	}
+	if !ok || file == "" {
+		return nil
+	}
+	var out []string
+	for _, prefix := range []string{"APPTAINER_", "SINGULARITY_"} {
+		out = append(out, "--env="+prefix+"CONTAINER="+workdir+"/"+file, "--env="+prefix+"NAME="+file)
+	}
+	return out
 }
 
 // placement is where a job's directory also goes in its container, from
