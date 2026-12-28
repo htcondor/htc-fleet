@@ -221,7 +221,7 @@ func checkRefs(a *assignment) error {
 // earlier value.
 func readConf(name string, data []byte, lines []assignment) (*condorconfig.Config, error) {
 	cc := condorconfig.NewEmptyWithOptions(condorconfig.ConfigOptions{SkipDefaults: true, TimeConstants: true,
-		NoEnvOverrides: true, NoLocalAccess: true, HTCondorCompat: true})
+		NoEnvOverrides: true, NoLocalAccess: true, HTCondorCompat: true, MaxSourceBytes: maxFile})
 	for _, a := range lines {
 		if a.Self {
 			cc.Set(a.Name, sentinel)
@@ -281,13 +281,14 @@ func readConfProfile(data []byte) *confProfile {
 	return &confProfile{includes: incs, lines: lines, err: errors.Join(errs...)}
 }
 
-// maxIncludeDepth is how deep includes may go.
+// maxIncludeDepth is how deep includes may go. The configuration reader
+// enforces it.
 const maxIncludeDepth = 8
 
 // checkIncludes checks the includes of profile name, and of the profiles it
 // includes: each is a profile in HTCondor configuration without problems of
-// its own, reached once, by no cycle, at most maxIncludeDepth deep. HTCondor
-// would read a file reached twice twice. stack is the profiles that include
+// its own, reached once, by no cycle. HTCondor would read a file reached
+// twice twice. stack is the profiles that include
 // it, seen every profile reached so far, and self gets each name that a line
 // of them refers to itself in.
 func checkIncludes(name string, confs map[string]*confProfile, stack []string, seen, self map[string]string) error {
@@ -321,9 +322,6 @@ func checkIncludes(name string, confs map[string]*confProfile, stack []string, s
 		case confs[inc.Name].err != nil:
 			bad("include : %s: profile %s has problems of its own", file, inc.Name)
 			continue
-		case len(stack) > maxIncludeDepth:
-			bad("includes go more than %d deep", maxIncludeDepth)
-			continue
 		}
 		seen[inc.Name] = name
 		if err := checkIncludes(inc.Name, confs, stack, seen, self); err != nil {
@@ -350,12 +348,16 @@ func resolveConf(name string, confs map[string]*confProfile, files map[string][]
 		profiles[n+confExt] = &fstest.MapFile{Data: files[profileDir+n+confExt]}
 	}
 	cc := condorconfig.NewEmptyWithOptions(condorconfig.ConfigOptions{SkipDefaults: true, TimeConstants: true,
-		NoEnvOverrides: true, HTCondorCompat: true, FS: profiles})
+		NoEnvOverrides: true, HTCondorCompat: true, FS: profiles,
+		MaxNestingDepth: maxIncludeDepth + 1, MaxSourceBytes: maxTotal})
 	for _, n := range self {
 		cc.Set(n, sentinel)
 	}
 	top := name + confExt
 	if err := cc.ReadSource(top, bytes.NewReader(files[profileDir+top])); err != nil {
+		if strings.Contains(err.Error(), "includes nested too deep") {
+			return nil, fmt.Errorf("includes go more than %d deep", maxIncludeDepth)
+		}
 		return nil, err
 	}
 	assigned := cc.AssignedNames()
