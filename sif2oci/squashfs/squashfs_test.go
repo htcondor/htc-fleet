@@ -451,7 +451,7 @@ func TestSharedListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := readAll(changed); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "same listing") {
+	if err := readAll(changed); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "share a part of a listing") {
 		t.Errorf("%v", err)
 	}
 	// The same directory may be listed twice.

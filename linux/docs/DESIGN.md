@@ -80,10 +80,14 @@ named by its content, so a later job with the same image starts from it.
 without a network, within the job's CPU set or CPU shares, or two CPUs if
 the starter gives neither, and with memory for the number of inodes in the
 image's superblock: 256 MiB and 1 KiB for each, `GOMEMLIMIT` just below it.
-An image of more than 4M inodes is refused. A file system may have at most
-8 MiB in one directory listing and 256 MiB of paths; names in a directory
-must be sorted and listed once, no two directories may share a listing, and
-files may share whole blocks but not parts of blocks.
+That memory may be no more than the job's: an image that needs more is
+refused, and the message says how much it needs. An image of more than 4M
+inodes is refused. A file system may have at most 8 MiB in one directory
+listing and 256 MiB of paths; names in a directory must be sorted and listed
+once, no two directories may share any part of a listing, and files may
+share whole blocks but not parts of blocks. It may list no more inodes than
+its superblock gives, no inode under more names than it has links, and no
+more blocks than one for every 64 bytes of the file system, or a million.
 
 - A file in the job's directory is converted there, after a smaller container
   reads its superblock, and named by its SHA-256.

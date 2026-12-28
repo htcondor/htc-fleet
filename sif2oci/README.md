@@ -97,7 +97,11 @@ have at most 4M inodes, so a conversion takes at most some 4.25 GiB. The
 data itself is streamed. `--inspect` gives the figure for an image.
 
 A file system may have at most 8 MiB in one directory listing, 256 MiB of
-paths in all, paths of 4096 bytes and directories 512 deep.
+paths in all, paths of 4096 bytes and directories 512 deep. It may list no
+more inodes than its superblock gives, and no inode under more names than
+it has links; its files may list no more blocks in all than one for every
+64 bytes of the file system, or a million; and no two directories may share
+any part of a listing.
 
 The archive is the size of the image's files, decompressed: at least the
 data size that `--inspect` gives, which is compressed, and often a few times

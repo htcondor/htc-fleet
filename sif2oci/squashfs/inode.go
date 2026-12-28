@@ -15,8 +15,10 @@
 package squashfs
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -229,12 +231,36 @@ func (fs *Reader) fileBlocks(in *Inode, start uint64, frag, fragOff uint32, read
 	return nil
 }
 
+// claim records the parts of the directory table that a directory's listing
+// takes. A part that another directory's listing takes too is an error; the
+// same directory may be listed again.
+func (fs *Reader) claim(spans []span, dir uint64) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, s := range spans {
+		have := fs.listings[s.pos]
+		i, _ := slices.BinarySearchFunc(have, s.from, func(e span, from int) int { return cmp.Compare(e.from, from) })
+		if i < len(have) && have[i].dir == dir && have[i].from == s.from && have[i].to == s.to {
+			continue
+		}
+		for _, other := range []int{i - 1, i} {
+			if other >= 0 && other < len(have) && have[other].from < s.to && s.from < have[other].to {
+				return bad("directories %#x and %#x share a part of a listing", have[other].dir, dir)
+			}
+		}
+		s.dir = dir
+		fs.listings[s.pos] = slices.Insert(have, i, s)
+	}
+	return nil
+}
+
 // basic is the type that a directory entry gives for an inode.
 var basic = map[uint16]Type{1: Dir, 2: File, 3: Symlink, 4: BlockDev, 5: CharDev, 6: Fifo, 7: Socket}
 
 // ReadDir lists a directory, without "." and "..". A name that is empty, is
 // "." or "..", or has a slash or a NUL in it is an error, as are names out
-// of order or listed twice, and a listing that another directory has.
+// of order or listed twice, and a listing that has any byte of another
+// directory's.
 func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 	if dir.Type != Dir {
 		return nil, bad("inode %d is not a directory", dir.Number)
@@ -249,19 +275,13 @@ func (fs *Reader) ReadDir(dir Inode) ([]Entry, error) {
 	if size == 0 {
 		return nil, nil
 	}
-	at := int64(dir.dirBlock)<<16 | int64(dir.dirOffset)
-	fs.mu.Lock()
-	other, listed := fs.listings[at]
-	if !listed {
-		fs.listings[at] = dir.Ref
-	}
-	fs.mu.Unlock()
-	if listed && other != dir.Ref {
-		return nil, bad("directories %#x and %#x have the same listing", other, dir.Ref)
-	}
-	c := &cursor{fs: fs, pos: fs.dirTable + int64(dir.dirBlock), offset: int(dir.dirOffset), end: fs.dirEnd}
+	var spans []span
+	c := &cursor{fs: fs, pos: fs.dirTable + int64(dir.dirBlock), offset: int(dir.dirOffset), end: fs.dirEnd, spans: &spans}
 	b, err := c.read(size)
 	if err != nil {
+		return nil, err
+	}
+	if err := fs.claim(spans, dir.Ref); err != nil {
 		return nil, err
 	}
 	le := binary.LittleEndian

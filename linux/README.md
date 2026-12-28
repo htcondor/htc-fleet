@@ -217,7 +217,9 @@ cache, are downloaded without it. The machine's owner can read what is cached.
 
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
 and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip,
-zstd, xz or lz4, not encrypted, and of at most 4M files and directories. An
+zstd, xz or lz4, not encrypted, and of at most 4M files and directories.
+Converting it takes 256 MiB of memory and 1 KiB for each file and directory,
+which `request_memory` must cover. An
 `osdf://` one whose MD5 the cache gives is downloaded only if the machine has
 not converted it before; the download counts against the job's disk while it
 lasts, and the converted image against no job's. Its job gets an entry in

@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -364,6 +365,7 @@ func userOf(found map[string][]string) (string, string, error) {
 type job struct {
 	image, sandbox, workdir, uid, gid string
 	cpuset, shares                    string // as the starter gave them, if it did
+	memory                            int64  // bytes; 0 for no limit
 }
 
 // createCommand is the docker command for a job's container, and what the
@@ -392,7 +394,7 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if !sandboxes.MatchString(workdir) || !strings.HasPrefix(workdir, sandbox) {
 		return nil, job{}, refusef("docker create --workdir %s is not allowed", workdir)
 	}
-	memory, err := one(found, "--memory", megs)
+	memory, mib, err := memoryLimit(found)
 	if err != nil {
 		return nil, job{}, err
 	}
@@ -417,7 +419,7 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
-	j := job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid}
+	j := job{image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
 	for _, o := range []struct {
 		name    string
 		pattern *regexp.Regexp
@@ -465,6 +467,19 @@ func (w wrapper) createCommand(args []string) ([]string, job, error) {
 		command = append([]string{retarget(command[0], sandbox, target)}, command[1:]...)
 	}
 	return append(append(out, local), command...), j, nil
+}
+
+// memoryLimit is the job's memory, as the starter gives it and in MiB.
+func memoryLimit(found map[string][]string) (string, int64, error) {
+	memory, err := one(found, "--memory", megs)
+	if err != nil {
+		return "", 0, err
+	}
+	mib, err := strconv.ParseInt(strings.TrimSuffix(memory, "m"), 10, 64)
+	if err != nil || mib <= 0 || mib > 1<<30 {
+		return "", 0, refusef("docker create --memory %s is not allowed", memory)
+	}
+	return memory, mib, nil
 }
 
 // apptainerEnvironment is what Apptainer says of the image in a container:

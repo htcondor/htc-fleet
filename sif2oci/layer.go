@@ -113,6 +113,16 @@ const (
 // 128 bytes take half of it. Tests change it.
 var maxPathBytes = 256 << 20
 
+// The most blocks that the files of an image may list together: one for
+// every blocksPerByte bytes of its file system, or fewBlocks. A block is
+// listed in 4 bytes of the inode table, and kept in 16 bytes of memory; an
+// image's data, decompressed and with the blocks that files share counted
+// for each, is rarely more than a few times its size. Tests change
+// fewBlocks.
+const blocksPerByte = 64
+
+var fewBlocks = 1 << 20
+
 // Options are how an image is converted.
 type Options struct {
 	// Punch gives up bytes of the .sif file, from offset for length, once
@@ -149,10 +159,12 @@ type Result struct {
 }
 
 // entry is a path and what is there; links are a file's other names.
+// names counts the names of an inode with more than one link.
 type entry struct {
 	path  string
 	in    squashfs.Inode
 	links []string
+	names uint32
 }
 
 // plan is what goes into the layer, in order.
@@ -197,15 +209,19 @@ func (p *plan) has(path string) bool {
 
 // walk lists the file system. A name that would leave the root, a loop of
 // directories, an entry whose inode is of another type than its directory
-// says, and blocks that partly overlap are errors.
+// says, and blocks that partly overlap are errors. So are more inodes than
+// the superblock gives, more names for an inode than its links, and more
+// blocks than blocksPerByte and fewBlocks allow.
 func walk(fs *squashfs.Reader) (*plan, error) {
 	root, err := fs.Root()
 	if err != nil {
 		return nil, err
 	}
 	p := &plan{}
-	links := map[uint64]*entry{} // files with more than one name
+	links := map[uint64]*entry{} // inodes other than directories with more than one link
 	seenDirs := map[uint64]bool{root.Ref: true}
+	inodes, mostInodes := 1, int(fs.Inodes()) // the root is one
+	blocks, mostBlocks := 0, max(fewBlocks, int(fs.Size()/blocksPerByte))
 	type todo struct {
 		dir    squashfs.Inode
 		prefix string
@@ -232,13 +248,18 @@ func walk(fs *squashfs.Reader) (*plan, error) {
 			if pathBytes += len(path); pathBytes > maxPathBytes {
 				return nil, fmt.Errorf("the image's paths take more than %d MiB", maxPathBytes>>20)
 			}
-			if strings.HasPrefix(e.Name, ".wh.") {
-				p.dropped++
+			whiteout := strings.HasPrefix(e.Name, ".wh.")
+			if f, ok := links[e.Ref]; ok {
+				if err := p.another(f, path, e.Type, whiteout); err != nil {
+					return nil, err
+				}
 				continue
 			}
-			if f, ok := links[e.Ref]; ok && e.Type == squashfs.File {
-				f.links = append(f.links, path)
-				p.note(path, nil, squashfs.File)
+			if inodes++; inodes > mostInodes {
+				return nil, fmt.Errorf("%w: the file system lists more than the %d inodes its superblock gives", squashfs.ErrFormat, mostInodes)
+			}
+			if whiteout {
+				p.dropped++
 				continue
 			}
 			in, err := fs.Inode(e.Ref)
@@ -262,10 +283,10 @@ func walk(fs *squashfs.Reader) (*plan, error) {
 				p.dirs = append(p.dirs, made)
 				stack = append(stack, todo{in, path + "/", t.depth + 1})
 			case squashfs.File:
-				made = &entry{path: path, in: in}
-				if in.Nlink > 1 {
-					links[e.Ref] = made
+				if blocks += len(in.Blocks); blocks > mostBlocks {
+					return nil, fmt.Errorf("the image's files list more than %d blocks", mostBlocks)
 				}
+				made = &entry{path: path, in: in}
 				p.files = append(p.files, made)
 			case squashfs.Symlink, squashfs.Fifo:
 				made = &entry{path: path, in: in}
@@ -274,7 +295,17 @@ func walk(fs *squashfs.Reader) (*plan, error) {
 				p.dropped++
 			}
 			p.note(path, made, in.Type)
+			if in.Type != squashfs.Dir && in.Nlink > 1 {
+				if made == nil {
+					made = &entry{path: path, in: in}
+				}
+				made.names = 1
+				links[e.Ref] = made
+			}
 		}
+	}
+	if err := oneName(p); err != nil {
+		return nil, err
 	}
 	if err := checkBlocks(p.files); err != nil {
 		return nil, err
@@ -283,6 +314,52 @@ func walk(fs *squashfs.Reader) (*plan, error) {
 	// start to the end.
 	sort.SliceStable(p.files, func(i, j int) bool { return dataStart(p.files[i].in) < dataStart(p.files[j].in) })
 	return p, nil
+}
+
+// another adds another name of an inode with more than one link: a hard
+// link for a file, and the same inode again for a symbolic link or a FIFO.
+// A whiteout is left out.
+func (p *plan) another(e *entry, path string, listed squashfs.Type, whiteout bool) error {
+	if listed != e.in.Type {
+		return fmt.Errorf("%s: %w: listed as a %s but is a %s", path, squashfs.ErrFormat, listed, e.in.Type)
+	}
+	if e.names++; e.names > e.in.Nlink {
+		return fmt.Errorf("%s: %w: inode %d has %d links and more names", path, squashfs.ErrFormat, e.in.Number, e.in.Nlink)
+	}
+	switch {
+	case whiteout:
+		p.dropped++
+	case e.in.Type == squashfs.File:
+		e.links = append(e.links, path)
+		p.note(path, nil, squashfs.File)
+	case e.in.Type == squashfs.Symlink || e.in.Type == squashfs.Fifo:
+		made := &entry{path: path, in: e.in}
+		p.others = append(p.others, made)
+		p.note(path, made, e.in.Type)
+	default:
+		p.dropped++
+		p.note(path, nil, e.in.Type)
+	}
+	return nil
+}
+
+// oneName refuses an inode of one link that more than one name has.
+func oneName(p *plan) error {
+	var refs []uint64
+	for _, list := range [][]*entry{p.files, p.others} {
+		for _, e := range list {
+			if e.in.Nlink <= 1 {
+				refs = append(refs, e.in.Ref)
+			}
+		}
+	}
+	slices.Sort(refs)
+	for i := 1; i < len(refs); i++ {
+		if refs[i] == refs[i-1] {
+			return fmt.Errorf("%w: an inode of one link has more than one name", squashfs.ErrFormat)
+		}
+	}
+	return nil
 }
 
 // checkBlocks refuses files whose stored blocks partly overlap: a block is

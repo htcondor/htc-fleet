@@ -219,6 +219,49 @@ func TestConvertFile(t *testing.T) {
 	}
 }
 
+// TestConversionMemoryIsTheJobsAtMost: an image whose conversion takes
+// more memory than the job has is refused, which holds the job, with how
+// much it takes; a job with less than any conversion takes is refused
+// before anything runs.
+func TestConversionMemoryIsTheJobsAtMost(t *testing.T) {
+	data := image(t)
+	info, err := sif2oci.Inspect(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, _ := sif2oci.Memory(info.Inodes)
+	least, _ := sif2oci.Memory(0)
+	for _, c := range []struct {
+		name   string
+		memory int64
+		runs   int
+		says   string
+	}{
+		{"enough", memory, 2, ""},
+		{"too little for the image", memory - 1, 1, fmt.Sprintf("takes %d MiB of memory, for its %d files", (memory+1<<20-1)>>20, info.Inodes)},
+		{"too little for any", least - 1<<20, 0, "takes at least 256 MiB"},
+	} {
+		f := newFake(t)
+		if err := os.WriteFile(filepath.Join(f.j.workdir, "a.sif"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.j.image, _ = sifimage.FileName("a.sif", sha(data))
+		f.j.memory = c.memory
+		err := conversionWrapper("").convert(t.Context(), f.j)
+		_, refused := errors.AsType[refusal](err)
+		if c.says == "" && err != nil || c.says != "" && (!refused || !strings.Contains(err.Error(), c.says)) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if runs := f.runs(); len(runs) != c.runs || c.runs == 2 && !strings.Contains(runs[1], fmt.Sprintf("--memory=%d ", memory)) {
+			t.Errorf("%s: runs %q", c.name, runs)
+		}
+	}
+	_, j, err := testWrapper(settings, nil).createCommand(with(starter, []string{"alpine"}))
+	if err != nil || j.memory <= 0 {
+		t.Errorf("%+v %v", j, err)
+	}
+}
+
 // serveObject serves an object at a path on a Unix socket, as the cache
 // does, with its MD5 and crc32c if digest is set. get counts the downloads;
 // fail makes them fail.

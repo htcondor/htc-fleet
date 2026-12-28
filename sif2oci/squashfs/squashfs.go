@@ -101,9 +101,18 @@ type Reader struct {
 
 	mu   sync.Mutex
 	meta map[int64]metaBlock // metadata blocks read so far, by position
-	// listings are the directories listed so far, by where their listings
-	// start: no two directories share one.
-	listings map[int64]uint64
+	// listings are the parts of the directory table that the directories
+	// listed so far take, by metadata block, in order: no two directories
+	// share any part of one.
+	listings map[int64][]span
+}
+
+// span is a directory's part of a metadata block, from one byte to before
+// another.
+type span struct {
+	pos      int64 // of the metadata block
+	from, to int
+	dir      uint64 // the directory's inode
 }
 
 type metaBlock struct {
@@ -118,7 +127,7 @@ func Open(r io.ReaderAt, size int64) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	fs := &Reader{r: r, sb: sb, size: signed(sb.BytesUsed), meta: map[int64]metaBlock{}, listings: map[int64]uint64{},
+	fs := &Reader{r: r, sb: sb, size: signed(sb.BytesUsed), meta: map[int64]metaBlock{}, listings: map[int64][]span{},
 		inodeTable: signed(sb.InodeTable), dirTable: signed(sb.DirTable), dirEnd: signed(sb.BytesUsed)}
 	if sb.Flags&flagNoFrags == 0 && sb.Fragments > 0 && sb.FragTable > sb.DirTable && sb.FragTable < sb.BytesUsed {
 		fs.dirEnd = signed(sb.FragTable)
@@ -227,6 +236,9 @@ func (fs *Reader) readFragments() error {
 	return nil
 }
 
+// Inodes is how many inodes the superblock says the file system has.
+func (fs *Reader) Inodes() uint32 { return fs.sb.Inodes }
+
 // Compression is the name of the file system's compression.
 func (fs *Reader) Compression() string { return compNames[fs.sb.Compression] }
 
@@ -300,12 +312,14 @@ func (fs *Reader) metaBlock(pos int64) (metaBlock, error) {
 }
 
 // cursor reads metadata from where it is, on into the blocks that follow,
-// but not to or beyond end.
+// but not to or beyond end. With spans set, it adds the parts of blocks it
+// reads.
 type cursor struct {
 	fs     *Reader
 	pos    int64
 	offset int
 	end    int64
+	spans  *[]span
 }
 
 func (c *cursor) read(n int) ([]byte, error) {
@@ -327,6 +341,9 @@ func (c *cursor) read(n int) ([]byte, error) {
 		}
 		take := min(n-len(out), len(m.data)-c.offset)
 		out = append(out, m.data[c.offset:c.offset+take]...)
+		if c.spans != nil {
+			*c.spans = append(*c.spans, span{pos: c.pos, from: c.offset, to: c.offset + take})
+		}
 		c.offset += take
 	}
 	return out, nil
