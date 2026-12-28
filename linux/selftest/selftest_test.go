@@ -15,6 +15,7 @@
 package selftest
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 var works = map[string]string{"GPU": "yes"}
@@ -41,11 +43,17 @@ type ran struct {
 	calls    []bool
 }
 
+// conversion is how the test's conversion of a .sif image ends.
+var conversion error
+
 // runWith runs the test with each trial giving the next of outcomes.
 func runWith(t *testing.T, outcomes []outcome, gpu, wsl bool) ran {
 	t.Helper()
-	wasTrial, wasArgs, wasWSL, wasBroken := trial, gpuArgs, wslGPU, gpuBroken
-	defer func() { trial, gpuArgs, wslGPU, gpuBroken = wasTrial, wasArgs, wasWSL, wasBroken }()
+	wasTrial, wasConvert, wasArgs, wasWSL, wasBroken := trial, convert, gpuArgs, wslGPU, gpuBroken
+	defer func() {
+		trial, convert, gpuArgs, wslGPU, gpuBroken = wasTrial, wasConvert, wasArgs, wasWSL, wasBroken
+	}()
+	convert = func() error { return conversion }
 	gpuBroken = filepath.Join(t.TempDir(), "gpu-broken")
 	if err := os.WriteFile(gpuBroken, []byte("from an earlier run\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -112,9 +120,11 @@ func TestASparkFails(t *testing.T) {
 }
 
 func TestWithoutAGPU(t *testing.T) {
+	defer func() { conversion = nil }()
+	conversion = errors.New("no room")
 	for _, wsl := range []bool{true, false} {
 		r := runWith(t, []outcome{{map[string]string{"GPU": "no"}, nil}}, false, wsl)
-		if r.out != "HasSIF = True\nSifMethod = \"oci\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
+		if r.out != "HasSIF = False\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
 			t.Errorf("wsl %v: %q %q %v %v", wsl, r.out, r.why, r.err, r.calls)
 		}
 	}
@@ -136,5 +146,28 @@ func TestTheJobFindsWSLsNvidiaSMI(t *testing.T) {
 	}
 	if gpu, err := seesGPU(); !gpu || err != nil {
 		t.Errorf("with WSL's: %v %v", gpu, err)
+	}
+}
+
+// TestSIFConfig: HasSIF is advertised only if the conversion worked.
+func TestSIFConfig(t *testing.T) {
+	if got := sifConfig(nil); got != "HasSIF = True\nSifMethod = \"oci\"\n" {
+		t.Errorf("%q", got)
+	}
+	if got := sifConfig(errors.New("no")); got != "HasSIF = False\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestImage: the embedded image is one that converts, with Apptainer's
+// action.
+func TestImage(t *testing.T) {
+	info, err := sifimage.Inspect(bytes.NewReader(image), int64(len(image)))
+	if err != nil || info.Inodes == 0 {
+		t.Fatalf("%+v %v", info, err)
+	}
+	var out bytes.Buffer
+	if _, err := sifimage.Write(&out, bytes.NewReader(image), int64(len(image)), sifimage.Image{Tags: []string{"x/y:z"}}, sifimage.Options{}); err != nil {
+		t.Fatal(err)
 	}
 }

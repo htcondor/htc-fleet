@@ -21,6 +21,7 @@ package selftest
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/htcondor/htc-fleet/linux/dockerwrap"
 	"github.com/htcondor/htc-fleet/linux/evict"
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
@@ -69,6 +71,7 @@ func Main(args []string) int {
 // What run asks of the machine, apart for the tests.
 var (
 	trial     = runTrial
+	convert   = runConvert
 	gpuArgs   = func() []string { return htcep.GPUArgs(true) }
 	wslGPU    = htcep.WSLGPU
 	gpuBroken = htcep.GPUBroken
@@ -102,8 +105,8 @@ func run(setting map[string]string, out io.Writer) error {
 			return err
 		}
 	}
-	say("jobs' containers work, and .sif images run as Docker images")
-	if _, err := fmt.Fprint(out, "HasSIF = True\nSifMethod = \"oci\"\n"); err != nil {
+	say("jobs' containers work")
+	if _, err := fmt.Fprint(out, sifConfig(convert())); err != nil {
 		return err
 	}
 	if broken == "" {
@@ -198,6 +201,52 @@ func runTrial(setting map[string]string, gpu bool) (map[string]string, error) {
 		return nil, errors.New("a job's container survived being killed")
 	}
 	return found, nil
+}
+
+// image is a small .sif image: a squashfs file system with Apptainer's
+// action, a shell and /etc/passwd.
+//
+//go:embed image.sqfs
+var image []byte
+
+// runConvert converts image, in a job's directory, as a job's .sif image is
+// converted, without loading it.
+func runConvert() error {
+	sandbox := htcep.Execute + "/dir_0"
+	removeTree(sandbox)
+	if err := os.Mkdir(sandbox, 0o700); err != nil {
+		return err
+	}
+	defer removeTree(sandbox)
+	if err := os.Chown(sandbox, uid, uid); err != nil {
+		return err
+	}
+	return checkSIF(sandbox)
+}
+
+// checkSIF converts image in sandbox as a job's .sif image is converted,
+// without loading it.
+func checkSIF(sandbox string) error {
+	const file = "self-test.sif"
+	if err := os.WriteFile(sandbox+"/"+file, image, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chown(sandbox+"/"+file, uid, uid); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return dockerwrap.CheckConversion(ctx, sandbox, file, uid, uid)
+}
+
+// sifConfig is the configuration that says whether .sif images run here.
+func sifConfig(err error) string {
+	if err != nil {
+		say(".sif images cannot be converted: " + err.Error())
+		return "HasSIF = False\n"
+	}
+	say(".sif images run as Docker images")
+	return "HasSIF = True\nSifMethod = \"oci\"\n"
 }
 
 // inJob writes what the job's container sees to a file in its directory,

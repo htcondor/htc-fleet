@@ -432,3 +432,29 @@ func pluginEnv(folder string) []string {
 func free(st unix.Statfs_t) int64 {
 	return int64(st.Bavail) * int64(st.Bsize) //nolint:gosec,unconvert // sizes of a file system; Bsize is int64 on Linux only
 }
+
+// CheckConversion converts a .sif file in a job's directory as a job's
+// would be, with the archive thrown away instead of loaded: self-test
+// checks that conversions work on this machine.
+func CheckConversion(ctx context.Context, sandbox, file string, uid, gid int) error {
+	w := wrapper{setting: htcep.Settings(), read: htcep.Read, exists: exists}
+	return w.checkConversion(ctx, job{sandbox: sandbox, workdir: sandbox, uid: strconv.Itoa(uid), gid: strconv.Itoa(gid)}, file)
+}
+
+func (w wrapper) checkConversion(ctx context.Context, j job, file string) error {
+	f, err := os.Open(filepath.Join(j.workdir, file)) //nolint:gosec // self-test's own file
+	if err != nil {
+		return err
+	}
+	sums, err := sifimage.Hash(f)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	memory, err := w.memoryFor(ctx, j, file)
+	if err != nil {
+		return err
+	}
+	return w.runConversion(ctx, j, conversion{memory: memory, out: io.Discard,
+		args: []string{"--sha256", sums.SHA256, "--tag", ours + sifimage.LocalName(sums.SHA256), "--", file}})
+}

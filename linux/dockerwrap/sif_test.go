@@ -546,3 +546,24 @@ func TestFailedConversionWaitsForAFault(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckConversion: self-test's check converts a file as a job's would
+// be, and loads nothing.
+func TestCheckConversion(t *testing.T) {
+	f := newFake(t)
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "self-test.sif"), image(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conversionWrapper("").checkConversion(t.Context(), f.j, "self-test.sif"); err != nil {
+		t.Fatal(err)
+	}
+	if runs := f.runs(); len(runs) != 2 || !strings.HasSuffix(runs[1], "-- self-test.sif") || slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "load") }) {
+		t.Errorf("calls %q", f.calls())
+	}
+	if err := os.WriteFile(filepath.Join(f.j.workdir, "bad.sif"), []byte("not an image at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conversionWrapper("").checkConversion(t.Context(), f.j, "bad.sif"); err == nil {
+		t.Error("a bad image converted")
+	}
+}
