@@ -275,6 +275,21 @@ ip route replace default via 203.0.113.254
 configure 192.0.2.80 "" ""; /files/firewall
 try "job to the internet through the LAN again" yes job 192.0.2.80 80
 ip link del vpn0
+echo "A VPN on a tap interface, which is not point-to-point, as OpenVPN's and ZeroTier's are"
+if ip tuntap add tap0 mode tap 2>/dev/null; then
+    ip addr add 10.8.0.2/24 dev tap0; ip link set tap0 up
+    ip route add 0.0.0.0/1 via 10.8.0.1 dev tap0 onlink; ip route add 128.0.0.0/1 via 10.8.0.1 dev tap0 onlink
+    configure 192.0.2.80 "" ""
+    rules=$(/files/firewall --print)
+    [[ $rules != *'"tap0"'* && $rules == *'"lan0" . 203.0.113.254'* ]] && pass "the tap interface's gateway is no way out" ||
+        fail "the tap interface's gateway is no way out: $rules"
+    blocked=$(/files/firewall --blocked)
+    [[ ,$blocked, == *,0.0.0.0/1,* && ,$blocked, == *,128.0.0.0/1,* ]] && pass "the networks through the tap interface are reported" ||
+        fail "the networks through the tap interface are reported: $blocked"
+    ip link del tap0
+else
+    echo "  skipped: no tap interface can be made here"
+fi
 for profile in ep watch; do
     apparmor_parser -Q -K /release/$profile.apparmor && pass "$profile.apparmor parses" || fail "$profile.apparmor parses"
 done
