@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -573,6 +574,29 @@ func TestTheReservationAsConfiguration(t *testing.T) {
 	}
 }
 
+func TestWhatTheCacheMayStillTake(t *testing.T) {
+	status := func(time float64, size, used int64, dev uint64) string {
+		return fmt.Sprintf("Time = %g\nSizeMb = %d\nUsedMb = %d\nReady = True\nDevice = %d\n", time, size, used, dev)
+	}
+	for _, c := range []struct {
+		why, status string
+		devKnown    bool
+		want        int64
+	}{
+		{"no cache", "", true, 0},
+		{"running", status(99, 500, 120, 7), true, 380},
+		{"its status is old", status(1, 500, 120, 7), true, 380},
+		{"Pelican does not run", status(99, 0, 120, 7), true, 0},
+		{"another disk", status(99, 500, 120, 8), true, 0},
+		{"the disk is not known", status(99, 500, 120, 8), false, 380},
+		{"no device", "Time = 99\nSizeMb = 500\nUsedMb = 120\nReady = True\n", true, 0},
+	} {
+		if got := unfilled(c.status, 7, c.devKnown); got != c.want {
+			t.Errorf("%s: %d, want %d", c.why, got, c.want)
+		}
+	}
+}
+
 func TestTheSettings(t *testing.T) {
 	if size, reserved, ok := settings("SIZE=5\nRESERVED_DISK=7\n"); !ok || size != 5 || reserved != 7 {
 		t.Errorf("%d %d %v", size, reserved, ok)
@@ -638,8 +662,9 @@ func newSupervisorTest(t *testing.T) *supervisorTest {
 	return s
 }
 
-func (s *supervisorTest) cache(size int64, free int64) *Cache {
-	c := newCache(size, 1000)
+// cache is a 2048 MB cache.
+func (s *supervisorTest) cache(free int64) *Cache {
+	c := newCache(2048, 1000)
 	c.data, c.socket = s.data, filepath.Join(s.data, "run", "pelican.sock")
 	c.status, c.door = filepath.Join(s.tmp, "status"), filepath.Join(s.tmp, "door")
 	c.out = s.out
@@ -656,7 +681,7 @@ func (s *supervisorTest) cache(size int64, free int64) *Cache {
 // each pause was to be, in seconds.
 func (s *supervisorTest) runUntil(pauses int, free int64) []float64 {
 	var seen []float64
-	c := s.cache(2048, free)
+	c := s.cache(free)
 	c.sleep = func(d time.Duration) error {
 		seen = append(seen, d.Seconds())
 		if len(seen) == pauses {
@@ -770,6 +795,86 @@ func TestItGivesWayWhenTheDiskFillsUp(t *testing.T) {
 	}
 }
 
+func TestThatPelicanDoesNotAnswerDoesNotStopTheLooks(t *testing.T) {
+	s := newSupervisorTest(t)
+	c := s.cache(50000)
+	c.probe = 20 * time.Millisecond
+	if err := os.MkdirAll(filepath.Dir(c.socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "unix", c.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() { // takes connections and says nothing
+		var held []net.Conn
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				for _, h := range held {
+					_ = h.Close()
+				}
+				return
+			}
+			held = append(held, conn)
+		}
+	}()
+	full := time.Now().Add(300 * time.Millisecond)
+	c.freeMB = func(string) (int64, error) {
+		if time.Now().After(full) {
+			return 0, nil
+		}
+		return 50000, nil
+	}
+	c.sleep = func(time.Duration) error { return errEnough }
+	done := make(chan error, 1)
+	go func() { done <- c.run() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errEnough) {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the free space was not looked at")
+	}
+	_ = c.entrance.Close()
+	if !strings.Contains(s.out.String(), "MB of disk are free; deleting") {
+		t.Errorf("%s", s.out.String())
+	}
+}
+
+func TestTheStatusSaysPelicanDoesNotRunOnceStopped(t *testing.T) {
+	s := newSupervisorTest(t)
+	c := s.cache(50000)
+	stop := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	go func() {
+		c.supervise(stop)
+		close(done)
+	}()
+	size := func() string {
+		b, _ := os.ReadFile(c.status)
+		m := regexp.MustCompile(`(?m)^SizeMb = (\d+)$`).FindStringSubmatch(string(b))
+		if m == nil {
+			return ""
+		}
+		return m[1]
+	}
+	eventually(t, "running", func() bool { return size() == "2048" })
+	stop <- syscall.SIGTERM
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("it did not stop")
+	}
+	_ = c.entrance.Close()
+	if got := size(); got != "0" {
+		t.Errorf("SizeMb = %s once stopped", got)
+	}
+}
+
 func TestNotBeforeTheFirewall(t *testing.T) {
 	s := newSupervisorTest(t)
 	s.guarded = false
@@ -785,7 +890,7 @@ func TestWithoutTheProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", s.tmp)
-	c := s.cache(2048, 50000)
+	c := s.cache(50000)
 	c.sleep = func(time.Duration) error { return errEnough }
 	err := c.run()
 	if c.entrance != nil {
