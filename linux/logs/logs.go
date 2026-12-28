@@ -16,8 +16,21 @@
 // name on each line.
 //
 // The daemons write files and never wait for this. What a job was given or
-// wrote is left out: the starter's log has whole commands, with the job's
-// arguments and environment.
+// wrote, and who sent it, is left out: the lines go to the fleet, where the
+// machine's owner and the fleet's staff read them to see what HTCondor does
+// here. Rather than know each message that may carry a job's data, every line
+// loses what such data looks like: from a word that starts a command line or
+// an environment to the end of the line, user names and anything@anywhere,
+// the values of owners and users, URLs past their scheme, paths but those of
+// HTCondor and this image, text in single quotes, and values whose names say
+// they are secret. What is left of a message is HTCondor's own words, numbers
+// and addresses. A word of the job's that looks like none of these, such as a
+// file's name without a path or quotes, is still shown.
+//
+// The starter's lines are its own only if they start with the time and its
+// process ID. Others are the rest of a message with a line break in it and
+// are left out, and the lines read with them are marked, as the job may have
+// written them.
 package logs
 
 import (
@@ -49,34 +62,81 @@ const (
 )
 
 var (
-	stamp = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} `)
-	noise = regexp.MustCompile(`STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)` +
+	// stamp starts each line of HTCondor's daemons, and of this image's
+	// programs; daemonLine, each line of the starter's own.
+	stamp      = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (\(pid:[0-9]+\) )?`)
+	daemonLine = regexp.MustCompile(`^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \(pid:[0-9]+\) `)
+	noise      = regexp.MustCompile(`STARTD_CRON job OWNER started|FILETRANSFER: (protocol|no test url|.* output:$)` +
 		`|checking for job environment vars`)
-	// The docker wrapper's command line, and what a job was given, to the
-	// end of the line
-	docker      = regexp.MustCompile(regexp.QuoteMeta(htcep.Lib+"/docker") + `\b.*`)
-	keywords    = regexp.MustCompile(`(?i)\b(arguments|args|environment|env)\b.*`)
-	userinfo    = regexp.MustCompile(`://[^/\s'"]*@`)
-	query       = regexp.MustCompile(`(://[^\s'"?]*)\?[^\s'"]*`)
-	token       = regexp.MustCompile(`eyJ[\p{L}\p{N}_.-]{20,}`)
+	// The docker wrapper's command line, and what a job was given or runs,
+	// to the end of the line
+	docker   = regexp.MustCompile(regexp.QuoteMeta(htcep.Lib+"/docker") + `\b.*`)
+	keywords = regexp.MustCompile(`(?i)(^|[^\w/.-])(arguments|args|argv|environment|env|exec|executable|cmd|precmd|postcmd)\b.*`)
+	bearer   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s'",;]+`)
+	token    = regexp.MustCompile(`eyJ[\p{L}\p{N}_.-]{20,}`)
+	address  = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*)://[^\s'"<>]*`)
+	secret   = regexp.MustCompile(`(?i)([\w.-]*?(?:token|secret|password|passwd|pwd|key|credential|signature|cookie|auth|authorization)` +
+		`(?:_?id)?)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)`)
+	flag     = regexp.MustCompile(`(?i)(\s--?[\w-]*(?:token|secret|password|passwd|key|credential))\s+[^\s-]\S*`)
+	identity = regexp.MustCompile(`[^\s@'"<>(),;=:]+@[^\s'"<>(),;]+`)
+	user     = regexp.MustCompile(`(?i)\b(owner|user|username)(\s+is\s+|\s*[=:]\s*|\s+as\s+)("[^"]*"|'[^']*'|[^\s,;)]+)`)
+	userSays = regexp.MustCompile(`(?i)\b(owner|user|username)(\s+)("[^"]*"|'[^']*')`)
+	slashed  = regexp.MustCompile(`[^\s'"<>=,;()\[\]{}]*/[^\s'"<>,;()\[\]{}]*`)
+	quoted   = regexp.MustCompile(`(^|[\s(\[=:,])'[^']*'($|[\s)\],.;:!?])`)
+	// Words with a slash in them that are not paths: numbers and dates, short
+	// ones such as N/A and MB/s, a URL's scheme, and a slot's state and
+	// activity.
+	notPath = regexp.MustCompile(`^([0-9.:/-]+|[A-Za-z]{1,3}/[A-Za-z]{1,3}[.,:]?|[A-Za-z][A-Za-z0-9+.-]*://\.\.\.[.,:]?|` +
+		`(Owner|Unclaimed|Matched|Claimed|Preempting|Backfill|Drained)/(Idle|Busy|Retiring|Vacating|Killing|Benchmarking|Suspended)[.,:]?)$`)
 	unprintable = regexp.MustCompile(`[^\x20-\x7e]`)
 )
+
+// ours are the directories of HTCondor and of this image, whose paths are
+// shown, and the starts of the names of HTCondor's programs. A job's sandbox
+// is not one.
+var ours = []string{htcep.Lib, htcep.Shared, htcep.Local, htcep.Logs, "/etc/condor", "/usr/share/condor", "/usr/libexec/condor",
+	"/var/lib/condor", "/var/lock/condor", "/run/condor", "/var/run/condor", "/run/htc-ccb", "/usr/sbin/condor_", "/usr/bin/condor_",
+	"/usr/local/bin/htc-ccb"}
+
+// path is a word with a slash in it as it may be shown.
+func path(word string) string {
+	if notPath.MatchString(word) {
+		return word
+	}
+	if !strings.Contains(word, "/..") {
+		for _, dir := range ours {
+			if rest, ok := strings.CutPrefix(word, dir); ok && (rest == "" || rest[0] == '/' || strings.HasSuffix(dir, "_")) {
+				return word
+			}
+		}
+	}
+	return "(path)"
+}
 
 // Clean is a line as it may be shown, or "" if none of it may.
 func Clean(name, line string) string {
 	line = strings.ToValidUTF8(line, "\uFFFD")
-	if name == "starter" && !stamp.MatchString(line) {
+	if name == "starter" && !daemonLine.MatchString(line) {
 		return "" // the rest of something with a line break in it
 	}
 	if noise.MatchString(line) {
 		return ""
 	}
-	line = docker.ReplaceAllLiteralString(line, "docker ...")
-	line = keywords.ReplaceAllString(line, "$1 ...")
-	line = userinfo.ReplaceAllString(line, "://...@")
-	line = query.ReplaceAllString(line, "${1}?...")
-	line = token.ReplaceAllString(line, "(token)")
-	line = unprintable.ReplaceAllString(line, "?")
+	head := stamp.FindString(line)
+	rest := line[len(head):]
+	rest = docker.ReplaceAllLiteralString(rest, "docker ...")
+	rest = keywords.ReplaceAllString(rest, "$1$2 ...")
+	rest = bearer.ReplaceAllString(rest, "$1 (secret)")
+	rest = token.ReplaceAllString(rest, "(token)")
+	rest = address.ReplaceAllString(rest, "${1}://...")
+	rest = secret.ReplaceAllString(rest, "$1$2(secret)")
+	rest = flag.ReplaceAllString(rest, "$1 (secret)")
+	rest = user.ReplaceAllString(rest, "$1$2(user)")
+	rest = userSays.ReplaceAllString(rest, "$1$2(user)")
+	rest = identity.ReplaceAllLiteralString(rest, "(user)")
+	rest = slashed.ReplaceAllStringFunc(rest, path)
+	rest = quoted.ReplaceAllString(rest, "$1'...'$2")
+	line = unprintable.ReplaceAllString(head+rest, "?")
 	if len(line) > longest {
 		line = line[:longest]
 	}
@@ -168,11 +228,21 @@ func (f *Follower) Lines() []string {
 
 // Show writes what may be shown of the new lines, no more than perMinute of
 // them in a minute of the clock, which counts seconds.
+//
+// In the starter's log, the lines read after the rest of a message with a line
+// break in it are marked: the job may have written them.
 func (f *Follower) Show(w io.Writer, clock func() float64) error {
+	broken := false
 	for _, raw := range f.Lines() {
+		if f.name == "starter" && !daemonLine.MatchString(raw) {
+			broken = true
+		}
 		line := Clean(f.name, raw)
 		if line == "" {
 			continue
+		}
+		if broken {
+			line = "(after a line break) " + line
 		}
 		minute := int64(math.Floor(clock() / 60))
 		if minute != f.minute {

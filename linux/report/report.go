@@ -23,7 +23,8 @@
 // JobsDone and JobsCut count the jobs that ran here and ended since the
 // container started, from the startd's history, as the starter saw them: a
 // job is cut short if the startd preempted it or drained it away, if its
-// starter failed, or if it had not ended when its starter did. A job that
+// starter failed, if it had not ended when its starter did, or if its ad in
+// the history is not as the startd writes one. A job that
 // ended on its own is done, whatever its exit status. One that never ran
 // counts as neither. Jobs lists the last of them, newest first, as JSON: each
 // one's access point, ID and project, when it started and ended, and whether
@@ -48,8 +49,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 var (
@@ -300,6 +304,21 @@ func writeJSON(path string, v any) {
 	}
 }
 
+// vpnWaitingBy is what the VPN still waits for, and false if that is not
+// known by the deadline: reading the settings runs HTCondor's tools.
+func vpnWaitingBy(deadline time.Time) (string, bool) {
+	answer := make(chan string, 1)
+	go func() { answer <- vpnWaiting() }()
+	ctx, cancel := timeout(deadline)
+	defer cancel()
+	select {
+	case waiting := <-answer:
+		return waiting, true
+	case <-ctx.Done():
+		return "", false
+	}
+}
+
 // report is the values of the report, from wherever they are known.
 func report(deadline time.Time) []field {
 	done, cut, jobs := historyOf()
@@ -310,7 +329,10 @@ func report(deadline time.Time) []field {
 	}
 	if detected, _ := readFile(filepath.Join(htcep.Local, "detected.conf")); !strings.Contains(string(detected), "ReadyDaemons") {
 		bytes(nil)
-		if waiting := vpnWaiting(); waiting != "" {
+		if waiting, ok := vpnWaitingBy(deadline); !ok || waiting != "" {
+			if !ok {
+				waiting = "its settings could not be read in time"
+			}
 			return append(out, field{"JobsBlockedBy", "vpn"}, field{"JobsReason", "waiting for the VPN: " + waiting})
 		}
 		return append(out, field{"JobsBlockedBy", "selftest"}, field{"JobsReason", "the machine has not passed its self-test"})
@@ -341,6 +363,30 @@ func compact(v any) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// printable is a string as the report says it: on one line, without double
+// quotes, and cut to at most release.MaxReason bytes, which is as much of
+// JobsReason as htc-zygote keeps. With the numbers, which are at most 16
+// digits, that leaves room for some of the jobs.
+func printable(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return '\''
+		case unicode.IsControl(r):
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "?"))
+	if len(s) <= release.MaxReason {
+		return s
+	}
+	cut := release.MaxReason - len("...")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
 // lines are the lines of the report, with as many of the jobs as fit in
 // room.
 func lines(values []field) []string {
@@ -351,7 +397,7 @@ func lines(values []field) []string {
 		case []job:
 			jobs = v
 		case string:
-			out = append(out, fmt.Sprintf(`%s = "%s"`, f.name, strings.NewReplacer(`"`, "'", "\n", " ").Replace(v)))
+			out = append(out, fmt.Sprintf(`%s = "%s"`, f.name, printable(v)))
 		default:
 			out = append(out, fmt.Sprintf("%s = %v", f.name, v))
 		}

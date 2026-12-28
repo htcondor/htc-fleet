@@ -24,7 +24,7 @@ import (
 	"github.com/htcondor/htc-fleet/linux/htcep"
 )
 
-const stamped = "12/16/26 17:53:31 "
+const stamped = "12/16/26 17:53:31 (pid:4242) "
 
 func TestNothingOfAJob(t *testing.T) {
 	for _, line := range []string{
@@ -167,5 +167,90 @@ func TestFromTheEnd(t *testing.T) {
 	f.write(stamped + "new\n")
 	if got := f.shown(follower, 0); !slices.Equal(got, []string{"master: " + stamped + "new"}) {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestNobodyAndNothingOfTheirs(t *testing.T) {
+	for _, c := range [][2]string{
+		{"startd", "slot1_1: Remote owner is alice@chtc.wisc.edu"},
+		{"startd", "slot1_1: Remote user is alice"},
+		{"startd", `Job ad: User = "alice", Owner=alice`},
+		{"startd", `the job's user "alice" is unknown`},
+		{"starter", "About to exec docker:./analyze-patient-records.sh"},
+		{"starter", "About to exec /usr/bin/python3 analyze.py --patient 1234"},
+		{"starter", "FILETRANSFER: failed to transfer osdf:///chtc/staging/alice/bioproj/data.tar: not found"},
+		{"starter", "Adding /home/alice/bioproj as a docker volume to mount under scratch"},
+		{"starter", "Failed to open ../alice/bioproj/out.dat"},
+		{"starter", "Failed to open " + htcep.Execute + "/dir_12/bioproj.dat"},
+		{"starter", "Failed to open " + htcep.Logs + "/../../home/alice/bioproj"},
+		{"starter", "Received the following guidance: 'bioproj'"},
+		{"starter", "plugin said token=hunter2, then Bearer hunter2 and --key=AKIAIOSFODNN7HUNTER"},
+		{"starter", "uploader --password hunter2 --access-key hunter2"},
+		{"starter", "AWS_SECRET_ACCESS_KEY: hunter2"},
+		{"container", "slot1_1 job 27.0: exited 1; image docker.io/alice/bioproj:v1"},
+		{"container", "image registry.example.org:5000/alice/bioproj could not be downloaded"},
+		{"master", "mail sent to alice@example.org"},
+	} {
+		shown := Clean(c[0], stamped+c[1])
+		if !strings.HasPrefix(shown, stamped) || len(shown) == len(stamped) {
+			t.Errorf("%q: %q", c[1], shown)
+		}
+		for _, what := range []string{"alice", "bioproj", "hunter", "HUNTER", "patient", "analyze"} {
+			if strings.Contains(shown, what) {
+				t.Errorf("%q in %q", what, shown)
+			}
+		}
+	}
+}
+
+func TestWhatHTCondorSaysOfItself(t *testing.T) {
+	for _, line := range []string{
+		"slot1_1: Changing state and activity: Claimed/Idle -> Claimed/Busy",
+		"Using config source: /etc/condor/condor_config",
+		`Started DaemonCore process "/usr/sbin/condor_startd", pid and pgroup = 77`,
+		"CCBListener: registered with CCB server cm.example.org as ccbid 192.0.2.1:9618?addrs=192.0.2.1-9618&alias=cm&noUDP&sock=collector#1",
+		"slot1: Request accepted. Remote job ID is 27.0; N/A at 3.5 MB/s",
+		"jobs must leave: the owner was active 3 s ago",
+		"waiting: the owner's load is 0.5; the owner has 2 processes on the GPU",
+		"Reading " + htcep.Local + "/detected.conf and " + htcep.Lib + "/gpu-args",
+		`ERROR "Can't find address for collector" at line 1234 in file /var/lib/condor/x.cpp`,
+	} {
+		if got := Clean("startd", stamped+line); got != stamped+line {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+func TestLinesAfterALineBreak(t *testing.T) {
+	f := follow{t, t.TempDir() + "/StarterLog.slot1_1"}
+	f.write(stamped + "one\n" + stamped + "Job said: x\ny\n" + stamped + "two\n")
+	follower := NewFollower(f.path, false)
+	defer follower.Close()
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: " + stamped + "one",
+		"starter slot1_1: " + stamped + "Job said: x", "starter slot1_1: (after a line break) " + stamped + "two"}) {
+		t.Fatalf("%q", got)
+	}
+	f.write("12/16/26 17:53:31 without the starter's ID\n" + stamped + "three\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: (after a line break) " + stamped + "three"}) {
+		t.Fatalf("%q", got)
+	}
+	f.write(stamped + "four\n")
+	if got := f.shown(follower, 0); !slices.Equal(got, []string{"starter slot1_1: " + stamped + "four"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestWhatIsLeftReads(t *testing.T) {
+	for in, want := range map[string]string{
+		"slot1_1: Remote owner is alice@chtc.wisc.edu":                      "slot1_1: Remote owner is (user)",
+		"failed to transfer osdf:///chtc/staging/alice/data.tar: not found": "failed to transfer osdf://... not found",
+		"Adding /home/alice/data as a docker volume":                        "Adding (path) as a docker volume",
+		"About to exec docker:./analyze.sh":                                 "About to exec ...",
+		"DockerProc::Remove() container 'HTCJob27_0_slot1_1_PID123'":        "DockerProc::Remove() container '...'",
+		"token=hunter2, Bearer hunter2, --key hunter2":                      "token=(secret), Bearer (secret), --key (secret)",
+	} {
+		if got := Clean("starter", stamped+in); got != stamped+want {
+			t.Errorf("%q: %q", in, got)
+		}
 	}
 }

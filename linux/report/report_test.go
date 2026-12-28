@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -306,14 +307,17 @@ func TestJobsPrinted(t *testing.T) {
 	}
 }
 
-// ad is a job's ad as the startd writes it to its history, here one that ran
-// and ended on its own. A change of "" leaves the attribute out.
+// ad is a job's ad as the startd writes it to its history, without the
+// banner after it, here one that ran and ended on its own. A change of ""
+// leaves the attribute out.
 func ad(cluster int, changes ...string) string {
+	end := 1766160000 + cluster
 	attrs := map[string]string{"BadputCausedByDraining": "false", "BadputCausedByPreemption": "false", "ClusterId": fmt.Sprint(cluster),
-		"CompletionDate": fmt.Sprint(1766160000 + cluster), "Cmd": `"/home/alice/run.sh"`, "Arguments": `"--secret x"`,
+		"CompletionDate": fmt.Sprint(end), "Cmd": `"/home/alice/run.sh"`, "Arguments": `"--secret x"`,
 		"ExitBySignal": "false", "ExitCode": "0", "GlobalJobId": fmt.Sprintf(`"ap1.example.org#%d.0#1766150000"`, cluster),
-		"Iwd": `"/home/alice/work"`, "JobDuration": "61.5", "JobPid": "4242", "JobStatus": "4", "Owner": `"alice"`, "ProcId": "0",
-		"ProjectName": `"BioLab"`, "RemoteWallClockTime": "3600", "StarterExitStatus": "0", "User": `"alice@example.org"`}
+		"Iwd": `"/home/alice/work"`, "JobDuration": "61.5", "JobPid": "4242", "JobStartDate": fmt.Sprint(end - 100), "JobStatus": "4",
+		"Owner": `"alice"`, "ProcId": "0", "ProjectName": `"BioLab"`, "RemoteWallClockTime": "3600", "StarterExitStatus": "0",
+		"User": `"alice@example.org"`}
 	for i := 0; i+1 < len(changes); i += 2 {
 		attrs[changes[i]] = changes[i+1]
 	}
@@ -327,13 +331,35 @@ func ad(cluster int, changes ...string) string {
 		if len(names[i]) != len(names[j]) {
 			return len(names[i]) < len(names[j])
 		}
-		return names[i] < names[j]
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
 	})
 	var b strings.Builder
 	for _, name := range names {
 		fmt.Fprintf(&b, "%s = %s\n", name, attrs[name])
 	}
-	fmt.Fprintf(&b, "*** Offset = 0 ClusterId = %d ProcId = 0 Owner = \"alice\" CompletionDate = 1766160000 CurrentTime = 1766160000\n", cluster)
+	return b.String()
+}
+
+// withBanners is what the startd adds to a history file that holds before
+// as it writes ads: each with its banner, whose Offset is where the file's
+// last line starts.
+func withBanners(before string, ads ...string) string {
+	var b strings.Builder
+	for _, a := range ads {
+		all := before + b.String()
+		offset := 0
+		if all != "" {
+			offset = strings.LastIndexByte(all[:len(all)-1], '\n') + 1
+		}
+		field := func(name string) string { // the attribute's own line, after any in a value of a shorter name
+			if m := regexp.MustCompile(`(?m)^`+name+` = (-?[0-9]+)$`).FindAllStringSubmatch(a, -1); m != nil {
+				return m[len(m)-1][1]
+			}
+			return "-1"
+		}
+		fmt.Fprintf(&b, "%s*** Offset = %d ClusterId = %s ProcId = %s Owner = \"alice\" CompletionDate = %s CurrentTime = 1766160000\n",
+			a, offset, field("ClusterId"), field("ProcId"), field("CompletionDate"))
+	}
 	return b.String()
 }
 
@@ -345,7 +371,7 @@ var (
 	adDrained   = ad(5, "BadputCausedByDraining", "true")
 	adKilled    = ad(6, "StarterExitStatus", "9", "JobDuration", "")
 	adUnended   = ad(7, "JobDuration", "") // an ExitCode from an earlier run, but this one did not end
-	adNeverRan  = ad(8, "JobPid", "", "JobDuration", "", "ExitCode", "", "JobStatus", "3")
+	adNeverRan  = ad(8, "JobPid", "", "JobStartDate", "", "JobDuration", "", "ExitCode", "", "JobStatus", "3")
 )
 
 type historyDir struct {
@@ -374,7 +400,18 @@ func (h *historyDir) write(text string, name string, truncate bool) {
 	}
 }
 
-func (h *historyDir) add(text string) { h.write(text, "startd_history", false) }
+// add adds ads to the history, as the startd does.
+func (h *historyDir) add(ads ...string) { h.addTo("startd_history", false, ads...) }
+
+func (h *historyDir) addTo(name string, truncate bool, ads ...string) {
+	h.t.Helper()
+	before := ""
+	if !truncate {
+		b, _ := os.ReadFile(filepath.Join(h.dir, name)) //nolint:gosec // a test's file
+		before = string(b)
+	}
+	h.write(withBanners(before, ads...), name, truncate)
+}
 
 func (h *historyDir) counts() [2]int64 {
 	done, cut, _ := history(h.path, h.counted, h.ended)
@@ -391,7 +428,7 @@ func TestDoneOrCut(t *testing.T) {
 	if got := h.counts(); got != [2]int64{0, 0} {
 		t.Errorf("%v", got)
 	}
-	h.add(adDone + adFailed + adSegfault + adPreempted + adDrained + adKilled + adUnended + adNeverRan)
+	h.add(adDone, adFailed, adSegfault, adPreempted, adDrained, adKilled, adUnended, adNeverRan)
 	for range 2 {
 		if got := h.counts(); got != [2]int64{3, 4} {
 			t.Errorf("%v", got)
@@ -401,15 +438,18 @@ func TestDoneOrCut(t *testing.T) {
 
 func TestReadOnce(t *testing.T) {
 	h := newHistory(t)
-	h.add(adDone + adPreempted[:40])
+	text := withBanners("", adDone, adPreempted, adDone)
+	first := len(withBanners("", adDone))
+	second := len(withBanners("", adDone, adPreempted))
+	h.write(text[:first+40], "startd_history", false)
 	if got := h.counts(); got != [2]int64{1, 0} {
 		t.Errorf("%v", got)
 	}
-	h.add(adPreempted[40 : len(adPreempted)-1]) // an ad without the end of its last line is not whole
+	h.write(text[first+40:second-1], "startd_history", false) // an ad without the end of its last line is not whole
 	if got := h.counts(); got != [2]int64{1, 0} {
 		t.Errorf("%v", got)
 	}
-	h.add("\n" + adDone)
+	h.write(text[second-1:], "startd_history", false)
 	if got := h.counts(); got != [2]int64{2, 1} {
 		t.Errorf("%v", got)
 	}
@@ -421,7 +461,7 @@ func TestReadOnce(t *testing.T) {
 		t.Fatalf("%s, %v", b, err)
 	}
 	for _, f := range kept.Files {
-		if f.Read != len(adDone+adPreempted+adDone) {
+		if f.Read != len(text) {
 			t.Errorf("read %d", f.Read)
 		}
 	}
@@ -429,15 +469,15 @@ func TestReadOnce(t *testing.T) {
 
 func TestRotated(t *testing.T) {
 	h := newHistory(t)
-	h.add(adDone + adKilled)
+	h.add(adDone, adKilled)
 	if got := h.counts(); got != [2]int64{1, 1} {
 		t.Errorf("%v", got)
 	}
 	if err := os.Rename(h.path, h.path+".20261219T100000"); err != nil {
 		t.Fatal(err)
 	}
-	h.add(adDone + adDone)
-	h.write(adPreempted, "startd_history.20261219T100000", false)
+	h.add(adDone, adDone)
+	h.addTo("startd_history.20261219T100000", false, adPreempted)
 	if got := h.counts(); got != [2]int64{3, 2} {
 		t.Errorf("%v", got)
 	}
@@ -453,16 +493,16 @@ func TestInodeUsedAgain(t *testing.T) {
 	// Writing a file anew keeps its inode, as a new file may get a deleted
 	// one's.
 	h := newHistory(t)
-	h.add(adDone + adKilled)
+	h.add(adDone, adKilled)
 	if got := h.counts(); got != [2]int64{1, 1} {
 		t.Errorf("%v", got)
 	}
-	h.write(adDone, "startd_history", true) // shorter than what was read
+	h.addTo("startd_history", true, adDone) // shorter than what was read
 	if got := h.counts(); got != [2]int64{2, 1} {
 		t.Errorf("%v", got)
 	}
-	other := ad(9) // the same at the start but for the job's ID in the banner
-	h.write(other+adPreempted+adDone, "startd_history", true)
+	other := ad(9) // another job, so another banner
+	h.addTo("startd_history", true, other, adPreempted, adDone)
 	if got := h.counts(); got != [2]int64{4, 2} {
 		t.Errorf("%v", got)
 	}
@@ -493,9 +533,9 @@ func TestCountsKeptElsewhereAreBad(t *testing.T) {
 
 func TestJobsListed(t *testing.T) {
 	h := newHistory(t)
-	h.add(adDone + adPreempted + adNeverRan + ad(9, "ProjectName", "", "GlobalJobId", "", "RemoteWallClockTime", ""))
+	h.add(adDone, adPreempted, adNeverRan, ad(9, "ProjectName", "", "GlobalJobId", ""))
 	jobs := h.jobs()
-	want := `[{"id":"9.0","end":1766160009,"ended":"done"},` +
+	want := `[{"id":"9.0","start":1766156409,"end":1766160009,"ended":"done"},` +
 		`{"ap":"ap1.example.org","id":"4.0","project":"BioLab","start":1766156404,"end":1766160004,"ended":"cut"},` +
 		`{"ap":"ap1.example.org","id":"1.0","project":"BioLab","start":1766156401,"end":1766160001,"ended":"done"}]`
 	if jobs != want {
@@ -517,11 +557,11 @@ func TestJobsListed(t *testing.T) {
 	if got := h.jobs(); got != want {
 		t.Errorf("%s", got)
 	}
-	var b strings.Builder
+	var ads []string
 	for i := range list {
-		b.WriteString(ad(100 + i))
+		ads = append(ads, ad(100+i))
 	}
-	h.add(b.String())
+	h.add(ads...)
 	var listed []struct{ ID string }
 	if err := json.Unmarshal([]byte(h.jobs()), &listed); err != nil {
 		t.Fatal(err)
@@ -545,10 +585,11 @@ func TestJobsListed(t *testing.T) {
 
 func TestJobValuesThatCannotBe(t *testing.T) {
 	h := newHistory(t)
-	h.add(ad(1, "ProjectName", "\"tab\there\"", "GlobalJobId", `"no-hashes"`, "RemoteWallClockTime", "9e99") +
-		ad(2, "ProjectName", `"`+strings.Repeat("p", 129)+`"`, "GlobalJobId", `"`+strings.Repeat("a", 129)+`#2.0#1"`, "RemoteWallClockTime", "-5") +
-		ad(3, "ProjectName", `"say \"hi\""`, "CompletionDate", "") + ad(4, "ProjectName", "42", "ClusterId", `"x"`))
-	if got, want := h.jobs(), `[{"id":"2.0","end":1766160002,"ended":"done"},{"id":"1.0","end":1766160001,"ended":"done"}]`; got != want {
+	h.add(ad(1, "ProjectName", "\"tab\there\"", "GlobalJobId", `"no-hashes"`),
+		ad(2, "ProjectName", `"`+strings.Repeat("p", 129)+`"`, "GlobalJobId", `"`+strings.Repeat("a", 129)+`#2.0#1"`),
+		ad(3, "ProjectName", `"say \"hi\""`, "CompletionDate", ""), ad(4, "ProjectName", "42", "ClusterId", `"x"`))
+	if got, want := h.jobs(), `[{"id":"2.0","start":1766156402,"end":1766160002,"ended":"done"},`+
+		`{"id":"1.0","start":1766156401,"end":1766160001,"ended":"done"}]`; got != want {
 		t.Errorf("%s", got)
 	}
 	if err := os.WriteFile(h.ended, []byte(`[{"id": 5}]`), 0o600); err != nil {
@@ -558,5 +599,93 @@ func TestJobValuesThatCannotBe(t *testing.T) {
 	var jobs []struct{ Project string }
 	if err := json.Unmarshal([]byte(h.jobs()), &jobs); err != nil || jobs[0].Project != `say "hi"` {
 		t.Errorf("%v, %v", jobs, err)
+	}
+}
+
+func TestLongValuesFit(t *testing.T) {
+	long := strings.Repeat("é", 5000)
+	slots := fmt.Sprintf(`[{"State": "Unclaimed", "Activity": "Idle", "Cpus": 20, "JobsBlockedBy": "owner", "JobsBlockedReason": %q}]`, long)
+	fake(t, startdAnswers{slots: ptr(slots)}, ptr(ready), "")
+	movedPath = filepath.Join(t.TempDir(), "bytes-moved.json")
+	var many []job
+	for i := range list {
+		many = append(many, testJob(strings.Repeat("a", 128), fmt.Sprintf("%d.0", i), strings.Repeat("p", 128)))
+	}
+	historyOf = func() (int64, int64, []job) { return most, most, many }
+	for _, values := range [][]field{report(time.Now().Add(limit)),
+		{{"JobsDone", int64(most)}, {"JobsCut", int64(most)}, {"BytesIn", int64(most)}, {"BytesOut", int64(most)},
+			{"CpusBusy", int64(most)}, {"GpusBusy", int64(most)}, {"JobsBlockedBy", long + "\r\x00"}, {"JobsReason", long}, {"Jobs", many}}} {
+		text := strings.Join(lines(values), "\n") + "\n"
+		got, err := release.ParseReport(text)
+		if err != nil || len(text) > room || len(got.Jobs) == 0 || len(got.JobsReason) > release.MaxReason ||
+			!strings.HasSuffix(got.JobsReason, "...") || strings.ContainsAny(text, "\r\x00") {
+			t.Errorf("%d bytes, %d jobs, %d bytes of reason, %v", len(text), len(got.Jobs), len(got.JobsReason), err)
+		}
+	}
+}
+
+func TestTheVPNInTime(t *testing.T) {
+	r := newReporter(t)
+	fake(t, startdAnswers{}, ptr(""), "")
+	movedPath = r.moved
+	unblock := make(chan struct{})
+	defer close(unblock)
+	vpnWaiting = func() string { <-unblock; return "" }
+	began := time.Now()
+	got := values(report(time.Now().Add(200 * time.Millisecond)))
+	if got["JobsBlockedBy"] != "vpn" || got["JobsReason"] != "waiting for the VPN: its settings could not be read in time" ||
+		time.Since(began) > 2*time.Second {
+		t.Errorf("%v after %v", got, time.Since(began))
+	}
+}
+
+// lineBreaks is a value with line breaks in it, as the startd writes it,
+// that holds lines like those of an ad.
+func lineBreaks(lines ...string) string { return `"x` + "\n" + strings.Join(lines, "\n") + "\n" + `y"` }
+
+func TestLinesInAValueAreNotTheAd(t *testing.T) {
+	h := newHistory(t)
+	banner := `*** Offset = 0 ClusterId = 77 ProcId = 0 Owner = "x" CompletionDate = 1766160077 CurrentTime = 1766160077`
+	h.add(adDone, adDone,
+		// a banner and an ad that are not
+		ad(10, "JobDuration", "", "Aa", lineBreaks(banner, "ClusterId = 78", "ProcId = 0", "CompletionDate = 1766160078",
+			"JobDuration = 1", "JobPid = 1", "JobStartDate = 1766160000", "RemoteWallClockTime = 100", "StarterExitStatus = 0",
+			fmt.Sprintf(`*** Offset = %d ClusterId = 78 ProcId = 0 Owner = "x" CompletionDate = 1766160078`, len(withBanners("", adDone))))),
+		// an attribute that the startd sets, and another
+		ad(11, "StarterExitStatus", "9", "Aa", lineBreaks("StarterExitStatus = 0")),
+		ad(12, "JobDuration", "", "Aa", lineBreaks("JobDuration = 1")),
+		adDone)
+	if got := h.counts(); got != [2]int64{3, 3} {
+		t.Errorf("%v", got)
+	}
+	if got, want := h.jobs(), `[{"id":"12.0","end":1766160012,"ended":"cut"},{"id":"11.0","end":1766160011,"ended":"cut"},`+
+		`{"id":"10.0","end":1766160010,"ended":"cut"},{"ap":"ap1.example.org","id":"1.0","project":"BioLab","start":1766156401,"end":1766160001,"ended":"done"}]`; got != want {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestTheFirstAdOfAFile(t *testing.T) {
+	// A banner in the first ad's value can give where the file starts: the
+	// ads after the first are still found.
+	h := newHistory(t)
+	h.add(ad(10, "Aa", lineBreaks(`*** Offset = 0 ClusterId = 77 ProcId = 0 Owner = "x" CompletionDate = 1766160077`)), adDone)
+	h.add(adDone)
+	if got := h.counts(); got != [2]int64{1, 2} {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestTimesThatAreNotTheStarters(t *testing.T) {
+	h := newHistory(t)
+	h.add(ad(1, "JobStartDate", ""), // never ran, with JobPid and JobDuration from whoever submitted it
+		ad(2, "JobStartDate", "1700000000"), // before its starter
+		ad(3, "JobStartDate", "1766170000"), // after its starter
+		ad(4, "RemoteWallClockTime", ""),    // not the startd's
+		ad(5, "JobDuration", "86400"),       // longer than its starter
+		ad(6, "JobDuration", "x"),           // not a number
+		ad(7, "StarterExitStatus", ""),      // not the startd's
+		ad(8, "JobPid", ""), adDone)
+	if got := h.counts(); got != [2]int64{1, 3} {
+		t.Errorf("%v", got)
 	}
 }

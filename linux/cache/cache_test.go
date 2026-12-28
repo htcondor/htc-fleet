@@ -904,7 +904,7 @@ func TestWithoutTheProgram(t *testing.T) {
 func TestPelicansMessagesAreCut(t *testing.T) {
 	var out bytes.Buffer
 	forward(strings.NewReader("see https://x.test/y?authz=z and eyJabcdefghijklmnopqrstuvwxyz0123\n"+strings.Repeat("x\n", 200)), &out)
-	if !strings.Contains(out.String(), "pelican: see https://x.test/y?... and (token)\n") {
+	if !strings.Contains(out.String(), "pelican: see https://... and (token)\n") {
 		t.Errorf("%q", out.String())
 	}
 	if n := strings.Count(out.String(), "\n"); n > 2*perMinute {

@@ -805,3 +805,17 @@ func TestChangedLines(t *testing.T) {
 	got := changed([]string{"a", "b", "c", "d", "e"}, []string{"a", "x", "c", "e", "f"})
 	eq(t, got, []string{"-b", "+x", "-d", "+f"})
 }
+
+func TestALineBreakAtTheEndIsAChange(t *testing.T) {
+	for _, c := range [][2]string{{"x", "x\n"}, {"a\nb\n", "a\nb"}, {"a\n", "a\n\n"}} {
+		old := m{"name": "r", "version": "1", "epoch": json.Number("1"), "template": c[0]}
+		newer := m{"name": "r", "version": "1", "epoch": json.Number("1"), "template": c[1]}
+		text, err := Diff(old, newer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text, "\n1 lines differ") {
+			t.Errorf("%q to %q:\n%s", c[0], c[1], text)
+		}
+	}
+}

@@ -44,34 +44,57 @@ type job struct {
 	Ended   string `json:"ended"`
 }
 
+// attributeLine is a line of an ad in the history.
+var attributeLine = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*) = (.*)\n$`)
+
 // attributes are the attributes of an ad in the history, by their names in
-// lower case, with their values as written.
-func attributes(ad []byte) map[string]string {
+// lower case, with their values as written, and whether the ad is as the
+// startd writes one: every line an attribute, each name once, in the order
+// that it writes them (shorter names first and then alphabetically, or, before
+// HTCondor 24.2, alphabetically). The startd writes a string's line breaks as
+// they are, so a value with a line break in it makes an ad that is not, whose
+// lines cannot be told from attributes.
+func attributes(ad []byte) (map[string]string, bool) {
 	attrs := map[string]string{}
+	fast, human := true, true
+	var was string
 	for line := range bytes.Lines(ad) {
-		if name, value, ok := bytes.Cut(bytes.TrimRight(line, "\r\n"), []byte(" = ")); ok {
-			attrs[strings.ToLower(string(bytes.TrimSpace(name)))] = string(bytes.TrimSpace(value))
+		m := attributeLine.FindSubmatch(line)
+		if m == nil {
+			return attrs, false
 		}
+		name := string(m[1])
+		lower := strings.ToLower(name)
+		if _, ok := attrs[lower]; ok {
+			return attrs, false
+		}
+		if was != "" {
+			fast = fast && (len(was) < len(name) || len(was) == len(name) && strings.ToLower(was) < lower)
+			human = human && was < name
+		}
+		was = name
+		attrs[lower] = strings.TrimSpace(string(m[2]))
 	}
-	return attrs
+	return attrs, fast || human
 }
 
 // ended is whether the job of an ad in the history was done or cut short, or
 // "" if it never ran. The startd writes the ad as its starter exits:
-// StarterExitStatus and the Badput attributes are its own, and the starter
-// adds JobPid once the job runs and JobDuration once it has exited.
+// CompletionDate, RemoteWallClockTime, StarterExitStatus and the Badput
+// attributes are its own. The starter adds JobPid and JobStartDate once the
+// job runs and JobDuration once it has exited; as whoever submitted the job
+// may have set these, they count only if the times are within the starter's.
 func ended(attrs map[string]string) string {
-	if _, ok := attrs["jobpid"]; !ok {
+	end, ok1 := number(attrs, "completiondate")
+	took, ok2 := number(attrs, "remotewallclocktime")
+	began, ok3 := number(attrs, "jobstartdate")
+	if _, ok := attrs["jobpid"]; !ok || !ok1 || !ok2 || !ok3 || took > end || began+took+1 < end || began > end {
 		return ""
 	}
 	if strings.EqualFold(attrs["badputcausedbypreemption"], "true") || strings.EqualFold(attrs["badputcausedbydraining"], "true") {
 		return "cut"
 	}
-	status, ok := attrs["starterexitstatus"]
-	if !ok {
-		status = "0"
-	}
-	if _, ok := attrs["jobduration"]; status != "0" || !ok {
+	if took, ok := number(attrs, "jobduration"); attrs["starterexitstatus"] != "0" || !ok || began+took > end+1 {
 		return "cut"
 	}
 	return "done"
@@ -123,37 +146,61 @@ func jobOf(attrs map[string]string, how string) (job, bool) {
 	return j, true
 }
 
-// isBanner is whether a line is the last of an ad.
-func isBanner(line []byte) bool {
-	return bytes.HasPrefix(line, []byte("*** ")) && bytes.HasSuffix(line, []byte("\n"))
-}
+// bannerLine is the line that the startd writes after each ad: where the
+// line before the ad starts, which is the banner of the ad before or 0, and
+// the job's ID and CompletionDate.
+var bannerLine = regexp.MustCompile(`^\*\*\* Offset = (-?[0-9]+) ClusterId = (-?[0-9]+) ProcId = (-?[0-9]+) Owner = ".*" ` +
+	`CompletionDate = (-?[0-9]+)( CurrentTime = [0-9]+)?\n$`)
 
-// count is the jobs done and cut in the whole ads of a piece of history, how
-// many bytes those ads take, and what the report says of each job that ran.
-// Each ad ends with a line that starts with ***.
-func count(b []byte) (done, cut, used int64, jobs []job) {
-	var at int64
+// count is the jobs done and cut in the whole ads of a piece of history that
+// starts at byte at of its file, how many bytes those ads take, where the
+// banner of the last of them starts, and what the report says of each job
+// that ran. last is where the banner of the ad before the piece starts, or 0.
+//
+// A line is the banner of an ad only if its Offset is where the banner before
+// it starts: a line in a value that looks like a banner cannot know that.
+// When a line that looked like one did not count, the next banner may give
+// where that line starts. An ad whose lines are not as the startd writes
+// them, or whose banner does not give its ID and CompletionDate, is counted
+// as cut, and only the banner's ID and time are said of it.
+func count(b []byte, at, last int64) (done, cut, used, lastBanner int64, jobs []job) {
+	var pos int64
+	lastBanner = last
+	var skipped []int64
 	for line := range bytes.Lines(b) {
-		at += int64(len(line))
-		if !isBanner(line) {
+		start := pos
+		pos += int64(len(line))
+		m := bannerLine.FindSubmatch(line)
+		if m == nil {
 			continue
 		}
-		attrs := attributes(b[used : at-int64(len(line))])
-		how := ended(attrs)
+		offset, err := strconv.ParseInt(string(m[1]), 10, 64)
+		if err != nil || offset != lastBanner && !slices.Contains(skipped, offset) {
+			skipped = append(skipped, at+start)
+			continue
+		}
+		attrs, ok := attributes(b[used:start])
+		how := ""
+		if ok && attrs["clusterid"] == string(m[2]) && attrs["procid"] == string(m[3]) && attrs["completiondate"] == string(m[4]) {
+			how = ended(attrs)
+			if j, ok := jobOf(attrs, how); ok && how != "" {
+				jobs = append(jobs, j)
+			}
+		} else {
+			how = "cut"
+			if j, ok := jobOf(map[string]string{"clusterid": string(m[2]), "procid": string(m[3]), "completiondate": string(m[4])}, how); ok {
+				jobs = append(jobs, j)
+			}
+		}
 		switch how {
 		case "done":
 			done++
 		case "cut":
 			cut++
 		}
-		if how != "" {
-			if j, ok := jobOf(attrs, how); ok {
-				jobs = append(jobs, j)
-			}
-		}
-		used = at
+		used, lastBanner, skipped = pos, at+start, nil
 	}
-	return done, cut, used, jobs
+	return done, cut, used, lastBanner, jobs
 }
 
 // bannerOf is what tells a history file from another: a hash of its first
@@ -161,7 +208,7 @@ func count(b []byte) (done, cut, used int64, jobs []job) {
 // whole yet.
 func bannerOf(start []byte) string {
 	for line := range bytes.Lines(start) {
-		if isBanner(line) {
+		if bannerLine.Match(line) {
 			sum := sha256.Sum256(line)
 			return hex.EncodeToString(sum[:])
 		}
@@ -169,10 +216,11 @@ func bannerOf(start []byte) string {
 	return ""
 }
 
-// fileCounts are what was read of a history file: how far, the jobs done and
-// cut in it, and its banner.
+// fileCounts are what was read of a history file: how far, where the last
+// banner read starts, the jobs done and cut in it, and its banner.
 type fileCounts struct {
 	Read   int64  `json:"read"`
+	Last   int64  `json:"last"`
 	Done   int64  `json:"done"`
 	Cut    int64  `json:"cut"`
 	Banner string `json:"banner"`
@@ -194,7 +242,7 @@ func readCounted(path string) counted {
 		return counted{Files: map[string]fileCounts{}, Gone: []int64{0, 0}}
 	}
 	for _, f := range c.Files {
-		if min(f.Read, f.Done, f.Cut) < 0 {
+		if min(f.Read, f.Last, f.Done, f.Cut) < 0 || f.Last > f.Read {
 			return counted{Files: map[string]fileCounts{}, Gone: []int64{0, 0}}
 		}
 	}
@@ -218,9 +266,9 @@ func history(path, countedPath, kept string) (done, cut int64, jobs []job) {
 		if !ok {
 			continue
 		}
-		d, k, used, j := count(rest)
+		d, k, used, lastBanner, j := count(rest, seen.Read, seen.Last)
 		found = append(found, j...)
-		now := fileCounts{seen.Read + used, seen.Done + d, seen.Cut + k, ""}
+		now := fileCounts{seen.Read + used, lastBanner, seen.Done + d, seen.Cut + k, ""}
 		if now.Read != 0 {
 			now.Banner = banner
 		}
