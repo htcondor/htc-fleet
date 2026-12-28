@@ -372,7 +372,7 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 		}
 		out = append(out, "--entrypoint="+entrypoint)
 	}
-	local, err := w.local(image)
+	local, err := w.jobsImage(image)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +438,16 @@ func (w wrapper) local(image string) (string, error) {
 	}
 	name, err := localName(image)
 	return ours + name, err
+}
+
+// jobsImage is what the image a job names is called on this machine. A
+// user's name for an image is the starter's to look up and tag, not one that
+// a job may run from or download.
+func (w wrapper) jobsImage(image string) (string, error) {
+	if strings.HasPrefix(strings.ToLower(image), annotated) {
+		return "", refusef("a job may not name the image %.200q", image)
+	}
+	return w.local(image)
 }
 
 func localName(image string) (string, error) {

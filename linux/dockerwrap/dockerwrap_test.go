@@ -15,6 +15,7 @@
 package dockerwrap
 
 import (
+	"context"
 	"os"
 	"slices"
 	"strings"
@@ -278,6 +279,24 @@ func TestTheStarterOnlyGivesAnImageTheUsersNameForIt(t *testing.T) {
 		if out, err := w.translate([]string{"tag", pair[0], pair[1]}); err == nil {
 			t.Errorf("%q: %q", pair, out)
 		}
+	}
+}
+
+func TestAJobCannotNameAUsersNameForAnImage(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	for _, image := range []string{"htcondor.org/a_at_x/python:3.12", "htcondor.org/a_at_x/a/b@sha256:" + digest,
+		"HTCondor.org/a_at_x/python:3.12"} {
+		if why := refused(t, with(starter, []string{image})); !strings.Contains(why, "may not name") {
+			t.Errorf("%s: %s", image, why)
+		}
+		if code := testWrapper(settings, nil).pull(context.Background(), image); code == 0 {
+			t.Errorf("pulled %s", image)
+		}
+	}
+	// The starter still looks the user's name up, tags and removes it.
+	w := testWrapper(settings, nil)
+	if out, err := w.translate([]string{"images", "-q", "htcondor.org/a_at_x/python:3.12"}); err != nil || out[2] != "htcondor.org/a_at_x/python:3.12" {
+		t.Errorf("%q, %v", out, err)
 	}
 }
 

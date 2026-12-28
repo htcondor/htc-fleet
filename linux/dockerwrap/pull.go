@@ -34,7 +34,7 @@ var tagAndDigest = regexp.MustCompile(`:[^:/@]+@`)
 
 // pull downloads an image here and hands it to Docker.
 func (w wrapper) pull(ctx context.Context, image string) int {
-	name, err := w.local(image)
+	name, err := w.jobsImage(image)
 	if err != nil {
 		return report(err)
 	}

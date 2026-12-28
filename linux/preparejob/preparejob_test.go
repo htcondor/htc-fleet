@@ -128,7 +128,8 @@ func TestTheImage(t *testing.T) {
 
 func TestWhatIsNotTheNameOfAnImageIsRefused(t *testing.T) {
 	for _, value := range []string{`"--privileged"`, `"-v/:/x"`, `"a b"`, `"a\"\nWantDocker = False"`, `"a\nb"`, `"a/B"`, `""`,
-		`strcat("al","pine")`, "undefined", `"alpine" + "x"`, `"alpine:3.22" `, `"../x"`, `"a@sha256:12"`} {
+		`strcat("al","pine")`, "undefined", `"alpine" + "x"`, `"alpine:3.22" `, `"../x"`, `"a@sha256:12"`,
+		`"htcondor.org/a_at_x/python:3.12"`, `"docker://HTCondor.org/a_at_x/a@sha256:` + strings.Repeat("b", 64) + `"`} {
 		out := hookOut(t, []string{"JobUniverse = 5", "WantDocker = true", "DockerImage = " + value}, run{})
 		if _, ok := out["DockerImage"]; out["HookStatusCode"] != "1" || ok {
 			t.Errorf("%s: %q", value, out)

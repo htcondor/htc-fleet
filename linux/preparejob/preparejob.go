@@ -144,6 +144,10 @@ func imageOf(ad map[string]string) (string, error) {
 			if _, ok := htcep.ParseImage(m[1]); !ok {
 				return "", refusal{hold, "the container image is not the name of an image in a registry"}
 			}
+			// HTCondor's name for an image that a user's job ran in here
+			if strings.HasPrefix(strings.ToLower(m[1]), "htcondor.org/") {
+				return "", refusal{hold, "the container image is not the name of an image in a registry"}
+			}
 			return m[1], nil
 		}
 	}
