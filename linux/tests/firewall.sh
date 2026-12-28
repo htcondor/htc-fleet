@@ -134,6 +134,7 @@ resume_guard
 reaches() { ip netns exec job nc -z -w 1 "$1" "$2" 2>/dev/null; }
 if within 20 reaches 192.0.2.80 80; then pass "job to the internet, once the guard sees the router"; else fail "job to the internet through the new router"; fi
 grep -q '^Gateways = "203.0.113.253"$' /run/htc-ep/guard && pass "the report names the gateway" || fail "the report names the gateway: $(cat /run/htc-ep/guard)"
+grep -q '^NameServers = "[0-9.,]*"$' /run/htc-ep/guard && pass "the report names the name servers" || fail "the report names the name servers: $(cat /run/htc-ep/guard)"
 grep -q '198.51.100.0/24' /run/htc-ep/guard && pass "the report names the new network" || fail "the report names the new network"
 try "job to the old router" no job 203.0.113.254 80
 try "job to a neighbour on the new network" no job 198.51.100.50 80

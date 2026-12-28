@@ -474,8 +474,8 @@ line, each with the hash of the one before. Older files are compressed.
   exceptions are reached wherever they are: the pool on port 9618 at any
   address, the zone's networks, and the zone's hosts at public addresses or
   in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. The name servers are reached on port 53
-  through the interface of one of the host's gateways (described next), or
-  at one of the host's own addresses, such as a dnsmasq on the LAN address
+  through one of the host's gateways (described next), directly on the
+  network of a gateway's interface, or at one of the host's own addresses, such as a dnsmasq on the LAN address
   or WSL's 10.255.255.254; nothing else of the host is. A VPN is
   recognised by its interface: a point-to-point one, or a tun or tap
   (ZeroTier, OpenVPN), WireGuard, GRE or other tunnel. IPsec by policy is

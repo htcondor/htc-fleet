@@ -50,3 +50,20 @@ func TestTheGuardsReport(t *testing.T) {
 		}
 	}
 }
+
+func TestTheGuardsReportOfNameServers(t *testing.T) {
+	report := "Time = 95\nBlockedNets = \"10.0.0.0/8\"\nGateways = \"203.0.113.254\"\nNameServers = \"192.168.1.1,9.9.9.9\"\n"
+	if !nameServerIn(report, 100) {
+		t.Error("name servers")
+	}
+	for _, r := range []string{
+		strings.Replace(report, `"192.168.1.1,9.9.9.9"`, `""`, 1),
+		"Time = 95\nBlockedNets = \"10.0.0.0/8\"\nGateways = \"203.0.113.254\"\n",
+		strings.Replace(report, "Time = 95", "Time = 80", 1),
+		"",
+	} {
+		if nameServerIn(r, 100) {
+			t.Errorf("%q", r)
+		}
+	}
+}

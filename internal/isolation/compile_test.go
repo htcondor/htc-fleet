@@ -156,7 +156,7 @@ func TestNothingToReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "bare.nft", Text(r))
-	if len(r.Sets) != 4 {
+	if len(r.Sets) != 6 {
 		t.Errorf("sets: %v", r.Sets)
 	}
 }
@@ -367,8 +367,9 @@ func TestGatewaysOnBridges(t *testing.T) {
 }
 
 // TestResolversWayOut: the name servers are reached on port 53 only through
-// the gateways' interfaces, and, at the host's own addresses, from the
-// zones' bridges; neither without a gateway of the family.
+// a gateway, or directly on a gateway's interface, and, at the host's own
+// addresses, from the zones' bridges; neither without a gateway of the
+// family.
 func TestResolversWayOut(t *testing.T) {
 	spec := sparkSpec()
 	spec.Network.Gateways = append(spec.Network.Gateways, Gateway{"eth1", addr("198.51.100.254")})
@@ -383,7 +384,7 @@ func TestResolversWayOut(t *testing.T) {
 			if rule.DAddr != "reach_jobs_1" && rule.DAddr6 != "reach6_jobs_1" {
 				continue
 			}
-			what := fmt.Sprintf("%s %s %s%s %s", c.Name, rule.IIf, rule.OIf, rule.DAddr+rule.DAddr6, rule.Port)
+			what := fmt.Sprintf("%s %s %s %s %s", c.Name, rule.IIf, rule.DAddr+rule.DAddr6, rule.Port, rule.IfNexthop+rule.IfNexthop6)
 			if c.Name == chainInput {
 				local = append(local, what)
 			} else {
@@ -391,11 +392,17 @@ func TestResolversWayOut(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"reach_jobs  eth1reach_jobs_1 53/tcp", "reach_jobs  lan0reach_jobs_1 53/tcp",
-		"reach_jobs  eth1reach_jobs_1 53/udp", "reach_jobs  lan0reach_jobs_1 53/udp"}; !slices.Equal(out, want) {
+	if want := []string{"reach_jobs  reach_jobs_1 53/tcp resolvers", "reach_jobs  reach_jobs_1 53/udp resolvers"}; !slices.Equal(out, want) {
 		t.Errorf("the name servers' rules: %q, want %q", out, want)
 	}
-	if want := []string{"input chtc-jobs0 reach_jobs_1 53/tcp", "input chtc-jobs0 reach_jobs_1 53/udp"}; !slices.Equal(local, want) {
+	if hops := reachSet(r, setResolvers).Gateways; !slices.Equal(hops, []Gateway{{"eth1", addr("198.51.100.254")}, {"eth1", addr("203.0.113.53")},
+		{"lan0", addr("203.0.113.53")}, {"lan0", addr("203.0.113.254")}}) {
+		t.Errorf("the next hops to the name servers: %v", hops)
+	}
+	if hops := reachSet(r, setResolvers6).Gateways; len(hops) != 0 {
+		t.Errorf("the next hops to the name servers over IPv6, without a gateway: %v", hops)
+	}
+	if want := []string{"input chtc-jobs0 reach_jobs_1 53/tcp ", "input chtc-jobs0 reach_jobs_1 53/udp "}; !slices.Equal(local, want) {
 		t.Errorf("the name servers on the host: %q, want %q", local, want)
 	}
 	input := r.Chains[len(r.Chains)-1].Rules

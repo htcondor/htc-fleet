@@ -75,6 +75,26 @@ func global(a netip.Addr) bool {
 	return unicast6.Contains(a) && (!in(private6, a) || in(public6, a))
 }
 
+// toIPv4 are the IPv4 addresses that an IPv6 address leads to: the one
+// mapped into it, or the one after a NAT64 prefix, or, in a local NAT64
+// prefix, each that a prefix of a length from /48 to /96 places there. An
+// IPv4 address or another IPv6 address leads to none.
+func toIPv4(a netip.Addr) []netip.Addr {
+	switch {
+	case a.Is4In6():
+		return []netip.Addr{a.Unmap()}
+	case nat64.Contains(a):
+		return []netip.Addr{embedded(a, 96)}
+	case nat64Local.Contains(a):
+		var out []netip.Addr
+		for _, length := range []int{48, 56, 64, 96} {
+			out = append(out, embedded(a, length))
+		}
+		return out
+	}
+	return nil
+}
+
 // embedded is the IPv4 address within an IPv6 address after a NAT64 prefix
 // of a length, as RFC 6052 places it: after the prefix, skipping bits 64 to
 // 71.

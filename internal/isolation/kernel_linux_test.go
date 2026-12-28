@@ -715,6 +715,11 @@ func TestKernel(t *testing.T) {
 			w.try("job to the host's name server, DNS", true, "job", a, 53)
 			w.try("job to the host's name server, anything else", false, "job", a, 80)
 		}
+		// One through the default gateway, and one through a router that is
+		// not a gateway
+		reload(t, "name servers beyond the LAN", func(c *config) { c.resolvers = "nameserver 2001:db8:ff::80\nnameserver 2001:db8:ee::80\n" })
+		w.try("job to a name server through the gateway, DNS", true, "job", "2001:db8:ff::80", 53)
+		w.try("job to a name server through another router, DNS", false, "job", "2001:db8:ee::80", 53)
 	})
 	t.Run("allowed and blocked networks", func(t *testing.T) {
 		w.t = t
@@ -1180,7 +1185,7 @@ func withoutIPv6Rules(t *testing.T, w *world, host int) {
 	}{
 		{"ip6 daddr @blocked6", func(r Rule) bool { return r.DAddr6 == setBlocked6 }, false, "job", "64:ff9b::a01:203", 80, false},
 		{"oifname . ip6 daddr @gateways6", func(r Rule) bool { return r.IfDAddr6 == setGateways6 }, false, "job", "2001:db8:1::fe", 80, false},
-		{"oifname . rt ip6 nexthop @gateways6", func(r Rule) bool { return r.IfNexthop6 != "" }, false, "job", "2001:db8:ff::80", 80, true},
+		{"oifname . rt ip6 nexthop @gateways6", func(r Rule) bool { return r.IfNexthop6 == setGateways6 }, false, "job", "2001:db8:ff::80", 80, true},
 		{"nd-neighbor-solicit", func(r Rule) bool { return r.ND == NDSolicit }, true, "job", "2001:db8:ff::80", 80, true},
 		{"nd-neighbor-advert", func(r Rule) bool { return r.ND == NDAdvert }, true, "host", "fd00:30::2", 80, true},
 		{"the pool", func(r Rule) bool { return r.DAddr6 == "reach6_ep_2" }, false, "ep", "2001:db8:1::50", 9618, true},

@@ -982,8 +982,22 @@ func TestWithoutAUsableDefaultRouteThereIsNoGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, text := windowsRules(t, w)
-	if len(s.Nexthops) != 0 || strings.Contains(text, `"lan0" . 172.28.0.1`) || !strings.Contains(text, "tcp dport 9618 accept") {
+	if len(s.Nexthops) != 0 || len(s.Gateways) != 0 || strings.Contains(text, `"lan0" . 172.28.0.1`) || !strings.Contains(text, "tcp dport 9618 accept") {
 		t.Error(text)
+	}
+}
+
+func TestTheNameServersThatJobsReach(t *testing.T) {
+	s := &State{Resolvers: addrs("10.8.0.53", "100.100.100.100", "192.168.1.1", "9.9.9.9")}
+	s.Tunnelled = []netip.Prefix{netip.MustParsePrefix("10.8.0.0/24"), netip.MustParsePrefix("100.100.100.100/32")}
+	if got := s.NameServers(); got != nil {
+		t.Errorf("without a way out: %v", got)
+	}
+	s.Nexthops = []Nexthop{{"lan0", netip.MustParseAddr("192.168.1.1")}}
+	equal(t, texts(s.NameServers()), []string{"192.168.1.1", "9.9.9.9"})
+	s.Resolvers = addrs("100.100.100.100")
+	if got := s.NameServers(); got != nil {
+		t.Errorf("only through a tunnel: %v", got)
 	}
 }
 
