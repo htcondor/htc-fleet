@@ -379,7 +379,6 @@ func mustOpen(t *testing.T, image []byte) *squashfs.Reader {
 	return fs
 }
 
-
 // TestRoom: the least the layer can be is known before the file system is
 // listed, and its size before anything is written; a disk without room
 // stops the conversion at either.

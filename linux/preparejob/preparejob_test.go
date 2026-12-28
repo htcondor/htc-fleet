@@ -174,7 +174,7 @@ func TestSIFImages(t *testing.T) {
 	job := []string{"JobUniverse = 5", "WantContainer = true", "WantSIF = true", `Cmd = "/bin/hostname"`, "TransferExecutable = false"}
 	local, _ := sifimage.FileName("x.sif", hello)
 	remote, _ := sifimage.URLName("/ospool/x.sif", "md5-"+strings.Repeat("0a1b2c3d", 4))
-	objects := map[string]sifimage.Object{"/ospool/x.sif": {Path: "/ospool/x.sif", Size: 6, Checksum: "md5-"+strings.Repeat("0a1b2c3d", 4)}}
+	objects := map[string]sifimage.Object{"/ospool/x.sif": {Path: "/ospool/x.sif", Size: 6, Checksum: "md5-" + strings.Repeat("0a1b2c3d", 4)}}
 	for _, c := range []struct {
 		image, want, code string
 	}{

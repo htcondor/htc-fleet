@@ -53,9 +53,9 @@ const (
 	maxIDs       = 1 << 16
 	maxFragments = 1 << 24
 	// maxMeta is how many decompressed metadata blocks are kept, 64 MiB.
-	maxMeta = 1 << 13
-	flagNoFrags   = 0x0010
-	flagCompOpts  = 0x0400
+	maxMeta      = 1 << 13
+	flagNoFrags  = 0x0010
+	flagCompOpts = 0x0400
 )
 
 var compNames = map[uint16]string{compGzip: "gzip", compLZMA: "lzma", compLZO: "lzo", compXZ: "xz", compLZ4: "lz4", compZstd: "zstd"}
