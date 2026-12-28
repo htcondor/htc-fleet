@@ -119,6 +119,14 @@ func (w wrapper) main(args []string) int {
 			return report(failure("docker pull names no image"))
 		}
 		return w.pull(ctx, rest[len(rest)-1])
+	case "images":
+		if slices.Equal(rest, []string{"--format", listFormat}) {
+			return w.list(context.Background())
+		}
+	case "rmi":
+		if len(rest) == 1 && rest[0] != w.setting["IMAGE"] {
+			return w.remove(context.Background(), rest[0])
+		}
 	}
 	if args, err = w.translate(args); err != nil {
 		return report(err)
@@ -160,9 +168,9 @@ func (w wrapper) create(args []string) int {
 	return run(out[1:])
 }
 
-// translate is a command other than create and pull as Docker gets it: with
-// the names that images have on this machine, or as it is if it changes
-// nothing.
+// translate is a command that main does not carry out itself as Docker
+// gets it: with the names that images have on this machine, or as it is if
+// it changes nothing.
 func (w wrapper) translate(args []string) ([]string, error) {
 	command, rest := "", []string(nil)
 	if len(args) > 0 {
@@ -183,9 +191,6 @@ func (w wrapper) translate(args []string) ([]string, error) {
 		}
 		to, err := w.local(rest[1])
 		return []string{"tag", from, to}, err
-	case command == "rmi" && len(rest) == 1 && rest[0] != w.setting["IMAGE"]:
-		name, err := w.local(rest[0])
-		return []string{"rmi", name}, err
 	case command == "images" && len(rest) == 2 && rest[0] == "-q":
 		name, err := w.local(rest[1])
 		return []string{"images", "-q", name}, err
@@ -195,6 +200,7 @@ func (w wrapper) translate(args []string) ([]string, error) {
 	case len(args) >= 3 && args[0] == "container" && args[1] == "prune" && args[2] == "-f":
 		ctx := context.Background()
 		logResults(ctx, leftBehind(ctx))
+		w.removeUnnamed(ctx)
 		return append(slices.Clone(args), "--filter=label="+label), nil // the owner may use HTCondor too
 	case command == "rm":
 		var named []string
