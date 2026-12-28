@@ -316,6 +316,16 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		close(leave)
 	}()
 	defer dumpOnUSR1(a.DumpGoroutines)()
+	// The agent asks for this when its engine is stuck, and Run would not
+	// return. Containers keep running, and their streams are handed over.
+	go func() {
+		x := <-a.Exits()
+		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
+			slog.Warn("could not keep the streams of jobs' containers for the next run", "error", err)
+		}
+		slog.Error("htc-zygote ends to start again", "why", x.Why, "status", x.Code)
+		os.Exit(x.Code)
+	}()
 	if err := started(); err != nil {
 		return err
 	}

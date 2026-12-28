@@ -217,9 +217,10 @@ func TestDumpParts(t *testing.T) {
 }
 
 // A stop that hangs, whatever its context, is named in the agent's log with
-// the goroutines, and the service has all of it.
+// the goroutines, and the service has all of it. Alone, so that the
+// goroutines of other tests do not push the stop's out of the dump.
 func TestStuckStopShipsGoroutines(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorldAlone(t, func(t *testing.T, w *world) {
 		w.want(sample("1"))
 		w.start(0)
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
@@ -270,9 +271,9 @@ func sentLine(lines []string, text string) string {
 }
 
 // A loop that is stuck in a call to Docker that ignores its context is
-// reported to the service until it moves again.
+// reported to the service until it moves again. Alone, as above.
 func TestStuckLoopIsReported(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
+	inWorldAlone(t, func(t *testing.T, w *world) {
 		w.want(sample("1"))
 		w.start(0)
 		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
@@ -309,5 +310,87 @@ func TestDumpGoroutines(t *testing.T) {
 			sent := strings.Join(w.sentLogs(agentSource), "\n")
 			return strings.Contains(sent, "level=INFO msg=goroutines why=SIGUSR1") && strings.Contains(sent, "(*engine).run")
 		})
+	})
+}
+
+// A loop stuck for restartAfter has the agent end to start again: the
+// goroutines, once, and why are in the log that the service has, the audit
+// trail says so, and the containers and their jobs keep running.
+func TestStuckLoopRestarts(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		hang := make(chan struct{})
+		w.docker.mu.Lock()
+		w.docker.networksHang = hang
+		w.docker.mu.Unlock()
+		began := time.Now()
+		var x Exit
+		select {
+		case x = <-w.agent.Exits():
+		case <-time.After(restartAfter + 2*time.Minute):
+			t.Fatal("no restart")
+		}
+		if took := time.Since(began); x.Code != ExitStuck || took < restartAfter || !strings.Contains(x.Why, "stuck while "+phaseStep) {
+			t.Errorf("exit %+v after %s", x, took)
+		}
+		sent := strings.Join(w.sentLogs(agentSource), "\n")
+		if !strings.Contains(sent, `level=ERROR msg="restarting htc-zygote, as its engine's loop is stuck"`) || dumps(sent) != 1 {
+			t.Errorf("not sent before the end, or not one dump:\n%s", sent)
+		}
+		w.recorded("agent.restarted agent its engine's loop was stuck while " + phaseStep)
+
+		// As systemd starts it again.
+		w.docker.mu.Lock()
+		w.docker.networksHang = nil
+		w.docker.mu.Unlock()
+		close(hang)
+		w.kill()
+		w.start(0)
+		time.Sleep(time.Minute)
+		w.docker.mu.Lock()
+		if w.docker.running("ep") == nil || w.docker.jobs() != 1 {
+			t.Errorf("the restart stopped ep or its job: %s", strings.Join(w.docker.log, ", "))
+		}
+		w.docker.mu.Unlock()
+		w.notRecorded("jobs.held", "jobs.stopped")
+	})
+}
+
+// A start after the agent restarted itself does not count toward the trial
+// of a release; the next does.
+func TestRestartIsExcusedFromTheTrial(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.end()
+		st, err := openStore(w.cfg.stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.update(func(s *State) { s.Trial = &Trial{Key: planKey(s.Desired)} }); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.update(excuseStart); err != nil {
+			t.Fatal(err)
+		}
+		trial := func() Trial {
+			w.t.Helper()
+			s := w.agent.store.get()
+			if s.Trial == nil {
+				t.Fatal("no trial")
+			}
+			return *s.Trial
+		}
+		w.start(0)
+		synctest.Wait()
+		if tr := trial(); tr.Starts != 0 || tr.Excused != 0 {
+			t.Errorf("after the restart: %+v", tr)
+		}
+		w.end()
+		w.start(0)
+		synctest.Wait()
+		if tr := trial(); tr.Starts != 1 {
+			t.Errorf("after the next start: %+v", tr)
+		}
 	})
 }

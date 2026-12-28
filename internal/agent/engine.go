@@ -328,6 +328,15 @@ func (e *engine) countStart() {
 	if s.Trial == nil {
 		return
 	}
+	if s.Trial.Excused > 0 {
+		e.log.Info("this start does not count toward the trial of the release: the agent restarted itself")
+		e.save(func(s *State) {
+			t := *s.Trial
+			t.Excused--
+			s.Trial = &t
+		})
+		return
+	}
 	e.save(func(s *State) {
 		t := *s.Trial
 		t.Starts++

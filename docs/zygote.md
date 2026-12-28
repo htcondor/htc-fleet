@@ -248,6 +248,7 @@ Always: this cannot be turned off. The events are:
 | `key.created`, `host.enrolled`, `host.revoked` | The machine's key, and its standing with the service |
 | `host.awaiting`, `host.not_approved` | Its owner accepted it and staff have yet to approve it, or did not (`refused` or `lapsed`) |
 | `agent.started`, `agent.stopped` | With the version |
+| `agent.restarted` | The agent ended to start again, with why: its engine was stuck |
 | `config.changed`, `config.refused` | The knobs of the settings that changed, such as `ZYGOTE_ALLOW_GPUS`, not their values |
 | `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |
 | `instructions.received` | Release and update by digest, and the names of changed values |
@@ -517,6 +518,7 @@ the owner resumes. The release's epoch counts only once it is good.
 | Agent crashes 3 times in 10 minutes, in one boot | The components that run jobs and the jobs' containers stop: on Linux at once, through `htc-zygote stop-jobs`, which systemd runs after each crash; on a Mac at the next start. They start again once the agent has run 5 minutes and the isolation is in place. An update on trial does not count, nor does a stop, a reload, an update or a refusal of the settings |
 | The program itself cannot run, so neither can `stop-jobs` | Containers go on, and the rules in the kernel stay as they are |
 | A job of the agent runs a minute past its limit, or the agent makes no progress for 5 minutes | The agent logs the stacks of its goroutines, at most every 30 minutes. While it makes no progress, the machine's page says so. `sudo systemctl kill -s USR1 htc-zygote`, or on a Mac `sudo launchctl kill SIGUSR1 system/edu.wisc.chtc.htc-zygote`, asks for the stacks at any time; the agent goes on |
+| The agent makes no progress for 15 minutes | It ends with status 70 and starts again; containers keep running. The end counts toward the crashes above, and not toward the trial of a release |
 | A part of the agent panics | That part fails as it would on an error and starts again; the panic and its stack go to the service at most every 5 minutes |
 | Isolation process fails | The rules stay; it starts again; nothing isolated starts meanwhile |
 | Component exits | Its jobs are removed; it starts again after 5 seconds, then 10, up to 5 minutes |

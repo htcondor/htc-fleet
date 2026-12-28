@@ -22,6 +22,11 @@ const (
 	// the slowest work of a step, looking at Docker and removing what jobs
 	// left behind, ends within its own timeouts of 20 and 30 seconds.
 	stallAfter = 5 * time.Minute
+	// restartAfter is how long the loop may stay stuck before the agent
+	// restarts itself. Restarts so far apart never make crashLimit in
+	// crashWindow by themselves, and people have 10 minutes to look at the
+	// problem first.
+	restartAfter = 3 * stallAfter
 	// watchEvery is how often the watchdog looks.
 	watchEvery = 15 * time.Second
 	// dumpPause is the least time between two dumps of the goroutines that
@@ -42,6 +47,9 @@ type watchdog struct {
 	log *slog.Logger
 	// told is called when the problem comes or goes.
 	told func()
+	// restart is called, once, when the loop has been stuck for
+	// restartAfter, after the goroutines are in the log. It does not return.
+	restart func(why string)
 
 	mu    sync.Mutex
 	jobs  map[*job]struct{}
@@ -53,6 +61,8 @@ type watchdog struct {
 	problem string
 	dumped  time.Time // the last dump that the watchdog made by itself
 	dumps   int       // counts dumps, to tell their lines apart
+	// restarting is set once restart has been called.
+	restarting bool
 }
 
 // job is work that engine.start runs on the side.
@@ -72,7 +82,7 @@ const (
 )
 
 func newWatchdog(log *slog.Logger) *watchdog {
-	return &watchdog{log: log, told: func() {}, jobs: map[*job]struct{}{}}
+	return &watchdog{log: log, told: func() {}, restart: func(string) {}, jobs: map[*job]struct{}{}}
 }
 
 // begin notes that a job starts.
@@ -157,6 +167,13 @@ func (d *watchdog) look() {
 	}
 	last := d.dumped
 	dump := (len(late) > 0 || stalled) && (last.IsZero() || now.Sub(last) >= dumpPause)
+	restart := !d.stuck.IsZero() && !d.restarting && now.Sub(since) >= restartAfter
+	if restart {
+		d.restarting = true
+		// The goroutines of this stall are in the log, unless the last dump
+		// was before it began.
+		dump = dump || !last.After(since)
+	}
 	if dump {
 		d.dumped = now
 	}
@@ -172,11 +189,21 @@ func (d *watchdog) look() {
 		why = append(why, "the engine's loop is stuck while "+phase)
 		d.told()
 	}
+	if restart {
+		why = append(why, "the engine's loop has been stuck while "+phase+" for "+now.Sub(since).Round(time.Second).String())
+	}
 	switch {
+	case dump && restart:
+		d.dump(slog.LevelError, strings.Join(why, "; "))
 	case dump:
 		d.dump(slog.LevelWarn, strings.Join(why, "; "))
-	case len(why) > 0:
+	case len(why) > 0 && !restart:
 		d.log.Warn("the goroutines are not written again so soon", "last", last, "next_after", last.Add(dumpPause))
+	}
+	if restart {
+		d.log.Error("restarting htc-zygote, as its engine's loop is stuck", "while", phase, "since", since,
+			"for", now.Sub(since).Round(time.Second))
+		d.restart(fmt.Sprintf("its engine's loop was stuck while %s for %s", phase, now.Sub(since).Round(time.Second)))
 	}
 }
 

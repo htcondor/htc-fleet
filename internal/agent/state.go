@@ -176,6 +176,9 @@ func (w *Awaiting) lapsed() bool { return !w.Until.IsZero() && !time.Now().Befor
 type Trial struct {
 	Key    string `json:"key"`
 	Starts int    `json:"starts"` // times this program started during the trial
+	// Excused counts the next starts that do not count: this program
+	// restarted itself, as its engine was stuck.
+	Excused int `json:"excused,omitempty"`
 }
 
 // Failed is a release that was given up on. It is not tried again until the

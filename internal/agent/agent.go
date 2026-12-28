@@ -51,6 +51,7 @@ type Agent struct {
 	// agent starts again.
 	settings *api.Settings
 
+	exits    chan Exit     // the program is to end at once
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
 	problems chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
@@ -158,7 +159,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	hidden := &secrets{}
 	a := &Agent{
 		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(), metered: opts.metered,
-		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
+		exits: make(chan Exit, 1), kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	if a.metered == nil {
 		a.metered = cfg.defaultMetered()
@@ -239,6 +240,7 @@ func (a *Agent) build(opts Options) error {
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
 	a.engine.dog.told = func() { notify(a.problems) }
+	a.engine.dog.restart = a.restartStuck
 	a.measure(a.log)
 	a.engine.iso.uptime = opts.Clock
 	switch {
