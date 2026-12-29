@@ -15,17 +15,22 @@ when it started and ended, and whether it was done or cut; nothing of who ran
 it or what it ran. JobsBlockedBy and JobsReason say why no job
 may start: what owner-probe says, of the categories that decide the machine's
 state; that owner-probe has yet to run; or that the startd has yet to start or
-does not answer.
+does not answer. When the central manager's name, CONDOR_HOST, has not resolved
+in this container twice in a row, they say that first, as a fault, with the name
+servers that this container asks and those the guard lets it reach.
 """
 
 import glob
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -47,6 +52,11 @@ LIST = 10  # jobs that the report lists at most
 ROOM = 3500  # bytes that the report takes at most: htc-zygote refuses 4096
 TEXT = 128  # bytes of an access point's name or a project's at most
 LIMIT = 12  # seconds that the report may take
+RESOLVE = 5  # seconds that a lookup of the central manager may take
+# How many reports in a row the central manager's name has not resolved in
+MISSED = os.path.join(cs.LOCAL, "names-missed")
+MISSES = 2  # reports in a row before the machine has a problem
+RESOLV_CONF = "/etc/resolv.conf"
 
 
 _DEADLINE = [time.monotonic() + LIMIT]
@@ -306,9 +316,135 @@ def last(new, path=ENDED):
     return out
 
 
+def host_name(value):
+    """The name of the host in a value of CONDOR_HOST, or "" if it names none: an
+    address, or nothing."""
+    words = value.replace(",", " ").split()
+    host = words[0].strip("<>") if words else ""
+    if host.startswith("["):
+        return ""
+    host = host.split("?")[0].rsplit(":", 1)[0] if host.count(":") == 1 else host
+    try:
+        ipaddress.ip_address(host)
+        return ""
+    except ValueError:
+        return host
+
+
+def central_manager():
+    """The name of the central manager, CONDOR_HOST, or "" if it is not known or is
+    an address."""
+    try:
+        out = subprocess.run(["condor_config_val", "CONDOR_HOST"], capture_output=True, text=True, timeout=left(),
+                             check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return host_name(out.strip())
+
+
+def resolve(name, wait):
+    """Why a name did not resolve in wait seconds, or "" if it did."""
+    found = {}
+
+    def run():
+        try:
+            found["addresses"] = socket.getaddrinfo(name, None, 0, socket.SOCK_STREAM)
+        except (OSError, UnicodeError) as e:
+            found["error"] = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(wait)
+    if worker.is_alive():
+        return f"did not resolve in {wait:g} s"
+    if "error" in found:
+        return f"did not resolve: {found['error']}"
+    return "" if found.get("addresses") else "has no address"
+
+
+def name_servers(path=RESOLV_CONF):
+    """The name servers that this container asks, for people: as /etc/resolv.conf
+    lists them, and where Docker's own name server sends lookups, if it says."""
+    servers, sent = [], ""
+    for line in (cs.read(path) or "").splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0] == "nameserver":
+            servers.append(words[1])
+        elif line.startswith("# ExtServers:"):
+            sent = line[len("# ExtServers:"):].strip().strip("[]")
+    text = f"this container asks {', '.join(servers) or 'no name server'}"
+    return text + (f", which sends lookups to {sent}" if sent else "")
+
+
+def guard_name_servers():
+    """What the guard says of the name servers that the containers may reach, for
+    people, or "" if it does not say."""
+    found = dict(re.findall(r'^(NameServers|RefusedNameServers) = "([^"\n]*)"$', cs.read(cs.GUARD_REPORT) or "", re.M))
+    if "NameServers" not in found:
+        return ""
+    text = f"the guard lets it reach {found['NameServers'].replace(',', ', ') or 'no name server'}"
+    refused = found.get("RefusedNameServers", "")
+    return text + (f" and refuses {refused.replace(',', ', ')}, this machine's own" if refused else "")
+
+
+def names():
+    """Why names do not resolve here, or "" if the central manager's does or is not
+    known. A lookup that cannot be given at least a second is not tried."""
+    name = central_manager()
+    wait = min(RESOLVE, left())
+    if not name or wait < 1:
+        return ""
+    why = resolve(name, wait)
+    if not why:
+        return ""
+    return "; ".join(t for t in (f"names do not resolve: the central manager {name} {why}", name_servers(), guard_name_servers()) if t)
+
+
+def missed(why):
+    """How many reports in a row names have not resolved in, this one included."""
+    try:
+        was = int(cs.read(MISSED) or "0")
+    except ValueError:
+        was = 0
+    now = was + 1 if why else 0
+    if now != was:
+        try:
+            with open(MISSED + ".new", "w") as f:
+                f.write(f"{now}\n")
+            os.replace(MISSED + ".new", MISSED)
+        except OSError:
+            pass
+    return now
+
+
+def with_names(out, why):
+    """The values of the report, with why names do not resolve first if they do not.
+    Other categories that rank with it stay, and their reason follows."""
+    if not why:
+        return out
+    blocked = [c.strip() for c in out.get("JobsBlockedBy", "").split(",") if c.strip()]
+    same = [c for c in blocked if cs.BLOCKED_RANK.get(c) == cs.BLOCKED_RANK["fault"] and c != "fault"]
+    reason = out.get("JobsReason", "")
+    return out | {"JobsBlockedBy": ", ".join(["fault", *same]),
+                  "JobsReason": f"{why}; {reason}" if same and reason else why}
+
+
 def report():
-    """The values of the report, from wherever they are known."""
+    """The values of the report, from wherever they are known. The central manager
+    is looked up meanwhile."""
     _DEADLINE[0] = time.monotonic() + LIMIT
+    found = {}
+    worker = threading.Thread(target=lambda: found.update(why=names()), daemon=True)
+    worker.start()
+    out = known()
+    worker.join(left())
+    if "why" not in found:
+        return out
+    return with_names(out, found["why"]) if missed(found["why"]) >= MISSES else out
+
+
+def known():
+    """The values of the report, but for whether names resolve."""
     out = dict(zip(("JobsDone", "JobsCut", "Jobs"), history()))
     if "ReadyDaemons" not in (cs.read(os.path.join(cs.LOCAL, "detected.conf")) or ""):
         out["BytesIn"], out["BytesOut"] = moved([])

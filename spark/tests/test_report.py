@@ -2,8 +2,10 @@
 Run: python3 -m unittest discover tests"""
 import json
 import os
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -48,7 +50,7 @@ class Report(unittest.TestCase):
     def report(self, slots=None, daemon=(), detected=READY, waiting=""):
         with mock.patch.object(cs, "read", side_effect=files(detected)), mock.patch.object(cs, "vpn_waiting", return_value=waiting), \
                 mock.patch.object(subprocess, "run", side_effect=run_with(slots, daemon if isinstance(daemon, str) else list(daemon))), \
-                mock.patch.object(report, "history", return_value=(3, 1, [])):
+                mock.patch.object(report, "history", return_value=(3, 1, [])), mock.patch.object(report, "names", return_value=""):
             return report.report()
 
     def test_what_jobs_have(self):
@@ -158,6 +160,117 @@ DRAINED = ad(5, BadputCausedByDraining="true")
 STARTER_KILLED = ad(6, StarterExitStatus=9, JobDuration=None)
 UNFINISHED = ad(7, JobDuration=None)  # an ExitCode from an earlier run, but this one did not end
 NEVER_RAN = ad(8, JobPid=None, JobDuration=None, ExitCode=None, JobStatus=3)
+
+
+WHY = "names do not resolve: the central manager cm.example.org did not resolve in 5 s"
+
+
+class Names(unittest.TestCase):
+    """Whether the central manager's name resolves in the execution point's container."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for name, value in (("MISSED", os.path.join(self.dir.name, "names-missed")), ("history", lambda: (0, 0, []))):
+            patch = mock.patch.object(report, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def report(self, why, known):
+        with mock.patch.object(report, "names", return_value=why), mock.patch.object(report, "known", return_value=dict(known)):
+            return report.report()
+
+    def test_the_host_of_condor_host(self):
+        for value, want in (("cm.example.org", "cm.example.org"), ("cm.example.org:9618", "cm.example.org"),
+                            ("cm.example.org, cm2.example.org", "cm.example.org"), ("<cm.example.org:9618?sock=c>", "cm.example.org"),
+                            ("192.0.2.9", ""), ("192.0.2.9:9618", ""), ("<192.0.2.9:9618?addrs=x>", ""), ("[2001:db8::1]:9618", ""),
+                            ("2001:db8::1", ""), ("", "")):
+            self.assertEqual(report.host_name(value), want, value)
+
+    def test_a_lookup(self):
+        with mock.patch.object(socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("192.0.2.9", 0))]):
+            self.assertEqual(report.resolve("cm.example.org", 5), "")
+        with mock.patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(-3, "Temporary failure in name resolution")):
+            self.assertEqual(report.resolve("cm.example.org", 5), "did not resolve: Temporary failure in name resolution")
+        with mock.patch.object(socket, "getaddrinfo", return_value=[]):
+            self.assertEqual(report.resolve("cm.example.org", 5), "has no address")
+
+    def test_a_lookup_that_hangs_is_given_up(self):
+        hung = threading.Event()
+        self.addCleanup(hung.set)
+        with mock.patch.object(socket, "getaddrinfo", side_effect=lambda *_: hung.wait()):
+            start = report.time.monotonic()
+            self.assertEqual(report.resolve("cm.example.org", 0.2), "did not resolve in 0.2 s")
+            self.assertLess(report.time.monotonic() - start, 2)
+
+    def test_what_is_said_of_the_name_servers(self):
+        docker = "nameserver 127.0.0.11\nsearch example.org\noptions ndots:0\n\n# ExtServers: [10.255.255.254]\n"
+        guard = 'Time = 1\nBlockedNets = "10.0.0.0/8"\nNameServers = ""\nRefusedNameServers = "10.255.255.254"\n'
+        texts = {report.RESOLV_CONF: docker, report.cs.GUARD_REPORT: guard}
+        with mock.patch.object(report, "central_manager", return_value="cm.example.org"), \
+                mock.patch.object(report, "resolve", return_value="did not resolve in 5 s"), \
+                mock.patch.object(report.cs, "read", side_effect=texts.get):
+            report._DEADLINE[0] = report.time.monotonic() + report.LIMIT  # pylint: disable=protected-access
+            self.assertEqual(report.names(), WHY + "; this container asks 127.0.0.11, which sends lookups to 10.255.255.254; "
+                             "the guard lets it reach no name server and refuses 10.255.255.254, this machine's own")
+            texts[report.RESOLV_CONF] = "nameserver 192.0.2.53\n"
+            texts[report.cs.GUARD_REPORT] = 'NameServers = "192.0.2.53,192.0.2.54"\nRefusedNameServers = ""\n'
+            self.assertTrue(report.names().endswith("; this container asks 192.0.2.53; the guard lets it reach 192.0.2.53, 192.0.2.54"))
+            texts[report.cs.GUARD_REPORT] = 'BlockedNets = "10.0.0.0/8"\n'   # htc-zygote's own guard, which does not say
+            del texts[report.RESOLV_CONF]
+            self.assertTrue(report.names().endswith("; this container asks no name server"), report.names())
+        with mock.patch.object(report, "central_manager", return_value=""), mock.patch.object(report, "resolve") as resolve:
+            self.assertEqual(report.names(), "")
+            resolve.assert_not_called()
+
+    def test_nothing_is_said_when_the_name_resolves(self):
+        with mock.patch.object(report, "central_manager", return_value="cm.example.org"), \
+                mock.patch.object(report, "resolve", return_value=""):
+            report._DEADLINE[0] = report.time.monotonic() + report.LIMIT  # pylint: disable=protected-access
+            self.assertEqual(report.names(), "")
+
+    def test_the_lookup_fits_in_what_is_left_of_the_report(self):
+        report._DEADLINE[0] = report.time.monotonic() + 3  # pylint: disable=protected-access
+        with mock.patch.object(report, "central_manager", return_value="cm.example.org"), \
+                mock.patch.object(report, "resolve", return_value="") as resolve:
+            report.names()
+        self.assertLessEqual(resolve.call_args.args[1], 3)
+        report._DEADLINE[0] = report.time.monotonic()  # pylint: disable=protected-access
+        with mock.patch.object(report, "central_manager", return_value="cm.example.org"), \
+                mock.patch.object(report, "resolve") as resolve:
+            self.assertEqual(report.names(), "")
+            resolve.assert_not_called()
+
+    def test_a_problem_once_it_fails_twice_in_a_row(self):
+        ready = {"JobsBlockedBy": "", "JobsReason": "", "CpusBusy": 0}
+        self.assertEqual(self.report(WHY, ready), ready)
+        self.assertEqual(self.report(WHY, ready), ready | {"JobsBlockedBy": "fault", "JobsReason": WHY})
+        self.assertEqual(self.report(WHY, ready)["JobsBlockedBy"], "fault")
+        self.assertEqual(self.report("", ready), ready)
+        self.assertEqual(self.report(WHY, ready), ready, "the count starts again")
+
+    def test_it_comes_first(self):
+        with open(report.MISSED, "w", encoding="utf-8") as f:
+            f.write("5\n")
+        owner = {"JobsBlockedBy": "owner, memory", "JobsReason": "the owner is active"}
+        self.assertEqual(self.report(WHY, owner), {"JobsBlockedBy": "fault", "JobsReason": WHY})
+        startd = {"JobsBlockedBy": "fault", "JobsReason": "the startd does not answer"}
+        self.assertEqual(self.report(WHY, startd), {"JobsBlockedBy": "fault", "JobsReason": WHY})
+        vpn = {"JobsBlockedBy": "vpn", "JobsReason": "waiting for the VPN: it is not registered"}
+        self.assertEqual(self.report(WHY, vpn), {"JobsBlockedBy": "fault, vpn", "JobsReason": WHY + "; waiting for the VPN: it is not registered"})
+
+    def test_a_check_that_does_not_end_in_time_changes_nothing(self):
+        with open(report.MISSED, "w", encoding="utf-8") as f:
+            f.write("5\n")
+        hung = threading.Event()
+        self.addCleanup(hung.set)
+        report.LIMIT, limit = 0.2, report.LIMIT
+        self.addCleanup(setattr, report, "LIMIT", limit)
+        ready = {"JobsBlockedBy": "", "JobsReason": ""}
+        with mock.patch.object(report, "names", side_effect=hung.wait), mock.patch.object(report, "known", return_value=dict(ready)):
+            self.assertEqual(report.report(), ready)
+        with open(report.MISSED, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "5\n")
 
 
 class History(unittest.TestCase):
