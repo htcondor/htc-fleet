@@ -17,6 +17,10 @@
 //
 //	sif2oci [-t TAG]... [-o FILE] [--punch] IMAGE.sif
 //	sif2oci --inspect IMAGE.sif
+//	sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
+//
+// "sif2oci load" loads the image into Docker, unless Docker has it already,
+// under a name made of the SHA-256 of the file.
 //
 // It exits 0 on success, 1 on a failure and 2 on a usage error.
 package main
@@ -41,9 +45,12 @@ to an archive that "docker load" reads. It needs neither root nor a mount.
 usage:
   sif2oci [-t TAG]... [-o FILE] [--punch] IMAGE.sif
   sif2oci --inspect IMAGE.sif
+  sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
 
 example:
   sif2oci -t me/img:1 img.sif | docker load
+
+"sif2oci load --help" says more of load.
 
 flags:
 `
@@ -65,6 +72,9 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // run is the command; it is the exit status.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "load" {
+		return runLoad(args[1:], stdout, stderr)
+	}
 	fl := flag.NewFlagSet("sif2oci", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	fl.Usage = func() {
