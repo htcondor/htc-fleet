@@ -17,7 +17,7 @@
 //
 //	sif2oci [-t TAG]... [-o FILE] [--punch] IMAGE.sif
 //	sif2oci --inspect IMAGE.sif
-//	sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
+//	sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] [--same-owner] IMAGE.sif
 //
 // "sif2oci load" loads the image into Docker, unless Docker has it already,
 // under a name made of the SHA-256 of the file.
@@ -45,7 +45,7 @@ to an archive that "docker load" reads. It needs neither root nor a mount.
 usage:
   sif2oci [-t TAG]... [-o FILE] [--punch] IMAGE.sif
   sif2oci --inspect IMAGE.sif
-  sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
+  sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] [--same-owner] IMAGE.sif
 
 example:
   sif2oci -t me/img:1 img.sif | docker load

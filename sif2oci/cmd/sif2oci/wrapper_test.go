@@ -57,7 +57,7 @@ func TestDockerWrapper(t *testing.T) {
 	wrapper := func(args ...string) (int, string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "sh", append([]string{filepath.Join("..", "..", "examples", "docker-wrapper.sh")}, args...)...) //nolint:gosec // the test's own script
-		cmd.Env = append(os.Environ(), "SIF2OCI_DOCKER="+d.Path, "SIF2OCI="+self, "SIF2OCI_TEST_AS_COMMAND=1", "TMPDIR="+t.TempDir())
+		cmd.Env = append(os.Environ(), "SIF2OCI_DOCKER="+d.Path, "SIF2OCI="+self, "SIF2OCI_TEST_AS_COMMAND=1", "TMPDIR="+t.TempDir(), "SIF2OCI_LOCK_DIR="+filepath.Join(t.TempDir(), "locks"))
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		err := cmd.Run()

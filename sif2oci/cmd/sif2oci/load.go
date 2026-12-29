@@ -32,7 +32,7 @@ whether it has that image, and converts the file into "docker load" only if
 it does not. It prints the name.
 
 usage:
-  sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
+  sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] [--same-owner] IMAGE.sif
 
 example:
   docker run --rm "$(sif2oci load img.sif)" python3 --version
@@ -56,6 +56,7 @@ func runLoad(args []string, stdout, stderr io.Writer) int {
 	fl.StringVar(&o.Expect, "expect", "", "load the image only if it is `NAME`; if Docker has NAME, the file is not read")
 	fl.StringVar(&o.Docker, "docker", envOr("DOCKER", "docker"), "the docker `COMMAND`, which is $DOCKER if that is set")
 	fl.StringVar(&o.LockDir, "lock-dir", os.TempDir(), "the `DIR`ectory of the lock files that keep two loads of an image from converting it at once")
+	fl.BoolVar(&o.SameOwner, "same-owner", false, "load the file only if it belongs to the owner of its directory (Linux and macOS)")
 	fl.StringVar(&o.DataRoot, "data-root", "", "the `DIR`ectory that Docker keeps its images in, which must have room for the image; the default asks docker info")
 	if err := fl.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

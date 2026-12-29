@@ -33,7 +33,7 @@ directory.
 ```
 sif2oci [-t TAG]... [-o FILE] [--punch] IMAGE.sif
 sif2oci --inspect IMAGE.sif
-sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] IMAGE.sif
+sif2oci load [-t TAG]... [--prefix PREFIX] [--expect NAME] [--same-owner] IMAGE.sif
 ```
 
 - `-t TAG`, `--tag TAG`: a name for the image, such as `me/img:1`. It may be
@@ -78,11 +78,14 @@ memory and disk checks below; the disk checked is the one of Docker's
   `NAME`, the file is not read.
 - `--docker COMMAND`: the docker command; `$DOCKER`, or `docker` in `PATH`.
 - `--lock-dir DIR`: where the lock files are; the system's temporary
-  directory by default. On Linux and macOS, loads of the same image wait for
+  directory by default; a command run as root should be given a directory
+  that only root writes in. On Linux and macOS, loads of the same image wait for
   each other on a lock file there, made readable by every user, and only
   the first converts it. Elsewhere, both convert it and give Docker the same
   image. A lock file that cannot be had is said on standard error and the
   load goes on without it.
+- `--same-owner`: load the file only if it belongs to the owner of its
+  directory (Linux and macOS). The file itself may never be a symbolic link.
 - `--data-root DIR`: the directory whose file system Docker keeps its images
   on, if `docker info` does not say.
 
@@ -204,7 +207,9 @@ docker, except that:
 - `docker create` or `docker run` of an image under the prefix first runs
   `sif2oci load --expect IMAGE` on the `.sif` files in the container's
   `--workdir`, the job's directory, until one is the image. Docker may have
-  it already, and then nothing is read.
+  it already, and then nothing is read. It passes `--same-owner`, so only a
+  file that belongs to the owner of the job's directory is read, and takes
+  its locks in `/run/sif2oci`, a directory only root writes in.
 
 The wrapper reads the job's directory, which only the job's user can read
 with HTCondor's default `JOB_EXECDIR_PERMISSIONS = user`. HTCondor runs

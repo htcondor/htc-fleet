@@ -24,6 +24,8 @@
 : "${SIF2OCI_DOCKER:=/usr/bin/docker}"
 : "${SIF2OCI:=/usr/local/bin/sif2oci}"
 : "${SIF2OCI_PREFIX:=sif2oci.invalid/sif}"
+# The lock files, in a directory that only this script's user writes in.
+: "${SIF2OCI_LOCK_DIR:=/run/sif2oci}"
 
 # ours is whether an argument names the image of a .sif file.
 ours() {
@@ -50,10 +52,12 @@ create | run)
 			echo "docker $1 of $image names no --workdir" >&2
 			exit 1
 		fi
+		mkdir -m 0700 "$SIF2OCI_LOCK_DIR" 2>/dev/null || [ -d "$SIF2OCI_LOCK_DIR" ] || exit 1
 		loaded=''
 		for file in "$workdir"/*.sif; do
 			if [ -f "$file" ] && [ ! -L "$file" ] &&
-				"$SIF2OCI" load --docker "$SIF2OCI_DOCKER" --prefix "$SIF2OCI_PREFIX" --expect "$image" "$file" >/dev/null; then
+				"$SIF2OCI" load --docker "$SIF2OCI_DOCKER" --prefix "$SIF2OCI_PREFIX" \
+					--lock-dir "$SIF2OCI_LOCK_DIR" --same-owner --expect "$image" "$file" >/dev/null; then
 				loaded=yes
 				break
 			fi

@@ -64,6 +64,9 @@ type Options struct {
 	// "docker info". A directory that cannot be asked is not taken to be
 	// full.
 	DataRoot string
+	// SameOwner is whether the file must belong to the owner of its
+	// directory, as a job's files belong to the owner of its directory.
+	SameOwner bool
 	// Stderr is where what docker says goes; nil is io.Discard.
 	Stderr io.Writer
 }
@@ -85,7 +88,8 @@ func (o *Options) defaults() error {
 }
 
 // File makes sure that Docker has the image of the .sif file at path, and
-// is its name. The file must be a regular file.
+// is its name. The file must be a regular file, and the last part of its
+// path may not be a symbolic link.
 func File(ctx context.Context, path string, o Options) (string, error) {
 	if err := o.defaults(); err != nil {
 		return "", err
@@ -102,7 +106,7 @@ func File(ctx context.Context, path string, o Options) (string, error) {
 			return o.Expect, err
 		}
 	}
-	f, err := os.Open(path) //nolint:gosec // the file its user names
+	f, err := open(path, o.SameOwner)
 	if err != nil {
 		return "", err
 	}
