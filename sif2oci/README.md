@@ -115,6 +115,13 @@ and a GiB, while it unpacks the layer.
 
 ## Go package
 
+```sh
+go get github.com/htcondor/htc-fleet/sif2oci@v1.2.3
+```
+
+The module's versions are htc-fleet's: each release `v1.2.3` of htc-fleet
+tags this directory `sif2oci/v1.2.3` at the same commit.
+
 The command is a thin layer over the `sif2oci` package:
 
 - `sif2oci.Write` writes the archive of an image read through an

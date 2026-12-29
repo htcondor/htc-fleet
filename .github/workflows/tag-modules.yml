@@ -1,0 +1,86 @@
+name: Tag modules
+
+# Publishing a release vX.Y.Z tags each Go module below the root at the same
+# commit, as DIR/vX.Y.Z: sif2oci/vX.Y.Z is version vX.Y.Z of
+# github.com/htcondor/htc-fleet/sif2oci. A module is a go.mod whose module
+# path is the root's and its directory. See docs/releasing.md.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag the modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          # The whole history, to check that the commit is on the default branch.
+          fetch-depth: 0
+      - name: Tag each module at the release's commit
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          # The same tags as the Release workflow takes.
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "$TAG is not vX.Y.Z or vX.Y.Z-SUFFIX; no module is tagged"
+            exit 0
+          fi
+
+          sha=$(git rev-parse HEAD)
+          echo "$TAG is at $sha"
+
+          git fetch --quiet origin "$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor "$sha" FETCH_HEAD; then
+            echo "::error::$sha is not on $DEFAULT_BRANCH; no module is tagged"
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          root=$(sed -n 's/^module //p' go.mod | head -1 | tr -d '[:space:]')
+          mods=()
+          while IFS= read -r gomod; do
+            dir=${gomod#./}
+            dir=${dir%/go.mod}
+            path=$(sed -n 's/^module //p' "$gomod" | head -1 | tr -d '[:space:]')
+            if [[ $path == "$root/$dir" ]]; then
+              mods+=("$dir")
+            else
+              echo "$gomod is $path, not $root/$dir; not tagged"
+            fi
+          done < <(find . -mindepth 2 -name go.mod -not -path './.git/*' -not -path '*/node_modules/*' | sort)
+          echo "modules: ${mods[*]:-none}"
+
+          # An existing tag is never moved.
+          failed=0
+          for mod in "${mods[@]}"; do
+            mtag=$mod/$TAG
+            if git ls-remote --exit-code --tags origin "refs/tags/$mtag" > /dev/null; then
+              existing=$(git ls-remote --tags origin "refs/tags/$mtag^{}" | awk 'NR == 1 {print $1}')
+              [[ -n $existing ]] || existing=$(git ls-remote --tags origin "refs/tags/$mtag" | awk 'NR == 1 {print $1}')
+              if [[ $existing == "$sha" ]]; then
+                echo "$mtag is already at $sha"
+              else
+                echo "::error::$mtag is at $existing, not $sha; left as it is"
+                failed=1
+              fi
+              continue
+            fi
+            git tag -a "$mtag" -m "$mod $TAG, from release $TAG" "$sha"
+            git push origin "refs/tags/$mtag"
+            echo "$mtag is now at $sha"
+          done
+          exit "$failed"
