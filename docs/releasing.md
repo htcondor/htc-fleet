@@ -36,6 +36,14 @@
 | `ghcr.io/htcondor/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `ghcr.io/htcondor/htc-ep` | The [Linux execution point](../linux/README.md), which the Linux and WSL releases run |
 
+### Go module tags
+
+The `Tag modules` workflow gives each Go module below the root, such as
+`sif2oci`, the release's tag with its directory in front, `sif2oci/v1.2.3`,
+at the release's commit. It tags nothing if that commit is not on `main`,
+and never moves a tag that exists. `make` and the `Release` rehearsal take
+the version from `v*` tags only.
+
 ## Signing
 
 The `release-signing` environment holds the key `keys/ci.pub` belongs to, as

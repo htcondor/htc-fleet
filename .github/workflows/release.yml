@@ -45,7 +45,7 @@ jobs:
               exit 1
             fi
           else
-            version=$(git describe --tags --always)
+            version=$(git describe --tags --match 'v[0-9]*' --always)
           fi
           epoch=$(cat packaging/EPOCH)
           [[ $epoch =~ ^[0-9]+$ ]]

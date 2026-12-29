@@ -836,6 +836,7 @@ that an MDM manages.
 
 ```
 go test -race ./...                              # any machine
+(cd sif2oci && go test -race ./...)              # any machine; a module of its own
 go test -tags e2e -timeout 60m -v ./e2e          # needs Docker
 CGO_ENABLED=0 go test -c -tags kernel -o agent.test ./internal/agent
 sudo ./agent.test -test.run Kernel               # the isolation process, as root

@@ -11,14 +11,17 @@ docker run --rm me/img:1 python3 --version
 
 ## Build
 
-From the top of the repository, with the Go version that `go.mod` names:
+`sif2oci/` is a Go module of its own, `github.com/htcondor/htc-fleet/sif2oci`.
+From this directory, with the Go version that `go.mod` names:
 
 ```sh
-go build ./sif2oci/cmd/sif2oci
+go build ./cmd/sif2oci
+go test ./...
 ```
 
-The packages under `sif2oci/` import only the standard library, each other
-and the compression libraries.
+Its packages import only the standard library, each other and the
+compression libraries. htc-fleet's `go.mod` replaces the module with this
+directory.
 
 ## Usage
 
@@ -111,6 +114,13 @@ the archive before writing. `docker load` then needs twice the archive free,
 and a GiB, while it unpacks the layer.
 
 ## Go package
+
+```sh
+go get github.com/htcondor/htc-fleet/sif2oci@v1.2.3
+```
+
+The module's versions are htc-fleet's: each release `v1.2.3` of htc-fleet
+tags this directory `sif2oci/v1.2.3` at the same commit.
 
 The command is a thin layer over the `sif2oci` package:
 
