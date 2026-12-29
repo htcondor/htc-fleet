@@ -112,3 +112,26 @@ describe.each(Object.keys(pages))('the page of a %s machine, as the service give
     }
   });
 });
+
+describe('the page of a machine whose htc-zygote is too old for its release', () => {
+  it('says so, with the command to run and the version that the release needs', async () => {
+    const command = 'sudo apt-get update && sudo apt-get install --only-upgrade htc-zygote';
+    const m = {
+      ...(linux['/machines/linux'] as Machine),
+      state: { key: 'outdated', tone: 'busy', text: `Its htc-zygote (v0.1.0-rc.18) is older than chtc-spark 1 needs (v0.1.0). It does not update itself. On the machine, run: ${command}` },
+      min_zygote: 'v0.1.0',
+      zygote_command: command,
+    };
+    serve({ ...linux, '/machines/linux': m });
+    act(() => window.history.replaceState(null, '', '/machines/linux'));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MachinePage />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(m.state.text)).toBeInTheDocument();
+    expect(screen.getAllByText('Needs an htc-zygote update').length).toBeGreaterThan(0);
+    expect(screen.getByText(command, { selector: 'pre' })).toBeInTheDocument();
+    expect(screen.getByText('htc-zygote v0.1.0 or later')).toBeInTheDocument();
+  });
+});

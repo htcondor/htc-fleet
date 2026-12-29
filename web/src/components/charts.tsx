@@ -31,6 +31,7 @@ const backgrounds: Record<ActivityState, string> = {
   owner: 'bg-st-owner',
   paused: 'bg-st-paused',
   updating: 'bg-st-updating',
+  outdated: 'bg-st-outdated',
   problem: 'bg-st-problem',
   off: 'swatch-off',
 };
@@ -40,6 +41,7 @@ const fills: Record<Exclude<ActivityState, 'off'>, string> = {
   owner: 'fill-st-owner',
   paused: 'fill-st-paused',
   updating: 'fill-st-updating',
+  outdated: 'fill-st-outdated',
   problem: 'fill-st-problem',
 };
 const markTones = { problem: 'fill-st-problem text-st-problem', muted: 'fill-muted text-muted', updating: 'fill-st-updating text-st-updating' };

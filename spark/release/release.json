@@ -3,6 +3,7 @@
   "name": "chtc-spark",
   "version": "@VERSION@",
   "epoch": 0,
+  "min_zygote": "v0.1.0",
   "networks": [
     {
       "name": "htc-ep",

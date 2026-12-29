@@ -21,7 +21,12 @@ def load(path):
     if not os.path.isdir(path):
         with open(path, encoding="utf-8") as f:
             found = json.load(f)
-        return json.loads(base64.b64decode(found["payload"])) if "payload" in found else found
+        if "payload" not in found:
+            return found
+        release = json.loads(base64.b64decode(found["payload"]))
+        if "requirements" in found:
+            release["min_zygote"] = json.loads(base64.b64decode(found["requirements"]["payload"]))["min_zygote"]
+        return release
     with open(os.path.join(path, "release.json"), encoding="utf-8") as f:
         release = json.load(f)
 

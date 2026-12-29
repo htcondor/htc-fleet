@@ -108,6 +108,25 @@ describe('MachineActivity', () => {
     await screen.findByRole('table', { name: 'What happened' });
     expect(screen.queryByRole('table', { name: 'Jobs that ran here' })).toBeNull();
   });
+  it('shows the time in which the machine needed an htc-zygote update, in its own colour', async () => {
+    const outdated: Activity = {
+      ...activity,
+      now: { state: 'outdated', since: at(20), why: 'the release does not start' },
+      spans: [...activity.spans.slice(0, 2), { start: at(20), end: at(24), state: 'outdated', why: 'the release does not start' }],
+      hours: activity.hours.map((h, i) => (i >= 20 ? { ...h, states: { outdated: 3600 }, cpu_core_s: 0, gpu_s: 0 } : h)),
+      totals: { ...activity.totals, states: { ready: 18 * 3600, outdated: 4 * 3600, off: 2 * 3600 } },
+    };
+    vi.spyOn(api, 'machineActivity').mockResolvedValue(outdated);
+    const { container } = show(<MachineActivity machine={machine()} />);
+    const lane = await screen.findByRole('slider', { name: /Status of Lab Spark/ });
+    expect(lane).toHaveAttribute('aria-valuetext', expect.stringMatching(/^Needs an htc-zygote update: .* to now, 4 h\. The release does not start$/));
+    for (const legend of screen.getAllByRole('list', { name: /Legend|States/ })) {
+      const item = within(legend).getByText('Needs an htc-zygote update');
+      expect(item.closest('li')?.querySelector('.bg-st-outdated')).not.toBeNull();
+    }
+    expect(container.querySelectorAll('rect.fill-st-outdated').length).toBeGreaterThan(0);
+    expect(container.querySelector('rect.fill-st-problem')).toBeNull();
+  });
   it('switches the period', async () => {
     const get = vi.spyOn(api, 'machineActivity').mockResolvedValue(activity);
     show(<MachineActivity machine={machine()} />);
@@ -137,5 +156,6 @@ describe('activity words', () => {
     expect(nowState({ state: 'off' }, running, true)).toBeNull();
     expect(nowState({ state: 'owner' }, running, true)?.name).toBe('In use by you');
     expect(nowState({ state: 'working' }, { ...running, key: 'failed', tone: 'bad' }, true)).toBeNull();
+    expect(nowState({ state: 'outdated' }, running, false)).toEqual({ key: 'outdated', name: 'Needs an htc-zygote update', tone: 'busy' });
   });
 });

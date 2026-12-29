@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +50,7 @@ const (
 
 // hostStates are the keys of describe, which the self ad counts.
 var hostStates = []string{"running", "updating", "unassigned", "paused", "suspended", "failed", "rolled-back", "refused",
-	"offline", "new", "attention", "distress", "unknown", "awaiting", "revoked", stateNotInPool}
+	"offline", "new", "attention", stateOutdated, "distress", "unknown", "awaiting", "revoked", stateNotInPool}
 
 // sendAds sends ads to one collector with one command, and returns an error
 // for each ad that did not go.
@@ -613,13 +612,11 @@ func adStateText(st webState) string {
 		return "Its settings do not work with its profile. It keeps its previous configuration."
 	case stateNotInPool:
 		return "The collector of its pool has no ad from it."
+	case stateOutdated:
+		return "Its htc-zygote is too old for its release. It keeps its previous configuration."
 	}
 	return st.Text
 }
-
-// zygoteVersion is the shape of a released htc-zygote's version, such as
-// v1.2.3 or v1.2.3-rc.4.
-var zygoteVersion = regexp.MustCompile(`^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[A-Za-z]{1,16}\.?[0-9]{0,6})?$`)
 
 // zygoteArches are the architectures that htc-zygote is built for.
 var zygoteArches = []string{"amd64", "arm64"}
@@ -646,7 +643,7 @@ func (s *Server) hostAd(h *store.Host, st webState, conf applied, lifetime time.
 	str("FleetPool", conf.pool)
 	ad.InsertAttrBool("FleetSuspended", h.Suspended)
 	// Of the machine's own words, only those of a known shape.
-	if zygoteVersion.MatchString(h.Machine.Zygote) {
+	if release.ValidZygoteVersion(h.Machine.Zygote) {
 		str("FleetZygoteVersion", h.Machine.Zygote)
 	}
 	if slices.Contains(zygoteArches, h.Machine.Arch) {

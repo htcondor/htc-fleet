@@ -698,7 +698,9 @@ access point, job ID and project, when it started and ended, and whether it
 finished or had to stop. The states are `working` (jobs run),
 `paused` (by the owner or by staff, or outside the machine's lending hours), `problem`, `updating`, `owner` (jobs are
 kept off for the owner) and `ready`. A time that no machine's record covers is
-`off`.
+`off`. The service keeps `problem` as `outdated` while the machine's
+htc-zygote is older than the release it runs needs; what it took before stays
+as it was.
 
 A batch holds at most 2000 records, and an interval is at most a day long.
 A batch that is much work is taken in part, and the machine sends the rest
@@ -1065,6 +1067,19 @@ not report that feature among the release features it knows. Versions up to
 v0.1.0-rc.13 report none. Such a machine is
 offered its update of htc-zygote first, and gets the release once the new
 htc-zygote has reported.
+
+A release is also held from a machine whose htc-zygote reports a version older
+than the oldest that runs the release: the later of the release's `min_zygote`
+and what the release uses needs (see
+[Releasing](releasing.md#the-oldest-htc-zygote-a-release-works-with)). A
+version not of a release's form, such as a development build's, is not held.
+The state of a machine held for any of these reasons is `outdated`, "Needs an
+htc-zygote update", and its text says what to do: that the machine updates
+itself, or the command that updates a package of htc-zygote, with apt or dnf
+as the name of its system tells. It comes before `offline`, `refused`,
+`rolled-back` and `failed`. The log has a warning when a machine comes to be
+in it, and the machine's page shows the oldest htc-zygote that its release
+runs with.
 
 A machine's page shows, under Local configuration, where each of htc-zygote's
 own settings comes from, as a file and line, and what its policy lets a release

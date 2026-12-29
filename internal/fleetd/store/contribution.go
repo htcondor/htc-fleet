@@ -8,8 +8,6 @@ import (
 	"math"
 	"strings"
 	"time"
-
-	"github.com/htcondor/htc-fleet/api"
 )
 
 // Contribution is what machines gave: the seconds in which jobs ran and in
@@ -296,7 +294,7 @@ func scanTotals(rows *sql.Rows, key ...any) (*ActivityTotals, error) {
 // statesOf are the milliseconds in each state that is there.
 func statesOf(ms []float64) map[string]time.Duration {
 	out := map[string]time.Duration{}
-	for i, state := range api.ActivityStates {
+	for i, state := range activityStates {
 		if n := toCount(ms[i]); n > 0 {
 			out[state] = time.Duration(min(n, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 		}

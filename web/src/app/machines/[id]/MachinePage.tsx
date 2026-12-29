@@ -9,6 +9,7 @@ import { AuditLog } from '@/components/AuditLog';
 import { AutoUpdate } from '@/components/AutoUpdate';
 import { ComponentStatuses, running } from '@/components/ComponentStatuses';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { CopyLine } from '@/components/CopyLine';
 import { DataTable } from '@/components/DataTable';
 import { HostProblems } from '@/components/HostProblems';
 import { HostSettings } from '@/components/HostSettings';
@@ -67,6 +68,11 @@ function Details({ machine: m }: { machine: Machine }) {
       />
       <Notice tone={m.state.tone}>
         <p className="break-words">{m.state.text}</p>
+        {m.zygote_command && (
+          <div className="mt-2">
+            <CopyLine text={m.zygote_command} />
+          </div>
+        )}
         {m.suspended && m.state.key !== 'suspended' && <p>Suspended by staff.</p>}
         {m.paused && m.state.key !== 'paused' && <p>Paused by the owner.</p>}
         {m.clock_off !== 0 && <p>Its clock is off by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get pool tokens until the clock is fixed.</p>}
@@ -88,6 +94,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Running', m.running || 'nothing'],
             ['Held', m.held],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
+            ['Release needs', m.min_zygote && `htc-zygote ${m.min_zygote} or later`],
             ['Updates', m.agent.text && <AgentUpdates key="updates" machine={m} />],
             ['Update error', m.agent.error],
             ['Last contact', <Ago key="seen" at={m.seen_at} />],

@@ -512,6 +512,7 @@
     "send_problem": "",
     "isolation_problem": "",
     "install_problem": "",
+    "min_zygote": "v0.1.0",
     "host_settings": null,
     "events": [
       {
