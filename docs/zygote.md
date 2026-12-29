@@ -428,7 +428,9 @@ line, each with the hash of the one before. Older files are compressed.
   seconds is shown as hanging, and the next starts only once it ends; a
   process's report is killed then. A report that hangs holds back neither
   updates of htc-zygote nor stopping. The state of the machine takes its reason from
-  the report whose category decides it. `status` shows what the reports say.
+  the report whose category decides it, and goes to the service with the next
+  report of the host; the times in each state that the service keeps have the
+  category's own. `status` shows what the reports say.
   It runs once more after `idle` succeeds, before the container stops.
   htc-zygote sends each job of `Jobs` to the service once. Hosts from before
   `Jobs` ignore it.

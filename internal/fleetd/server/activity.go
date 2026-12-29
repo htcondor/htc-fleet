@@ -33,6 +33,10 @@ const (
 	// nowWithin is how recent a machine's last interval must be to say what
 	// it does now.
 	nowWithin = 5 * time.Minute
+	// reasonWithin is how recent a machine's report must be for the reason
+	// in it to say why it does what it does now. A machine reports at least
+	// every five minutes.
+	reasonWithin = 6 * time.Minute
 	// maxFleetHosts is how many machines a fleet request may name.
 	maxFleetHosts = 10_000
 	// maxDayHosts is how many machines a request for their days may name.
@@ -192,6 +196,19 @@ type webNow struct {
 	State string     `json:"state"`
 	Why   string     `json:"why,omitempty"`
 	Since *time.Time `json:"since,omitempty"`
+	// Reason is what the machine itself says of it, if that is more.
+	Reason string `json:"reason,omitempty"`
+}
+
+// reason adds to n what the machine said of its state in its last report:
+// if that report is recent, of the same state, and says more than Why.
+func (n webNow) reason(h *store.Host, now time.Time) webNow {
+	st := h.Status
+	if st == nil || st.Activity == nil || st.Activity.State != n.State || st.Activity.Why == n.Why || now.Sub(h.StatusAt) > reasonWithin {
+		return n
+	}
+	n.Reason = st.Activity.Why
+	return n
 }
 
 // window is the part of the period in which a host was in the fleet.
@@ -387,7 +404,7 @@ func (s *Server) webMachineActivity(w http.ResponseWriter, r *http.Request, q *r
 	out.Now = webNow{State: stateOff}
 	if n := len(out.Spans); n > 0 && h.State == store.StateActive {
 		last := out.Spans[n-1]
-		out.Now = webNow{State: last.State, Why: last.Why, Since: &last.Start}
+		out.Now = webNow{State: last.State, Why: last.Why, Since: &last.Start}.reason(h, to)
 	}
 	var whole store.ActivityTotals
 	for i := range days {

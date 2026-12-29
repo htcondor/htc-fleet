@@ -475,3 +475,75 @@ func testActivityMarkers(t *testing.T) {
 		}
 	}
 }
+
+// The reason a machine gives in its report goes with what it does now, while
+// the report is recent and of the same state.
+func TestActivityReason(t *testing.T) { synctest.Test(t, testActivityReason) }
+
+func testActivityReason(t *testing.T) {
+	f := newFleet(t)
+	olive := f.owner()
+	h := f.joined(olive, "one")
+	id := h.Token.HostID
+	if err := h.Login(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	var next int64 = 1
+	// owner sends the machine's interval in the owner's use up to now.
+	owner := func() {
+		t.Helper()
+		b := api.ActivityBatch{StreamID: "s", First: next, Records: []api.ActivityRecord{{Interval: &api.ActivityInterval{
+			Start: start, End: time.Now(), State: api.ActivityOwner, Why: "the owner is using the machine"}}}}
+		var err error
+		if next, err = h.SendActivity(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+		start = time.Now()
+	}
+	report := func(a *api.ActivityNow) {
+		t.Helper()
+		s, err := h.StatusFor(f.desired(h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Activity = a
+		if err := h.Report(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := func() webNow {
+		t.Helper()
+		var m machineActivity
+		olive.expect(http.StatusOK, "GET", "/machines/"+id+"/activity?period=24h", nil, &m)
+		return m.Now
+	}
+	time.Sleep(time.Minute)
+	owner()
+	report(&api.ActivityNow{State: api.ActivityOwner, Why: "somebody is\u202e logged in\n"})
+	if n := now(); n.State != api.ActivityOwner || n.Why != "the owner is using the machine" || n.Reason != "somebody is logged in" {
+		t.Errorf("now %+v", n)
+	}
+	// Of another state.
+	report(&api.ActivityNow{State: api.ActivityReady, Why: "jobs may start; none is running"})
+	if n := now(); n.Reason != "" {
+		t.Errorf("the reason of another state: %+v", n)
+	}
+	// The same as the interval's.
+	report(&api.ActivityNow{State: api.ActivityOwner, Why: "the owner is using the machine"})
+	if n := now(); n.Reason != "" {
+		t.Errorf("the same reason again: %+v", n)
+	}
+	// A state that the service does not know is dropped.
+	report(&api.ActivityNow{State: "napping", Why: "zzz"})
+	if got, err := f.srv.store.Host(t.Context(), id); err != nil || got.Status.Activity != nil {
+		t.Fatalf("an unknown state is kept: %v %+v", err, got)
+	}
+	// Too old.
+	report(&api.ActivityNow{State: api.ActivityOwner, Why: "somebody is logged in"})
+	time.Sleep(reasonWithin + time.Minute)
+	owner()
+	if n := now(); n.State != api.ActivityOwner || n.Reason != "" {
+		t.Errorf("an old reason: %+v", n)
+	}
+}

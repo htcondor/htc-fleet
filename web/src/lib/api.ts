@@ -993,6 +993,8 @@ export interface ActivityNow {
   state: ActivityState;
   why?: string;
   since?: string;
+  // reason is what the machine itself says of its state, if that is more.
+  reason?: string;
 }
 
 export interface MachineActivity {

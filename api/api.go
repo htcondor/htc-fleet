@@ -291,7 +291,24 @@ type Status struct {
 	// host from before them sends none. Some of those run a release with
 	// report and some refuse it; the service sends one to neither.
 	ReleaseFeatures []string `json:"release_features,omitempty"`
+
+	// Activity is what the machine does at the moment, with the reason that
+	// the release gives. A change of it alone brings no report; it goes with
+	// the next one. An older host sends none.
+	Activity *ActivityNow `json:"activity,omitempty"`
 }
+
+// ActivityNow is what a machine does at the moment.
+type ActivityNow struct {
+	State string `json:"state"` // one of ActivityStates
+	// Why is for people, in a line of at most MaxActivityWhy bytes without
+	// control characters. It may say more than ActivityInterval.Why, and
+	// change from one minute to the next.
+	Why string `json:"why,omitempty"`
+}
+
+// MaxActivityWhy is the most bytes of ActivityNow.Why.
+const MaxActivityWhy = 500
 
 // Settings are where a host's settings come from, and what it allows. None of
 // it is secret.

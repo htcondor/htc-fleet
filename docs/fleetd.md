@@ -737,6 +737,11 @@ count. Staff see it by the hour, today's too.
 Staff read the hours of any set of machines, summed. Owners read those of
 their own machines, summed, with the updates, rollbacks and drains among them.
 
+A machine's report also says what it does at the moment, with the reason that
+its release gives, such as that somebody is logged in. The machine's page
+shows that reason under what the machine does while the report is at most 6
+minutes old and of the same state. The timeline keeps the state's own reason.
+
 ## Leaderboard
 
 The leaderboard ranks people, teams and institutions by the GPU-hours or the
