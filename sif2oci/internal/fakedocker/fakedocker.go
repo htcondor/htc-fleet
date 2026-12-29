@@ -15,7 +15,8 @@
 // Package fakedocker is a docker command for tests, a shell script. Its
 // images are empty files, named after the images, in a directory of their
 // own; "docker load" adds those that its archive's manifest names. It
-// writes each command line it is given to a file.
+// writes each command line it is given to a file. "docker create", "run"
+// and "pull" do nothing.
 package fakedocker
 
 import (
@@ -52,6 +53,8 @@ rmi)
 	for t; do rm -f "$dir/images/$(key "$t")"; done ;;
 info)
 	exit 1 ;;
+create | run | pull)
+	echo "$1 done" ;;
 *)
 	echo "fake docker: $1 is not known here" >&2
 	exit 1 ;;
