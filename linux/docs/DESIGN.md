@@ -273,7 +273,10 @@ before it last started, kept in `/run/htc-ep-local`), and `JobsBlockedBy` and
 `JobsReason`. These are the categories that decide the machine's state (a
 problem, then draining, then the lending hours, then the owner) and owner-probe's `JobsBlockedReason`
 for them; `starting` before owner-probe has run; before the startd runs,
-`selftest` or `vpn`.
+`selftest` or `vpn`. When `CONDOR_HOST` has not resolved within 5 seconds in
+two checks in a row, they say `fault` and why, with the container's name
+servers and those the guard names; a check that cannot be made counts as
+neither.
 It also counts the jobs that ran and ended since the container started, from
 the startd's history: `JobsCut` if the startd preempted or drained the job,
 its starter failed (`StarterExitStatus`), or it had not ended when its starter
