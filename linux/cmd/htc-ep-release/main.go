@@ -21,7 +21,8 @@
 // render writes a finished release directory. VARIANT is the name of one of
 // the source's variants, such as chtc-spark-vpn, or a variant file: a path
 // with a "/" or ending in .json. It is chtc-spark if not given. If VARIANT is
-// a directory, render writes each of its variants, NAME.json, to OUTDIR/NAME.
+// a directory, named by a path with a "/", render writes each of its
+// variants, NAME.json, to OUTDIR/NAME.
 // --image is the image for the releases that name it, and ignored by the
 // others. --source names the release's source and --files the image's
 // files; they are linux/release and linux/files of the repository that holds
@@ -38,6 +39,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/htcondor/htc-fleet/linux/releases"
 )
@@ -98,7 +100,8 @@ func render(args []string, stderr io.Writer) int {
 		}
 	}
 	jobs := []struct{ variant, out string }{{o.Variant, out}}
-	if info, err := os.Stat(o.Variant); err == nil && info.IsDir() {
+	// A name with no / is a variant's name, even beside a directory of that name.
+	if info, err := os.Stat(o.Variant); err == nil && info.IsDir() && strings.ContainsRune(o.Variant, '/') {
 		paths, err := releases.VariantFiles(o.Variant)
 		if err != nil {
 			sayln(stderr, "htc-ep-release render:", err)

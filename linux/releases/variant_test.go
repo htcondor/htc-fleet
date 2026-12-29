@@ -15,6 +15,7 @@
 package releases
 
 import (
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,8 +51,11 @@ func TestTheVariantsAsRendered(t *testing.T) {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		files := strings.Join(slices.Sorted(maps.Keys(r.Files)), "\n") + "\n"
-		for ext, got := range map[string]string{".json": string(r.Bytes()), ".files": files} {
+		var files strings.Builder
+		for _, f := range slices.Sorted(maps.Keys(r.Files)) {
+			fmt.Fprintf(&files, "%x  %s\n", sha256.Sum256([]byte(r.Files[f])), f)
+		}
+		for ext, got := range map[string]string{".json": string(r.Bytes()), ".files": files.String()} {
 			golden := filepath.Join("testdata", "rendered", name+ext)
 			if *update {
 				if err := os.WriteFile(golden, []byte(got), 0o666); err != nil { //nolint:gosec // the test's own files
@@ -212,6 +216,9 @@ func TestBadVariants(t *testing.T) {
 	for text, want := range map[string]string{
 		`{"base": "chtc-spark", "components": [{"name": "nope", "gpus": false}]}`:                                                  "components[nope]: none to change",
 		`{"base": "chtc-spark", "components": [{"name": "ep", "gpu": false}]}`:                                                     `unknown field "gpu"`,
+		`{"base": "chtc-wsl", "components": [{"name": "ep", "GPUs": false}]}`:                                                      "the field is gpus",
+		`{"base": "chtc-wsl", "components": [{"name": "ep", "docker_jobs": {"GPUs": false}}]}`:                                     "the field is gpus",
+		`{"base": "chtc-spark", "components": [{"name": "x", "$add": true, "image": "@IMAGE@", "Host": "a", "host": "b"}]}`:        "both Host and host",
 		`{"base": "chtc-spark", "colour": "blue"}`:                                                                                 `unknown field "colour"`,
 		`{"base": "chtc-spark", "components": [{"name": "ep", "$insert": true}]}`:                                                  "unknown $insert",
 		`{"base": "chtc-spark", "components": [{"name": "ep", "$add": true}]}`:                                                     "there already",

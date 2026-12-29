@@ -346,6 +346,15 @@ func merge(dst, patch map[string]any, schema, where string) error {
 		}
 		s, w := at(schema, k), at(where, k)
 		old, exists := dst[k]
+		if !exists {
+			// The release is read with encoding/json, which takes either
+			// spelling: both would be kept, and only one would count.
+			for dk := range dst {
+				if strings.EqualFold(dk, k) {
+					return fmt.Errorf("%s: the field is %s", w, dk)
+				}
+			}
+		}
 		if pv == nil {
 			if !exists {
 				return fmt.Errorf("%s: nothing to remove", w)
@@ -390,6 +399,11 @@ func plain(v any, where string) (any, error) {
 			}
 			if strings.HasPrefix(k, "$") {
 				return nil, fmt.Errorf("%s: %s is only for an entry of a list of named things", at(where, k), k)
+			}
+			for ok := range out {
+				if strings.EqualFold(ok, k) {
+					return nil, fmt.Errorf("%s: both %s and %s", at(where, k), ok, k)
+				}
 			}
 			var err error
 			if out[k], err = plain(v[k], at(where, k)); err != nil {

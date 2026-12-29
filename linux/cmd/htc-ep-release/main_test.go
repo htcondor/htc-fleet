@@ -65,6 +65,26 @@ func TestRenderEachVariantOfADirectory(t *testing.T) {
 	}
 }
 
+func TestANameIsAVariantBesideADirectoryOfThatName(t *testing.T) {
+	source, err := filepath.Abs(filepath.Join("..", "..", "release"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := filepath.Join(filepath.Dir(source), "files")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("chtc-wsl", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	args := []string{"render", "--variant", "chtc-wsl", "--source", source, "--files", files, "--image", image, "--version", "1", "--epoch", "1", "out"}
+	if code := run(args, nil, &stderr); code != 0 {
+		t.Fatalf("%d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join("out", "release.json")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestBadArguments(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "x")
 	for _, args := range [][]string{
