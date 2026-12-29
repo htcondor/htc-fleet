@@ -66,6 +66,8 @@ func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 			return []byte(*detected), nil
 		case "/run/address":
 			return []byte("<10.0.0.1:9618?addrs=x>\nCONDOR\n"), nil
+		case resolvConf, htcep.Guard: // not this machine's
+			return nil, os.ErrNotExist
 		}
 		return os.ReadFile(path) //nolint:gosec // a test's file
 	}

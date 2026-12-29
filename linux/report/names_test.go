@@ -383,7 +383,8 @@ func TestTheReportInTimeWhenTheLookupHangs(t *testing.T) {
 	if d := time.Since(start); d > shortest+time.Second {
 		t.Errorf("took %v", d)
 	}
-	if got["JobsBlockedBy"] != "fault" || got["JobsReason"] != "the startd does not answer; "+why {
+	if got["JobsBlockedBy"] != "fault" || !strings.HasPrefix(got["JobsReason"].(string),
+		"the startd does not answer; the central manager's name cm.example.org does not resolve (no answer in ") {
 		t.Errorf("%v", got)
 	}
 	// So does a slow condor_config_val, and the fault stays.
