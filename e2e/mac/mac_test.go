@@ -30,6 +30,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/e2e/fleettest"
 	"github.com/htcondor/htc-fleet/internal/fleetd/demo"
+	"github.com/htcondor/htc-fleet/linux/releases"
 )
 
 const (
@@ -164,21 +165,19 @@ func chtcMac(t *testing.T, dir string) (string, []string) {
 	t.Helper()
 	out := filepath.Join(dir, "chtc-mac")
 	run(t, 2*time.Minute, "go", "build", "-o", filepath.Join(dir, "htc-release"), "../../cmd/htc-release")
-	run(t, time.Minute, "python3", "../../spark/tools/release", "--mac", "--version", "e2e", "--epoch", "1", out)
-	var r struct {
-		Components []struct {
-			Name string `json:"name"`
-		} `json:"components"`
-	}
-	b, err := os.ReadFile(filepath.Join(out, "release.json")) //nolint:gosec // the test's own file
+	r, err := releases.Build(releases.Options{Mac: true, Version: "e2e", Epoch: 1, Source: "../../linux/release", Files: "../../linux/files"})
 	if err == nil {
-		err = json.Unmarshal(b, &r)
+		err = r.Write(out)
 	}
-	if err != nil || len(r.Components) == 0 {
-		t.Fatalf("the release: %v %s", err, b)
+	if err != nil {
+		t.Fatalf("the release: %v", err)
+	}
+	typed, err := r.Typed()
+	if err != nil {
+		t.Fatal(err)
 	}
 	var names []string
-	for _, c := range r.Components {
+	for _, c := range typed.Components {
 		names = append(names, c.Name)
 	}
 	return out, names

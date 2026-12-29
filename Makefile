@@ -56,6 +56,7 @@ build:
 
 tools:
 	$(HOSTGO) $(GOBUILD) -o bin/tools/htc-release ./cmd/htc-release
+	$(HOSTGO) $(GOBUILD) -o bin/tools/htc-ep-release ./linux/cmd/htc-ep-release
 
 zygote:
 	@mkdir -p $(ZYGOTE_DIR)

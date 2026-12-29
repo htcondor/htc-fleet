@@ -1,0 +1,857 @@
+// Copyright 2026 Morgridge Institute for Research
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package releases
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/PelicanPlatform/classad/classad"
+)
+
+var testImages = []string{
+	"ghcr.io/x/htc-ep@sha256:" + strings.Repeat("a", 64),
+	"ghcr.io/x/htc-ep@sha256:" + strings.Repeat("b", 64),
+}
+
+type m = map[string]any
+
+// variants are the four releases from an image.
+var variants = [][]string{nil, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}}
+
+// options are the options of flags, for the release's own sources.
+func options(image string, flags ...string) Options {
+	o := Options{Image: image, Version: "1.2", Epoch: 3, Source: "../release", Files: "../files"}
+	for _, f := range flags {
+		switch f {
+		case "--vpn":
+			o.VPN = true
+		case "--wsl":
+			o.WSL = true
+		case "--mac":
+			o.Mac = true
+		}
+	}
+	return o
+}
+
+// write writes the release of flags and reads its release.json.
+func write(t *testing.T, image string, flags ...string) (string, m) {
+	t.Helper()
+	r, err := Build(options(image, flags...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("%v: %v", flags, err)
+	}
+	out := filepath.Join(t.TempDir(), "r")
+	if err := r.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	var rel m
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(out, "release.json"))), &rel); err != nil {
+		t.Fatal(err)
+	}
+	return out, rel
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own files
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func list(v any) []any { l, _ := v.([]any); return l }          //nolint:errcheck // not a list is empty
+func obj(v any) m      { o, _ := v.(map[string]any); return o } //nolint:errcheck // not an object is nil
+
+func components(rel m) []m {
+	var out []m
+	for _, c := range list(rel["components"]) {
+		out = append(out, obj(c))
+	}
+	return out
+}
+
+func component(rel m, name string) m {
+	for _, c := range components(rel) {
+		if c["name"] == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// having are the names of the components, in order, for which f holds.
+func having(rel m, f func(c m) bool) []string {
+	out := []string{}
+	for _, c := range components(rel) {
+		if f(c) {
+			out = append(out, c["name"].(string)) //nolint:forcetypeassert // names are strings
+		}
+	}
+	return out
+}
+
+func strs(v any) []string {
+	out := []string{}
+	for _, x := range list(v) {
+		out = append(out, fmt.Sprint(x))
+	}
+	return out
+}
+
+func truth(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case string:
+		return v != ""
+	case float64:
+		return v != 0
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		return len(v) > 0
+	}
+	return true
+}
+
+func eq(t *testing.T, got, want any, what ...any) {
+	t.Helper()
+	g, _ := json.Marshal(got)  //nolint:errcheck // test values
+	w, _ := json.Marshal(want) //nolint:errcheck // test values
+	if string(g) != string(w) {
+		t.Errorf("%v: got %s, want %s", fmt.Sprint(what...), g, w)
+	}
+}
+
+func TestNothingIsLeftToFillIn(t *testing.T) {
+	for _, flags := range variants {
+		out, rel := write(t, testImages[0], flags...)
+		eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3}, flags)
+		// The ep's AppArmor profile has userns, and the ep has docker_jobs.
+		eq(t, rel["min_zygote"], "v0.1.0", flags)
+		images := map[any]bool{}
+		for _, c := range components(rel) {
+			images[c["image"]] = true
+		}
+		eq(t, slices.Collect(maps.Keys(images)), []string{testImages[0]}, flags)
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			text := readFile(t, filepath.Join(out, e.Name()))
+			if regexp.MustCompile(`@[A-Z]+@`).MatchString(text) {
+				t.Errorf("%v %s: a placeholder is left", flags, e.Name())
+			}
+			for _, name := range regexp.MustCompile(`\{\{(\w+)\}\}`).FindAllStringSubmatch(text, -1) {
+				if _, ok := obj(rel["variables"])[name[1]]; !ok {
+					t.Errorf("%v %s: {{%s}} is not a variable", flags, e.Name(), name[1])
+				}
+			}
+		}
+	}
+}
+
+func TestWhatEachComponentMayDo(t *testing.T) {
+	for _, flags := range variants[:2] {
+		_, rel := write(t, testImages[0], flags...)
+		eq(t, having(rel, func(c m) bool { return truth(c["docker_socket"]) }), []string{}, flags)
+		eq(t, having(rel, func(c m) bool { return truth(c["docker_jobs"]) }), []string{"ep"}, flags)
+		eq(t, having(rel, func(c m) bool { return truth(c["token_file"]) }), []string{"ep"}, flags)
+		eq(t, having(rel, func(c m) bool { return truth(c["host_pid"]) }), []string{"watch"}, flags)
+		netAdmin := []string{"guard"}
+		if flags != nil {
+			netAdmin = []string{"guard", "vpn"}
+		}
+		eq(t, having(rel, func(c m) bool { return slices.Contains(strs(c["cap_add"]), "NET_ADMIN") }), netAdmin, flags)
+		ep := component(rel, "ep")
+		if !slices.Contains(strs(ep["after"]), "guard") {
+			t.Errorf("%v: ep does not wait for the guard", flags)
+		}
+		eq(t, having(rel, func(c m) bool { return truth(c["report"]) }), []string{"ep"}, flags)
+		eq(t, ep["report"], []string{"/usr/local/lib/htc-ep/ep", "report"}, flags)
+	}
+}
+
+func TestTheVPNReleaseHasNoOtherNetworkForJobs(t *testing.T) {
+	_, rel := write(t, testImages[0], "--vpn")
+	vars := obj(rel["variables"])
+	eq(t, obj(vars["HTC_EP_JOB_NETWORK"])["enum"], []string{"vpn", "none"})
+	if _, ok := obj(vars["CCB_OUTBOUND_NEXT_HOP"])["default"]; ok {
+		t.Error("CCB_OUTBOUND_NEXT_HOP has a default")
+	}
+	var networks []any
+	for _, n := range list(rel["networks"]) {
+		networks = append(networks, obj(n)["name"])
+	}
+	eq(t, networks, []string{"htc-ep", "chtc-vpn"})
+	jobs := obj(component(rel, "ep")["docker_jobs"])
+	eq(t, []any{jobs["networks"], jobs["dns"]}, []any{[]string{"none", "chtc-vpn"}, []string{"10.77.0.1"}})
+}
+
+// wrapperHas reports whether the docker wrapper's source has text.
+func wrapperHas(t *testing.T, text string) bool {
+	t.Helper()
+	sources, _ := filepath.Glob("../dockerwrap/*.go") //nolint:errcheck // a fixed pattern
+	for _, s := range sources {
+		if strings.HasSuffix(s, "_test.go") {
+			continue
+		}
+		if data, err := os.ReadFile(s); err == nil && strings.Contains(string(data), text) { //nolint:gosec // the repository's own files
+			return true
+		}
+	}
+	return false
+}
+
+// TestWhatJobsContainersMayHave: what the docker wrapper asks for, and no more.
+func TestWhatJobsContainersMayHave(t *testing.T) {
+	gpuArgs := strings.Fields(readFile(t, "../files/gpu-args"))
+	for _, flags := range variants {
+		out, rel := write(t, testImages[0], flags...)
+		ep := component(rel, "ep")
+		jobs := obj(ep["docker_jobs"])
+		for _, text := range []string{`"` + ep["job_label"].(string) + `"`, strconv.Itoa(int(jobs["min_uid"].(float64))), `"chtc-job/"`, `"htcondor.org/"`} { //nolint:forcetypeassert // as the release has them
+			if !wrapperHas(t, text) {
+				t.Errorf("%v: the docker wrapper does not have %s", flags, text)
+			}
+		}
+		eq(t, jobs["images"], []string{"chtc-job/", "htcondor.org/"}, flags)
+		sources := map[string]bool{}
+		for _, mount := range list(ep["mounts"]) {
+			if mo := obj(mount); mo["type"] == "bind" {
+				sources[mo["source"].(string)] = truth(mo["read_only"]) //nolint:forcetypeassert // sources are strings
+			}
+		}
+		binds := map[string]bool{}
+		for _, b := range list(jobs["binds"]) {
+			binds[obj(b)["path"].(string)] = truth(obj(b)["writable"]) //nolint:forcetypeassert // paths are strings
+		}
+		eq(t, binds, map[string]bool{"/var/lib/htc-ep/execute": true, "/run/htc-ep-cache": false}, flags)
+		if sources["/var/lib/htc-ep/execute"] {
+			t.Errorf("%v: the jobs' directory is read-only", flags)
+		}
+		if _, ok := sources["/run/htc-ep"]; !ok {
+			t.Errorf("%v: ep has no /run/htc-ep", flags)
+		}
+		if !sources["/run/htc-ep-cache"] {
+			t.Errorf("%v: the cache's directory is writable", flags)
+		}
+		eq(t, jobs["devices"], []string{"/dev/fuse"}, flags)
+		if !truth(jobs["apparmor"]) {
+			t.Errorf("%v: no AppArmor for jobs", flags)
+		}
+		eq(t, jobs["seccomp"], "@seccomp.json", flags)
+		if readFile(t, filepath.Join(out, "seccomp.json")) != readFile(t, "../files/seccomp.json") {
+			t.Errorf("%v: not the profile that the wrapper names", flags)
+		}
+		if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
+			t.Errorf("%v: no GPUs", flags)
+		}
+		eq(t, jobs["env"], []string{gpuArgs[slices.Index(gpuArgs, "--env")+1]}, flags)
+	}
+}
+
+func TestOnlyTheVPNReleasesGuardReachesABroker(t *testing.T) {
+	for _, c := range []struct {
+		flags    []string
+		template string
+	}{{nil, "@guard.network"}, {[]string{"--vpn"}, "@guard.vpn.network"}} {
+		out, rel := write(t, testImages[0], c.flags...)
+		var templates []any
+		for _, f := range list(component(rel, "guard")["files"]) {
+			templates = append(templates, obj(f)["template"])
+		}
+		eq(t, templates, []string{c.template}, c.flags)
+		lines := strings.Split(strings.TrimSuffix(readFile(t, filepath.Join(out, c.template[1:])), "\n"), "\n")
+		for _, line := range strings.Split(strings.TrimSuffix(readFile(t, "../release/guard.network"), "\n"), "\n") {
+			if !slices.Contains(lines, line) {
+				t.Errorf("%v: the VPN's has what the other has: %s", c.flags, line)
+			}
+		}
+		if slices.Contains(lines, "BROKER={{CCB_OUTBOUND_NEXT_HOP}}") != (c.flags != nil) {
+			t.Errorf("%v: BROKER", c.flags)
+		}
+	}
+}
+
+func TestTheWSLReleases(t *testing.T) {
+	for _, c := range []struct {
+		flags []string
+		name  string
+	}{{[]string{"--wsl"}, "chtc-wsl"}, {[]string{"--wsl", "--vpn"}, "chtc-wsl-vpn"}} {
+		_, rel := write(t, testImages[0], c.flags...)
+		eq(t, rel["name"], c.name)
+		eq(t, having(rel, func(c m) bool { return truth(c["gpus"]) }), []string{"ep"}, c.flags)
+		share := obj(obj(rel["variables"])["HTC_EP_SHARE_GPU"])
+		if share["type"] != "bool" || share["default"] != "false" || share["reload"] != nil {
+			t.Errorf("%v: HTC_EP_SHARE_GPU %v: the startd counts GPUs only as it starts", c.flags, share)
+		}
+		for _, part := range []string{"guard", "watch"} {
+			var windows []any
+			for _, mount := range list(component(rel, part)["mounts"]) {
+				if obj(mount)["source"] == "/run/htc-wsl" {
+					windows = append(windows, mount)
+				}
+			}
+			eq(t, windows, []m{{"type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl", "read_only": true}}, part)
+		}
+		var network any
+		for _, f := range list(component(rel, "guard")["files"]) {
+			if obj(f)["path"] == "network" {
+				network = obj(f)["template"]
+				break
+			}
+		}
+		want := "@guard.network"
+		if slices.Contains(c.flags, "--vpn") {
+			want = "@guard.vpn.network"
+		}
+		eq(t, network, want, c.flags)
+		eq(t, rel["host"], "wsl")
+		var paths []string
+		for _, f := range list(component(rel, "ep")["files"]) {
+			paths = append(paths, obj(f)["path"].(string)) //nolint:forcetypeassert // paths are strings
+		}
+		last := []string{"condor.d/51-machine.conf", "condor.d/80-wsl.conf"}
+		if slices.Contains(c.flags, "--vpn") {
+			last = append(last, "condor.d/85-outbound.conf")
+		}
+		last = append(last, "condor.d/90-release.conf")
+		eq(t, paths[len(paths)-len(last):], last, c.flags)
+	}
+	_, spark := write(t, testImages[0])
+	if spark["host"] != nil {
+		t.Error("chtc-spark has a host")
+	}
+	if _, ok := obj(spark["variables"])["HTC_EP_SHARE_GPU"]; ok {
+		t.Error("chtc-spark has HTC_EP_SHARE_GPU")
+	}
+}
+
+// The Spark's policy is untouched; a PC runs jobs without the GPU too, and
+// jobs with it only as owner-probe allows.
+func TestTheWSLReleasesGPU(t *testing.T) {
+	out, _ := write(t, testImages[0], "--wsl")
+	text := readFile(t, filepath.Join(out, "ep.wsl.conf"))
+	for _, want := range []string{
+		"if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nelif $(HTC_EP_GPU_BROKEN:false)\n    STARTD_DETECT_GPUS = false\nendif\n",
+		"\nWantsThisMachine = (TARGET.is_resumable ?: False)\n",
+		"\nSTART = ($(START)) && ((TARGET.RequestGPUs ?: 0) == 0 || GpuJobsMayStart =?= True)\n",
+		"\nPREEMPT = ($(PREEMPT)) || ((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False)\n",
+		// A drain does not keep a job with the GPU beside the owner.
+		"\nMaxJobRetirementTime = ifThenElse((MY.GPUs ?: 0) > 0 && GpuJobsMustLeave =!= False, 0, $(MaxJobRetirementTime))\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ep.wsl.conf has no %q", want)
+		}
+	}
+	if !strings.Contains(readFile(t, "../release/ep.policy.conf"), "((TARGET.RequestGPUs ?: 0) > 0 || (MY.TotalGPUs ?: 0) == 0))") {
+		t.Error("the Spark's policy changed")
+	}
+}
+
+// TestTheWSLReleasesMemory: the settings as HTCondor works them out, in
+// machines of several sizes.
+func TestTheWSLReleasesMemory(t *testing.T) {
+	out, rel := write(t, testImages[0], "--wsl")
+	_, spark := write(t, testImages[0])
+	names := []string{"RESERVED_MEMORY", "StartFreeMemory", "EvictFreeMemory", "HurryFreeMemory", "KillFreeMemory"}
+	number := func(v any) int {
+		n, err := strconv.Atoi(fmt.Sprint(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, name := range append(slices.Clone(names), "RESERVED_DISK") {
+		ours, theirs := obj(obj(rel["variables"])[name]), obj(obj(spark["variables"])[name])
+		if number(ours["default"]) >= number(theirs["default"]) {
+			t.Errorf("%s: %v is not less than %v", name, ours["default"], theirs["default"])
+		}
+		if number(ours["default"]) < number(ours["min"]) {
+			t.Errorf("%s: %v is less than its least, %v", name, ours["default"], ours["min"])
+		}
+	}
+	lines := map[string]string{}
+	memoryPart, _, _ := strings.Cut(readFile(t, filepath.Join(out, "ep.wsl.conf")), "\n\n")
+	for _, line := range strings.Split(memoryPart, "\n") {
+		if line[0] != '#' {
+			name, value, _ := strings.Cut(line, " = ")
+			lines[name] = value
+		}
+	}
+	eq(t, slices.Sorted(maps.Keys(lines)), slices.Sorted(slices.Values(names)))
+	allMillion := map[string]int{}
+	for _, n := range names {
+		allMillion[n] = 1_000_000
+	}
+	for _, c := range []struct {
+		memory int
+		values map[string]int
+		want   []int64
+	}{
+		{4096, nil, []int64{1536, 1024, 256, 170, 128}},
+		{8192, nil, []int64{1536, 2048, 512, 341, 256}},
+		{16384, nil, []int64{2048, 4096, 1024, 682, 512}},
+		{65536, nil, []int64{4096, 8192, 1024, 768, 512}},
+		{65536, allMillion, []int64{8192, 16384, 4096, 2730, 2048}},
+		{8192, map[string]int{"RESERVED_MEMORY": 1024, "EvictFreeMemory": 512}, []int64{1024, 2048, 512, 341, 256}},
+	} {
+		var got []int64
+		for _, name := range names {
+			value, ok := c.values[name]
+			if !ok {
+				value = number(obj(obj(rel["variables"])[name])["default"])
+			}
+			text := strings.NewReplacer("$("+name+")", strconv.Itoa(value), "$(DETECTED_MEMORY)", strconv.Itoa(c.memory)).Replace(lines[name])
+			if !regexp.MustCompile(`^[0-9a-z(){}, /]+$`).MatchString(text) {
+				t.Fatalf("%s: %s", name, text)
+			}
+			expr, err := classad.ParseExpr(text)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			n, err := expr.Eval(nil).IntValue()
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			got = append(got, n)
+		}
+		eq(t, got, c.want, c.memory)
+		if !slices.IsSortedFunc(got[2:], func(a, b int64) int { return int(b - a) }) {
+			t.Errorf("%d: %v is not in descending order", c.memory, got[2:])
+		}
+		if got[2] >= got[0] {
+			t.Errorf("%d: %v", c.memory, got)
+		}
+	}
+}
+
+func TestTheCache(t *testing.T) {
+	for _, flags := range variants {
+		out, rel := write(t, testImages[0], flags...)
+		cache := component(rel, "cache")
+		vpn := slices.Contains(flags, "--vpn")
+		if vpn {
+			// Through the exit, as the jobs: the network that the vpn component drives,
+			// whose gateway answers its names.
+			var network m
+			for _, n := range list(rel["networks"]) {
+				if obj(n)["name"] == cache["network"] {
+					network = obj(n)
+				}
+			}
+			eq(t, []any{network["driver"], network["after"]}, []any{"htc-ccb-vpn", "vpn"}, flags)
+			eq(t, []any{cache["dns"], cache["after"]}, []any{[]any{network["gateway"]}, []string{"guard", "vpn"}}, flags)
+			names := having(rel, func(m) bool { return true })
+			eq(t, names[len(names)-2:], []string{"ep", "cache"}, "listed after ep, whose broker its network needs")
+		} else {
+			eq(t, []any{cache["network"], cache["after"]}, []any{"htc-ep", []string{"guard"}}, flags)
+			if _, ok := cache["dns"]; ok {
+				t.Errorf("%v: the cache has dns", flags)
+			}
+		}
+		withDNS := []string{}
+		if vpn {
+			withDNS = []string{"cache"}
+		}
+		eq(t, having(rel, func(c m) bool { _, ok := c["dns"]; return ok }), withDNS, flags)
+		for _, k := range []string{"cap_add", "devices", "host_pid", "gpus", "docker_socket", "docker_jobs", "token_file"} {
+			if _, ok := cache[k]; ok {
+				t.Errorf("%v: the cache has %s", flags, k)
+			}
+		}
+		var writable, readOnly []any
+		for _, mount := range list(cache["mounts"]) {
+			mo := obj(mount)
+			if mo["type"] == "bind" && !truth(mo["read_only"]) {
+				writable = append(writable, mo["source"])
+			}
+			if truth(mo["read_only"]) {
+				readOnly = append(readOnly, mo["source"])
+			}
+		}
+		eq(t, writable, []string{"/run/htc-ep-cache"}, flags)
+		eq(t, readOnly, []string{"/run/htc-ep/firewall"}, "only the guard's report")
+		for _, part := range components(rel) {
+			var targets []string
+			for _, mount := range list(part["mounts"]) {
+				targets = append(targets, obj(mount)["target"].(string)) //nolint:forcetypeassert // targets are strings
+			}
+			for _, mount := range list(part["mounts"]) {
+				mo := obj(mount)
+				for _, target := range targets {
+					if truth(mo["read_only"]) && strings.HasPrefix(target, mo["target"].(string)+"/") { //nolint:forcetypeassert // targets are strings
+						t.Errorf("%s: Docker cannot make %s in %s, which is read-only", part["name"], target, mo["target"])
+					}
+				}
+			}
+		}
+		eq(t, having(rel, func(c m) bool { return slices.Contains(strs(c["after"]), "cache") }), []string{}, "nothing waits for it")
+		eq(t, having(rel, func(c m) bool {
+			return slices.ContainsFunc(list(c["mounts"]), func(mount any) bool { return obj(mount)["type"] == "volume" })
+		}), []string{"cache"}, flags)
+		size := obj(obj(rel["variables"])["HTC_EP_PELICAN_CACHE_SIZE"])
+		eq(t, []any{size["type"], size["default"], size["min"]}, []any{"int", "0", 0}, flags)
+		eq(t, readFile(t, filepath.Join(out, "cache.conf")), "SIZE={{HTC_EP_PELICAN_CACHE_SIZE}}\nRESERVED_DISK={{RESERVED_DISK}}\n", flags)
+	}
+}
+
+func TestHTCondorsConnectionsUseTheTunnelOnlyWhenTold(t *testing.T) {
+	if _, rel := write(t, testImages[0]); obj(rel["variables"])["USE_OUTBOUND_CCB"] != nil {
+		t.Error("chtc-spark has USE_OUTBOUND_CCB")
+	}
+	out, rel := write(t, testImages[0], "--vpn")
+	variable := obj(obj(rel["variables"])["USE_OUTBOUND_CCB"])
+	_, reload := variable["reload"]
+	eq(t, []any{variable["type"], variable["default"], reload}, []any{"bool", "false", false})
+	if !slices.Contains(strings.Split(readFile(t, filepath.Join(out, "guard.vpn.network")), "\n"), "OUTBOUND_CCB={{USE_OUTBOUND_CCB}}") {
+		t.Error("the guard does not hear of USE_OUTBOUND_CCB")
+	}
+}
+
+func TestADrainEndsBeforeTheEPIsStopped(t *testing.T) {
+	_, rel := write(t, testImages[0])
+	limit := int(component(rel, "ep")["drain_limit_seconds"].(float64)) //nolint:forcetypeassert // a number
+	retirement := obj(obj(rel["variables"])["DrainRetirement"])
+	eq(t, []any{retirement["default"], retirement["max"], retirement["reload"]}, []any{strconv.Itoa(limit - 120), limit - 120, true})
+	policy := readFile(t, "../release/ep.policy.conf")
+	if regexp.MustCompile(`(?m)^DrainRetirement\s*=`).MatchString(policy) {
+		t.Error("the policy sets DrainRetirement")
+	}
+	if !strings.Contains(policy, "$(DrainRetirement)") {
+		t.Error("the policy does not use DrainRetirement")
+	}
+}
+
+func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
+	for _, flags := range variants[:2] {
+		out, rel := write(t, testImages[0], flags...)
+		eq(t, rel["format"], 2)
+		vars := obj(rel["variables"])
+		eq(t, vars["StartIdleTime"], m{
+			"type": "int", "description": "Time without the owner before a job may start",
+			"min": 60, "max": 86400, "reload": true, "default": "900"}, flags)
+		eq(t, obj(vars["START"])["type"], "expr")
+		eq(t, obj(vars["HTC_EP_DEFAULT_IMAGE"])["default"], "docker://"+testImages[0])
+		if _, ok := vars["DEFAULT_CONTAINER_IMAGE"]; ok {
+			t.Error("DEFAULT_CONTAINER_IMAGE is a variable")
+		}
+		ep := component(rel, "ep")
+		var paths, outbound []string
+		var files []m
+		for _, f := range list(ep["files"]) {
+			p := obj(f)["path"].(string) //nolint:forcetypeassert // paths are strings
+			paths = append(paths, p)
+			if strings.Contains(p, "outbound") {
+				outbound = append(outbound, p)
+			} else {
+				files = append(files, obj(f))
+			}
+		}
+		// Only the VPN's release has a file between the last layer and the release's own.
+		wantOutbound := []string(nil)
+		beforeRelease := "condor.d/51-machine.conf"
+		if flags != nil {
+			wantOutbound = []string{"condor.d/85-outbound.conf"}
+			beforeRelease = "condor.d/85-outbound.conf"
+		}
+		eq(t, outbound, wantOutbound, flags)
+		eq(t, paths[len(paths)-2:], []string{beforeRelease, "condor.d/90-release.conf"}, flags)
+		var lastPaths []any
+		var lastLayers []any
+		for _, f := range files[len(files)-6:] {
+			lastPaths = append(lastPaths, f["path"])
+			lastLayers = append(lastLayers, []any{f["layer"], truth(f["reload"])})
+		}
+		eq(t, lastPaths, []string{"condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
+			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"}, flags)
+		eq(t, lastLayers, []any{[]any{"defaults", false}, []any{"profile", false}, []any{"profile", true},
+			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}}, flags)
+		// What reloaded in place before reloads still; the rest replaces the container.
+		var reloading []string
+		for name, v := range vars {
+			if truth(obj(v)["reload"]) {
+				reloading = append(reloading, name)
+			}
+		}
+		slices.Sort(reloading)
+		eq(t, reloading, []string{"DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS",
+			"HTC_EP_LENDING_HOURS", "HurryFreeMemory", "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"}, flags)
+		// The lending hours reach owner-probe as one value, every hour by default.
+		hours := obj(vars["HTC_EP_LENDING_HOURS"])
+		eq(t, []any{hours["type"], hours["default"]}, []any{"string", ""})
+		if !regexp.MustCompile(`(?m)^STARTD_CRON_OWNER_ENV = ".* LENDING_HOURS='\$\(HTC_EP_LENDING_HOURS\)'"$`).MatchString(readFile(t, filepath.Join(out, "ep.machine.conf"))) {
+			t.Error("owner-probe does not hear of the lending hours")
+		}
+		// Only the guard's and the cache's files, which are not HTCondor's, have values filled in.
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if !slices.Contains([]string{"guard.network", "guard.vpn.network", "cache.conf"}, e.Name()) &&
+				strings.Contains(readFile(t, filepath.Join(out, e.Name())), "{{") {
+				t.Errorf("%v: %s has {{", flags, e.Name())
+			}
+		}
+	}
+}
+
+func TestTheMacRelease(t *testing.T) {
+	out, rel := write(t, "", "--mac")
+	eq(t, []any{rel["name"], rel["platform"], rel["format"]}, []any{"chtc-mac", "darwin/arm64", 2})
+	eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3})
+	eq(t, rel["min_zygote"], "v0.1.0-rc.14")
+	if _, ok := rel["networks"]; ok {
+		t.Error("chtc-mac has networks")
+	}
+	eq(t, having(rel, func(m) bool { return true }), []string{"guard", "condor"})
+	eq(t, having(rel, func(c m) bool { return c["kind"] != "process" }), []string{})
+	eq(t, having(rel, func(c m) bool { _, ok := c["image"]; return ok }), []string{})
+	eq(t, component(rel, "condor")["after"], []string{"guard"})
+	eq(t, component(rel, "condor")["token_file"], "/private/var/htc-mac/tokens.d/pool")
+	vars := obj(rel["variables"])
+	eq(t, slices.Sorted(maps.Keys(vars)), []string{"AllowedJobs", "CCB_OUTBOUND_NEXT_HOP", "CONDOR_HOST", "USE_OUTBOUND_CCB"})
+	eq(t, obj(vars["AllowedJobs"])["type"], "expr")
+	for name, v := range vars {
+		if !truth(obj(v)["reload"]) {
+			t.Errorf("%s does not reload", name)
+		}
+	}
+	eq(t, []any{obj(vars["USE_OUTBOUND_CCB"])["type"], obj(vars["USE_OUTBOUND_CCB"])["default"]}, []any{"bool", "false"})
+	hop := obj(vars["CCB_OUTBOUND_NEXT_HOP"])
+	eq(t, []any{hop["type"], hop["default"]}, []any{"string", ""})
+	pattern := regexp.MustCompile(`^(?:` + hop["pattern"].(string) + `)$`) //nolint:forcetypeassert // a string
+	for value, ok := range map[string]bool{"": true, "wss://ccb.example.org/ccb/tunnel": true, "ws://ccb.example.org/ccb/tunnel": false, "wss://": false} {
+		if pattern.MatchString(value) != ok {
+			t.Errorf("%q: %t", value, !ok)
+		}
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	eq(t, names, []string{"mac.pool.conf", "release.json"})
+	eq(t, readFile(t, filepath.Join(out, "mac.pool.conf")), "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n"+
+		"USE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n")
+	diff := showDiff(t, "none", out)
+	if !strings.Contains(diff, "| Image | none | none |") {
+		t.Errorf("the difference:\n%s", diff)
+	}
+	for _, flags := range [][]string{{testImages[0]}, {"", "--vpn"}, {"", "--wsl"}} {
+		o := options(flags[0], append([]string{"--mac"}, flags[1:]...)...)
+		if _, err := Build(o); err == nil {
+			t.Errorf("--mac %v", flags)
+		}
+	}
+}
+
+func TestIntSettings(t *testing.T) {
+	for text, want := range map[string]int64{"15": 15, "15 * $(MINUTE)": 900, "2 * $(hour) + 1": 7201, "(1 + 2) * 3": 9, "-4": -4, "1 - 2 - 3": -4} {
+		got, err := Integer(text)
+		if err != nil || got != want {
+			t.Errorf("%q: %v, %v", text, got, err)
+		}
+	}
+	for _, text := range []string{"1.5", "x", "2 ** 8", "1 / 2", "(1 + 2", "1 2", "1_000", "0x10", "",
+		"4294967296 * 4294967296", "9223372036854775807 + 1", "-9223372036854775807 - 2", "-(-9223372036854775807 - 1)", "9223372036854775808"} {
+		if got, err := Integer(text); err == nil {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}
+
+func TestBadArguments(t *testing.T) {
+	for _, c := range []struct{ image, version string }{{"ghcr.io/x/y:1", "1"}, {testImages[0] + " ", "1"}, {testImages[0], `a"b`}, {"", "1"}} {
+		o := options(c.image)
+		o.Version, o.Epoch = c.version, 1
+		if _, err := Build(o); err == nil {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+// showDiff is the difference between the releases at two paths.
+func showDiff(t *testing.T, oldPath, newPath string) string {
+	t.Helper()
+	old, err := Load(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := Load(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := Diff(old, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func TestTheDifference(t *testing.T) {
+	old, rel := write(t, testImages[0])
+	newDir, _ := write(t, testImages[1])
+	f, err := os.OpenFile(filepath.Join(newDir, "ep.policy.conf"), os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("EXTRA = 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range components(rel) {
+		holders := []struct {
+			holder m
+			key    string
+		}{{c, "apparmor"}, {obj(c["docker_jobs"]), "seccomp"}}
+		for _, file := range list(c["files"]) {
+			holders = append(holders, struct {
+				holder m
+				key    string
+			}{obj(file), "template"})
+		}
+		for _, h := range holders {
+			if name, ok := strings.CutPrefix(fmt.Sprint(h.holder[h.key]), "@"); ok && h.holder != nil {
+				h.holder[h.key] = readFile(t, filepath.Join(old, name))
+			}
+		}
+	}
+	// The oldest htc-zygote that runs it is signed beside it.
+	requirements, err := json.Marshal(m{"format": 1, "release": "sha256:" + strings.Repeat("0", 64), "min_zygote": rel["min_zygote"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(rel, "min_zygote")
+	payload, err := json.Marshal(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := filepath.Join(t.TempDir(), "signed")
+	envelope, err := json.Marshal(m{"key_id": "k", "payload": base64.StdEncoding.EncodeToString(payload),
+		"requirements": m{"key_id": "k", "payload": base64.StdEncoding.EncodeToString(requirements)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(signed, envelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, was := range []string{old, signed} {
+		text := showDiff(t, was, newDir)
+		for _, want := range []string{
+			fmt.Sprintf("| Image | %s | %s |", testImages[0], testImages[1]),
+			"\n1 lines differ",
+			"+components[ep].files[condor.d/20-policy.conf].template: EXTRA = 1\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in\n%s", was, want, text)
+			}
+		}
+		if strings.Contains(text, "min_zygote") {
+			t.Errorf("%s: min_zygote differs:\n%s", was, text)
+		}
+	}
+	if text := showDiff(t, "none", newDir); !strings.Contains(text, "| Image | none |") {
+		t.Errorf("the first:\n%s", text)
+	}
+}
+
+// TestTheDifferenceOfAnEpoch: the epoch that a host refuses is said, and an
+// epoch of 0 is shown as none.
+func TestTheDifferenceOfAnEpoch(t *testing.T) {
+	a, b := m{"name": "r", "version": "1", "epoch": json.Number("0")}, m{"name": "r", "version": "1", "epoch": json.Number("0")}
+	text, err := Diff(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "| Epoch | none | 0 (unchanged) |") || !strings.Contains(text, "| Version | 1 | 1 (unchanged) |") {
+		t.Error(text)
+	}
+	a["epoch"] = json.Number("2")
+	if text, _ := Diff(a, b); !strings.Contains(text, "its epoch is lower") { //nolint:errcheck // checked above
+		t.Error(text)
+	}
+	b["name"] = "s"
+	if _, err := Diff(a, b); err == nil || err.Error() != "these are different releases: r and s" {
+		t.Error(err)
+	}
+}
+
+func TestVariables(t *testing.T) {
+	vars, err := Variables("# comment\n[A]\ntype = string\nvalues=x,y\ndefault=x\n\n[B]\ntype=int\nrange=1,\ndefault=2 * $(MINUTE)\nreload=true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(vars)
+	var got m
+	if err == nil {
+		err = json.Unmarshal(data, &got)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, got, m{"A": m{"type": "enum", "enum": []string{"x", "y"}, "default": "x"},
+		"B": m{"type": "int", "min": 1, "default": "120", "reload": true}})
+	for _, text := range []string{"type=int\n", "[A]\ntype=int\n[A]\ntype=int\n", "[A]\ntype=int\ntype=int\n", "[A]\ntype=int\nsize=1\n",
+		"[A]\ndefault=1\n", "[A]\ntype=int\nvalues=1,2\n", "[A]\ntype=int\nrange=x,\n", "[A]\ntype=int\nreload=yes\n", "[A]\ntype\n"} {
+		if _, err := Variables(text); err == nil {
+			t.Errorf("%q", text)
+		}
+	}
+}
+
+func TestChangedLines(t *testing.T) {
+	got := changed([]string{"a", "b", "c", "d", "e"}, []string{"a", "x", "c", "e", "f"})
+	eq(t, got, []string{"-b", "+x", "-d", "+f"})
+}
+
+func TestALineBreakAtTheEndIsAChange(t *testing.T) {
+	for _, c := range [][2]string{{"x", "x\n"}, {"a\nb\n", "a\nb"}, {"a\n", "a\n\n"}} {
+		old := m{"name": "r", "version": "1", "epoch": json.Number("1"), "template": c[0]}
+		newer := m{"name": "r", "version": "1", "epoch": json.Number("1"), "template": c[1]}
+		text, err := Diff(old, newer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text, "\n1 lines differ") {
+			t.Errorf("%q to %q:\n%s", c[0], c[1], text)
+		}
+	}
+}

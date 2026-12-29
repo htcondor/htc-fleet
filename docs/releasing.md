@@ -8,9 +8,9 @@
 3. `gh release create v1.2.3 --generate-notes`
 4. The workflow builds `htc-zygote` and its packages, then waits. Its summary
    shows the checksums of `htc-zygote` and its packages, and what changed in the
-   Spark, WSL and Mac releases since the last signed one. Read it, then approve
+   Linux, WSL and Mac releases since the last signed one. Read it, then approve
    `release-approval`, once; every job that signs waits for that job.
-5. The signing job signs the RPMs, then the Spark, WSL and Mac releases and the update,
+5. The signing job signs the RPMs, then the Linux, WSL and Mac releases and the update,
    which lists every package of `htc-zygote` with its SHA-256 as signed.
 6. The workflow checks the signatures against `keys/ci.pub` and
    `keys/htc-fleet-packages*.asc`, builds `htc-fleetd` around the signed files,
@@ -34,7 +34,7 @@
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi`, `htc-fleet-setup-VERSION-x64-unsigned.exe` | The same, not signed, in place of them until signing is set up |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/htcondor/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
-| `ghcr.io/htcondor/htc-ep` | The execution point that the Spark releases run |
+| `ghcr.io/htcondor/htc-ep` | The [Linux execution point](../linux/README.md), which the Linux and WSL releases run |
 
 ## Signing
 

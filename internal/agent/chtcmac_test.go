@@ -2,7 +2,6 @@ package agent
 
 import (
 	"crypto/mldsa"
-	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
@@ -12,51 +11,28 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/htcondor/htc-fleet/linux/releases"
 	"github.com/htcondor/htc-fleet/release"
 )
 
-// toolRelease runs spark/tools/release with args and reads the release it
-// writes, with the content of its "@name" files in place.
+// toolRelease makes the release that htc-ep-release render makes with args,
+// with the content of its "@name" files in place.
 func toolRelease(t *testing.T, args ...string) *release.Release {
 	t.Helper()
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("tools/release needs python3")
-	}
-	out := filepath.Join(t.TempDir(), "release")
-	cmd := exec.CommandContext(t.Context(), python, append(append([]string{"../../spark/tools/release"}, args...), out)...) //nolint:gosec // the test's own arguments
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tools/release %s: %v\n%s", strings.Join(args, " "), err, msg)
-	}
-	data, err := os.ReadFile(filepath.Join(out, "release.json")) //nolint:gosec // the test's own file
+	o, _, err := releases.ParseFlags(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var r release.Release
-	if err := json.Unmarshal(data, &r); err != nil {
+	o.Source, o.Files = "../../linux/release", "../../linux/files"
+	r, err := releases.Build(o)
+	if err != nil {
+		t.Fatalf("%s: %v", strings.Join(args, " "), err)
+	}
+	typed, err := r.Typed()
+	if err != nil {
 		t.Fatal(err)
 	}
-	inline := func(text *string) {
-		if name, ok := strings.CutPrefix(*text, "@"); ok {
-			b, err := os.ReadFile(filepath.Join(out, name)) //nolint:gosec // the test's own files
-			if err != nil {
-				t.Fatal(err)
-			}
-			*text = string(b)
-		}
-	}
-	for i := range r.Components {
-		c := &r.Components[i]
-		inline(&c.AppArmor)
-		inline(&c.Seccomp)
-		if c.DockerJobs != nil {
-			inline(&c.DockerJobs.Seccomp)
-		}
-		for j := range c.Files {
-			inline(&c.Files[j].Template)
-		}
-	}
-	return &r
+	return typed
 }
 
 // macPackagePolicy is the policy of a Mac with the htc-mac package: the

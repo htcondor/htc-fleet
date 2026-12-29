@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/htcondor/htc-fleet/linux/releases"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -214,22 +213,21 @@ func readTestKey(t *testing.T, path string) *mldsa.PrivateKey {
 	return key
 }
 
-// Each release made from spark/release declares the oldest htc-zygote that
+// Each release made from linux/release declares the oldest htc-zygote that
 // runs it, no older than what it uses needs.
-func TestSparkReleasesDeclareTheirMinimum(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("the releases are made by a script, which needs Python")
-	}
-	for _, flags := range [][]string{{}, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}, {"--mac"}} {
-		out := filepath.Join(t.TempDir(), "r")
-		args := append([]string{"../../spark/tools/release", "--version", "1.0", "--epoch", "0"}, flags...)
-		if !slices.Contains(flags, "--mac") {
-			args = append(args, "--image", "ghcr.io/example/htc-ep@sha256:"+strings.Repeat("0", 64))
+func TestLinuxReleasesDeclareTheirMinimum(t *testing.T) {
+	for _, o := range []releases.Options{{}, {VPN: true}, {WSL: true}, {WSL: true, VPN: true}, {Mac: true}} {
+		o.Version, o.Epoch, o.Source, o.Files = "1.0", 0, "../../linux/release", "../../linux/files"
+		if !o.Mac {
+			o.Image = "ghcr.io/example/htc-ep@sha256:" + strings.Repeat("0", 64)
 		}
-		cmd := exec.CommandContext(t.Context(), python, append(args, out)...) //nolint:gosec // the test's own arguments
-		if msg, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("tools/release %v: %v\n%s", flags, err, msg)
+		out := filepath.Join(t.TempDir(), "r")
+		built, err := releases.Build(o)
+		if err != nil {
+			t.Fatalf("%+v: %v", o, err)
+		}
+		if err := built.Write(out); err != nil {
+			t.Fatal(err)
 		}
 		r, minZygote, err := load(out)
 		if err != nil {

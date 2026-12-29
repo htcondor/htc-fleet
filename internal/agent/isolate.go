@@ -70,6 +70,8 @@ type isolator struct {
 	// looked is the want whose hosts names has: what the rules are made of.
 	looked     *isolated
 	names      map[string][]netip.Addr // the zones' hosts, as last looked up
+	answered   map[string]time.Time    // when each of names last had an address
+	now        func() time.Time        // time.Now if nil
 	ready      string                  // key of the goal's plan whose zones the kernel has
 	problem    string                  // why the kernel does not have the rules
 	impossible bool                    // the problem is that this host cannot have them
@@ -117,12 +119,19 @@ func newIsolator(log *slog.Logger, wake func()) *isolator {
 	return &isolator{
 		log: log, kernel: &isolation.NFTables{}, follow: isolation.Follow(0),
 		network:   func() (isolation.Network, error) { return isolation.ReadNetwork(0) },
-		resolvers: func() []netip.Addr { return isolation.ReadResolvers(isolation.ResolvConfs...) },
+		resolvers: containerResolvers,
 		lookup:    lookupHost,
 		wake:      wake,
 		changed:   make(chan struct{}, 1),
 		names:     map[string][]netip.Addr{},
 	}
+}
+
+// containerResolvers are the name servers that Docker gives containers, or
+// none if they cannot be read.
+func containerResolvers() []netip.Addr {
+	found, _ := dockerResolvers(resolvConfs)
+	return found
 }
 
 // lookupHost gives the IPv4 and the IPv6 addresses of a name, sorted, IPv4
@@ -394,9 +403,15 @@ func (i *isolator) lookups(ctx context.Context, poke func()) {
 	}
 }
 
+// remember is how long a name's last addresses stand in for it while it
+// cannot be looked up.
+const remember = 10 * time.Minute
+
 // lookUp looks up the hosts of the zones that are wanted, and says whether
 // any of their addresses, or what is wanted, changed. A name that cannot be
-// looked up has none. If what is wanted changes meanwhile, it keeps nothing.
+// looked up, or has no address, keeps the addresses it last had if they were
+// found less than remember ago, and has none after that. If what is wanted
+// changes meanwhile, it keeps nothing.
 func (i *isolator) lookUp(ctx context.Context) bool {
 	i.mu.Lock()
 	want, gen := i.want, i.gen
@@ -423,11 +438,26 @@ func (i *isolator) lookUp(ctx context.Context) bool {
 	if i.gen != gen {
 		return false
 	}
+	now := time.Now
+	if i.now != nil {
+		now = i.now
+	}
+	t := now()
+	answered := map[string]time.Time{}
+	for host, addrs := range found {
+		last, ok := i.answered[host]
+		switch {
+		case len(addrs) > 0:
+			answered[host] = t
+		case ok && len(i.names[host]) > 0 && t.Sub(last) < remember:
+			found[host], answered[host] = i.names[host], last
+		}
+	}
 	changed := i.looked != want || len(found) != len(i.names)
 	for host, addrs := range found {
 		changed = changed || !slices.Equal(addrs, i.names[host])
 	}
-	i.names, i.looked = found, want
+	i.names, i.answered, i.looked = found, answered, want
 	return changed
 }
 

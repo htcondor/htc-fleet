@@ -1,0 +1,420 @@
+// Copyright 2026 Morgridge Institute for Research
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package dockerwrap
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+var (
+	own      = "ghcr.io/x/htc-ep@sha256:" + strings.Repeat("a", 64)
+	settings = map[string]string{"JOB_NETWORK": "nat", "IMAGE": own, "DEFAULT_IMAGE": "", "ALLOW_NETS": ""}
+	sandbox  = htcep.Execute + "/dir_12"
+	starter  = []string{"--cpu-shares=100", "--memory=200m", "--cap-drop=all", "--cap-add=SYS_PTRACE", "--security-opt",
+		"no-new-privileges", "--init", "--name", "HTCJob4_0_slot1_1_PID12", "--label=org.htcondorproject=True",
+		"--log-driver", "none", "-e", "A=--privileged", "-e", "NVIDIA_VISIBLE_DEVICES=all", "--volume",
+		sandbox + ":" + sandbox, "--volume", sandbox + "/scratch:" + sandbox + "/scratch", "--device", "/dev/nvidiactl",
+		"--workdir", sandbox + "/scratch", "--user", "1900000001:1900000001", "--group-add", "1900000001",
+		"--network=chtc-jobs", "--hostname", "u-4.0-spark"}
+	cgroupOnly = map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n"}
+)
+
+func reading(files map[string]string) func(string) (string, bool) {
+	return func(path string) (string, bool) {
+		text, ok := files[path]
+		return text, ok
+	}
+}
+
+func testWrapper(setting map[string]string, files map[string]string) wrapper {
+	if files == nil {
+		files = cgroupOnly
+	}
+	return wrapper{setting: setting, read: reading(files), exists: func(string) bool { return false },
+		gpuShared: func() bool { return false }, cacheSocket: htcep.CacheSocket}
+}
+
+func with(args ...[]string) []string { return slices.Concat(args...) }
+
+func create(t *testing.T, args []string, files map[string]string) []string {
+	t.Helper()
+	out, err := testWrapper(settings, files).createCommand(args)
+	if err != nil {
+		t.Fatalf("refused %q: %v", args, err)
+	}
+	return out
+}
+
+func refused(t *testing.T, args []string) string {
+	t.Helper()
+	out, err := testWrapper(settings, nil).createCommand(args)
+	if err == nil {
+		t.Fatalf("not refused %q: %q", args, out)
+	}
+	return err.Error()
+}
+
+func TestAJob(t *testing.T) {
+	out := create(t, with(starter, []string{"alpine:3.22", "./run", "--network=host"}), nil)
+	image := slices.Index(out, "chtc-job/alpine:3.22")
+	if image < 0 || !slices.Equal(out[image+1:], []string{"./run", "--network=host"}) {
+		t.Fatalf("command: %q", out)
+	}
+	options := out[:image]
+	var some []string
+	for _, o := range options {
+		if strings.Contains(o, "network") || strings.Contains(o, "volume") || strings.Contains(o, "cap") || strings.Contains(o, "device") {
+			some = append(some, o)
+		}
+	}
+	if want := []string{"--cap-drop=ALL", "--network=chtc-jobs", "--volume=" + sandbox + ":" + sandbox}; !slices.Equal(some, want) {
+		t.Errorf("options %q, not %q", some, want)
+	}
+	if !slices.Contains(options, "--cgroup-parent=htc-jobs.slice") || !slices.Contains(options, "--env=A=--privileged") {
+		t.Errorf("options: %q", options)
+	}
+	for _, o := range options {
+		if strings.Contains(o, "NVIDIA") || strings.Contains(o, "seccomp") {
+			t.Errorf("option %q", o)
+		}
+	}
+	for _, o := range options[2:] {
+		if !strings.HasPrefix(o, "-") && o != "no-new-privileges" {
+			t.Errorf("option %q", o)
+		}
+	}
+}
+
+func TestTheCacheIfThereIsOne(t *testing.T) {
+	for _, o := range create(t, with(starter, []string{"alpine"}), nil) {
+		if strings.Contains(strings.ToLower(o), "cache") {
+			t.Errorf("option %q without a cache", o)
+		}
+	}
+	d := t.TempDir()
+	if err := os.WriteFile(d+"/pelican.sock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := testWrapper(settings, nil)
+	w.cacheSocket, w.exists = d+"/pelican.sock", exists
+	options, err := w.createCommand(with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alone []string
+	for _, o := range starter {
+		alone = append(alone, strings.ReplaceAll(o, "--network=chtc-jobs", "--network=none"))
+	}
+	w.setting = map[string]string{"JOB_NETWORK": "none", "IMAGE": own}
+	without, err := w.createCommand(append(alone, "alpine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(options, "--mount=type=bind,source="+d+",target="+d+",readonly") {
+		t.Errorf("no mount: %q", options)
+	}
+	var pelican []string
+	for _, o := range options {
+		if strings.Contains(o, "PELICAN") {
+			pelican = append(pelican, o)
+		}
+	}
+	if last := pelican[len(pelican)-1]; last != "--env=HTC_EP_PELICAN_CACHE=unix://"+d+"/pelican.sock,+" {
+		t.Errorf("last: %q", last)
+	}
+	if !slices.Contains(without, "--network=none") {
+		t.Errorf("network: %q", without)
+	}
+	for _, o := range without {
+		if strings.Contains(strings.ToLower(o), "cache") || strings.Contains(o, "PELICAN") {
+			t.Errorf("a job with no network has %q", o)
+		}
+	}
+}
+
+func apparmorOptions(out []string) []string {
+	var found []string
+	for _, o := range out {
+		if strings.Contains(o, "apparmor") {
+			found = append(found, o)
+		}
+	}
+	return found
+}
+
+func TestOnlyApptainerGetsTheLooserProfiles(t *testing.T) {
+	files := map[string]string{htcep.Local + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}
+	out := create(t, with(starter, []string{own, "run-sif"}), files)
+	if !slices.Contains(out, "seccomp="+htcep.Lib+"/seccomp.json") || !slices.Contains(out, "apparmor=htc-ep") {
+		t.Errorf("for Apptainer: %q", out)
+	}
+	if slices.Contains(create(t, with(starter, []string{"alpine"}), files), "apparmor=htc-ep") {
+		t.Error("another image got the profile")
+	}
+}
+
+func TestApparmorOnlyFromAnApparmorLabel(t *testing.T) {
+	for _, c := range []struct {
+		files map[string]string
+		want  []string
+	}{
+		{map[string]string{"/proc/self/attr/current": "htc-ep (enforce)\n"}, []string{"apparmor=htc-ep"}},
+		{map[string]string{"/proc/self/attr/current": "system_u:system_r:spc_t:s0\x00"}, nil},
+		{map[string]string{"/proc/self/attr/current": "unconfined\n"}, nil},
+		{map[string]string{}, nil},
+	} {
+		c.files[htcep.Local+"/cgroup-parent"] = "x"
+		if got := apparmorOptions(create(t, with(starter, []string{own, "run-sif"}), c.files)); !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q, not %q", c.files, got, c.want)
+		}
+	}
+}
+
+func TestTheVPNIsTheOnlyNetworkAndResolver(t *testing.T) {
+	var args []string
+	for _, a := range starter {
+		if strings.HasPrefix(a, "--network") {
+			a = "--network=chtc-vpn"
+		}
+		args = append(args, a)
+	}
+	vpn := map[string]string{"JOB_NETWORK": "vpn", "IMAGE": own}
+	for _, image := range []string{"alpine", own} {
+		out, err := testWrapper(vpn, nil).createCommand(append(slices.Clone(args), image))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range out {
+			if strings.HasPrefix(o, "--network") || strings.HasPrefix(o, "--dns") {
+				got = append(got, o)
+			}
+		}
+		if want := []string{"--network=chtc-vpn", "--dns=10.77.0.1"}; !slices.Equal(got, want) {
+			t.Errorf("%s: %q", image, got)
+		}
+	}
+}
+
+func TestOptionsTheStarterDoesNotUseAreRefused(t *testing.T) {
+	for _, extra := range [][]string{{"--privileged"}, {"-p", "80"}, {"--mount", "type=bind,source=/,target=/x"},
+		{"--pid=host"}, {"--volumes-from=x"}, {"--init=false"}, {"-v", "/:/x"}} {
+		if why := refused(t, with(starter, extra, []string{"alpine"})); !strings.Contains(why, "not allowed") {
+			t.Errorf("%q: %s", extra, why)
+		}
+	}
+}
+
+func TestMountsOutsideTheSandboxAreRefused(t *testing.T) {
+	for _, volume := range []string{"/:/host", sandbox + "/../../../../etc:/etc", sandbox + "/tmp:/tmp", sandbox + ":" + sandbox + ":z",
+		htcep.Execute + "/dir_13:" + htcep.Execute + "/dir_13", htcep.Execute + ":" + htcep.Execute} {
+		refused(t, with(starter, []string{"--volume", volume, "alpine"}))
+	}
+}
+
+func TestOtherValuesAreRefused(t *testing.T) {
+	for _, c := range [][2]string{{"--network=chtc-jobs", "--network=host"}, {"--network=chtc-jobs", "--init"},
+		{"1900000001:1900000001", "0:0"}, {"1900000001:1900000001", "1000:1000"},
+		{"HTCJob4_0_slot1_1_PID12", "spark-ep"}, {sandbox + "/scratch", "/etc"},
+		{"--memory=200m", "--memory=0"}, {"--memory=200m", "--init"}} {
+		var args []string
+		for _, a := range starter {
+			if a == c[0] {
+				a = c[1]
+			}
+			args = append(args, a)
+		}
+		refused(t, append(args, "alpine"))
+	}
+}
+
+func TestAnImageCannotBeAnOption(t *testing.T) {
+	for _, image := range []string{"--privileged", "--volume=/:/x:rw", "a b", "ALPINE"} {
+		refused(t, with(starter, []string{image, "x"}))
+	}
+}
+
+func TestNamesOfImagesOnThisMachine(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	w := testWrapper(settings, nil)
+	for _, c := range [][2]string{{"ubuntu", "chtc-job/ubuntu:latest"},
+		{"Example.org:5000/a/b:1", "chtc-job/registry_4578616d706c652e6f72673a35303030.hex/a/b:1"},
+		{"a/b:1@sha256:" + digest, "chtc-job/by_digest.sha256/a/b:sha256-" + digest}, {own, own},
+		{"a/b:sha256-" + digest, "chtc-job/a/b:sha256-" + digest},
+		{"htcondor.org/u_at_x/a/b@sha256:" + digest, "htcondor.org/u_at_x/by_digest.sha256/a/b:sha256-" + digest}} {
+		if got, err := w.local(c[0]); err != nil || got != c[1] {
+			t.Errorf("%s: %q, %v", c[0], got, err)
+		}
+	}
+}
+
+func TestTheStarterOnlyGivesAnImageTheUsersNameForIt(t *testing.T) {
+	w := testWrapper(settings, nil)
+	digest := strings.Repeat("b", 64)
+	out, err := w.translate([]string{"tag", "a/b@sha256:" + digest, "htcondor.org/u_at_x/a/b@sha256:" + digest})
+	if want := []string{"tag", "chtc-job/by_digest.sha256/a/b:sha256-" + digest,
+		"htcondor.org/u_at_x/by_digest.sha256/a/b:sha256-" + digest}; err != nil || !slices.Equal(out, want) {
+		t.Errorf("%q, %v", out, err)
+	}
+	for _, pair := range [][2]string{{"a/b:sha256-" + digest, "a/b@sha256:" + digest}, {"a:1", "b:1"}, {"a:1", "htcondor.org/u_at_x/b:1"},
+		{"a:1", "htcondor.org/a:1"}, {"a:1", "htcondor.org//a:1"}, {"htcondor.org/u_at_x/a:1", "a:1"}} {
+		if out, err := w.translate([]string{"tag", pair[0], pair[1]}); err == nil {
+			t.Errorf("%q: %q", pair, out)
+		}
+	}
+}
+
+func TestAJobCannotNameAUsersNameForAnImage(t *testing.T) {
+	digest := strings.Repeat("b", 64)
+	for _, image := range []string{"htcondor.org/a_at_x/python:3.12", "htcondor.org/a_at_x/a/b@sha256:" + digest,
+		"HTCondor.org/a_at_x/python:3.12"} {
+		if why := refused(t, with(starter, []string{image})); !strings.Contains(why, "may not name") {
+			t.Errorf("%s: %s", image, why)
+		}
+		if code := testWrapper(settings, nil).pull(context.Background(), image); code == 0 {
+			t.Errorf("pulled %s", image)
+		}
+	}
+	// The starter still looks the user's name up, tags and removes it.
+	w := testWrapper(settings, nil)
+	if out, err := w.translate([]string{"images", "-q", "htcondor.org/a_at_x/python:3.12"}); err != nil || out[2] != "htcondor.org/a_at_x/python:3.12" {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
+func TestRefusalsSayWhatWasAsked(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--privileged", "alpine"}, "docker create --privileged is not allowed"},
+		{[]string{"--name"}, "docker create --name has no value"},
+		{[]string{"--init"}, "docker create names no image"},
+		{[]string{"alpine"}, "a job asked for network []"},
+		{[]string{"--network=a", "--network", "b'c", "alpine"}, `a job asked for network ["a" "b'c"]`},
+		{with(starter, []string{"--memory=1g", "alpine"}), `docker create --memory ["200m" "1g"] is not allowed`},
+		{with(starter, []string{"--user", "1900000001:12", "alpine"}), `docker create --user ["1900000001:1900000001" "1900000001:12"] is not allowed`},
+		{with(starter, []string{"--hostname", "a\nb", "alpine"}), `docker create --hostname ["u-4.0-spark" "a\nb"] is not allowed`},
+		{with(starter, []string{"a b\xff"}), `"a b\xff" is not the name of an image`},
+	} {
+		if got := refused(t, c.args); got != c.want {
+			t.Errorf("%q: %s, not %s", c.args, got, c.want)
+		}
+	}
+}
+
+func TestSlotUsers(t *testing.T) {
+	for n, want := range map[string]bool{"1900000000": true, "0001900000000": true, "1899999999": false, "0": false,
+		"99999999999999999999999": true, "999999999": false} {
+		if slotUser(n) != want {
+			t.Errorf("%s", n)
+		}
+	}
+}
+
+func gpuOptions(device bool) []string {
+	w := testWrapper(settings, nil)
+	w.exists = func(p string) bool { return device && p == "/dev/nvidiactl" }
+	w.read = func(string) (string, bool) {
+		return "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n", true
+	}
+	return w.confinement(false, false)
+}
+
+func TestAJobGetsTheGPUOfItsExecutionPoint(t *testing.T) {
+	if !slices.Contains(gpuOptions(true), "--gpus") {
+		t.Error("no GPU")
+	}
+}
+
+func TestWithoutAGPUAJobAsksForNone(t *testing.T) {
+	if slices.Contains(gpuOptions(false), "--gpus") {
+		t.Error("a GPU")
+	}
+}
+
+// wslCreate is the docker command for a job in WSL, where /dev/dxg is if dxg,
+// and HTC_EP_SHARE_GPU is shared.
+func wslCreate(t *testing.T, args []string, dxg, shared bool) []string {
+	t.Helper()
+	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
+	w.exists = func(p string) bool { return dxg && p == "/dev/dxg" }
+	w.gpuShared = func() bool { return shared }
+	out, err := w.createCommand(args)
+	if err != nil {
+		t.Fatalf("refused %q: %v", args, err)
+	}
+	return out
+}
+
+// In WSL, the GPU that Windows lends goes only to a job that HTCondor
+// assigned it to, and only where the owner shares it.
+func TestInWSLOnlyAJobWithTheGPUGetsIt(t *testing.T) {
+	var without []string
+	for i := 0; i < len(starter); i++ {
+		if starter[i] == "--device" {
+			i++
+			continue
+		}
+		without = append(without, starter[i])
+	}
+	for _, c := range []struct {
+		args        []string
+		dxg, shared bool
+		want        bool
+	}{
+		{starter, true, true, true},
+		{without, true, true, false},
+		{starter, true, false, false},
+		{starter, false, true, false},
+	} {
+		got := wslCreate(t, with(c.args, []string{"alpine", "x"}), c.dxg, c.shared)
+		if slices.Contains(got, "--gpus") != c.want {
+			t.Errorf("dxg %v, shared %v, assigned %v: %q", c.dxg, c.shared, len(c.args) == len(starter), got)
+		}
+	}
+}
+
+func TestHowAContainerEnded(t *testing.T) {
+	s := state{StartedAt: "2026-12-16T17:53:31.5Z", FinishedAt: "2026-12-16T17:54:33.1Z", ExitCode: 3}
+	oom, running, stopped := s, s, s
+	oom.OOMKilled, running.Running = true, true
+	stopped.StartedAt, stopped.Error = "0001-01-01T00:00:00Z", "no such file"
+	for _, c := range []struct {
+		s    state
+		want string
+	}{
+		{s, "exit code 3 after 62 s"},
+		{oom, "exit code 3 after 62 s, out of memory"},
+		{running, "killed"},
+		{stopped, "did not start: no such file"},
+	} {
+		if got, ok := result(c.s); !ok || got != c.want {
+			t.Errorf("%v: %q", c.s, got)
+		}
+	}
+	line, ok := describe("HTCJob27_0_slot1_1_PID244", `[{"Running": false, "StartedAt": "2026-12-16T17:53:31.5Z",
+		"FinishedAt": "2026-12-16T17:54:33.1Z", "ExitCode": 3, "OOMKilled": false, "Error": ""}, "chtc-job/alpine:latest"]`)
+	if want := "job 27.0 slot1_1: exit code 3 after 62 s; image chtc-job/alpine:latest"; !ok || line != want {
+		t.Errorf("%q", line)
+	}
+}

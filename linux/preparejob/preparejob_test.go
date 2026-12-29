@@ -1,0 +1,301 @@
+// Copyright 2026 Morgridge Institute for Research
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package preparejob
+
+import (
+	"errors"
+	"maps"
+	"net"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+var (
+	own       = "ghcr.io/x/htc-ep@sha256:" + strings.Repeat("a", 64)
+	settings  = map[string]string{"JOB_NETWORK": "nat", "IMAGE": own, "DEFAULT_IMAGE": "", "ALLOW_NETS": ""}
+	dockerJob = []string{"JobUniverse = 5", "WantDocker = true", `DockerImage = "alpine:3.22"`}
+	printed   = regexp.MustCompile(`^\w+ = ("[^"\\]*"|\w+)$`)
+)
+
+type run struct {
+	address  string
+	settings map[string]string
+	blocked  string
+	unready  bool
+	failure  error // of the lookup
+	noWayOut bool
+}
+
+// hookOut is the hook's output for an ad, by name.
+func hookOut(t *testing.T, lines []string, r run) map[string]string {
+	t.Helper()
+	if r.address == "" {
+		r.address = "93.184.216.34"
+	}
+	if r.settings == nil {
+		r.settings = settings
+	}
+	if r.blocked == "" {
+		r.blocked = "26.7.8.0/24"
+	}
+	h := hook{
+		settings: func() map[string]string { return r.settings },
+		blocked: func() ([]netip.Prefix, bool) {
+			if r.unready {
+				return nil, false
+			}
+			n, err := nets.Parse(r.blocked)
+			return n, err == nil
+		},
+		wayOut: func() bool { return !r.noWayOut },
+		lookup: func(string, int) ([]netip.Addr, error) {
+			if r.failure != nil || r.address == "none" {
+				return nil, r.failure
+			}
+			return []netip.Addr{netip.MustParseAddr(r.address)}, nil
+		},
+	}
+	out, err := h.decide(parse(strings.Join(lines, "\n") + "\n"))
+	if ref, ok := errors.AsType[refusal](err); ok {
+		out = []attribute{{"HookStatusCode", strconv.Itoa(ref.code)}, {"HookStatusMessage", `"` + ref.why + `"`}}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	for _, a := range out {
+		line := a.name + " = " + a.value
+		if !printed.MatchString(line) {
+			t.Errorf("printed %q", line)
+		}
+		found[a.name] = a.value
+	}
+	return found
+}
+
+func TestEveryJobGetsTheNetworkOfTheSetting(t *testing.T) {
+	for setting, name := range map[string]string{"nat": "chtc-jobs", "none": "none", "vpn": "chtc-vpn"} {
+		s := maps.Clone(settings)
+		s["JOB_NETWORK"] = setting
+		for _, job := range [][]string{{"JobUniverse = 5"}, dockerJob, {"JobUniverse = 5", "WantSIF = true"}} {
+			out := hookOut(t, append(append([]string{}, job...), `DockerNetworkType = "host"`), run{settings: s})
+			if out["DockerNetworkType"] != `"`+name+`"` || out["WantDocker"] != "True" {
+				t.Errorf("%s %q: %q", setting, job, out)
+			}
+		}
+	}
+}
+
+func TestWhatAJobCouldUseToReachOutIsCleared(t *testing.T) {
+	out := hookOut(t, append(append([]string{}, dockerJob...), `MountUnderScratch = "/../../etc"`, `ContainerServiceNames = "web"`,
+		`ToolDaemonCmd = "/bin/sh"`, `PreCmd = "/bin/sh"`, "DockerSendCredentials = true", `DockerPullPolicy = "always"`), run{})
+	want := map[string]string{"MountUnderScratch": `""`, "ContainerServiceNames": `""`, "ToolDaemonCmd": "undefined", "PreCmd": "undefined",
+		"PostCmd": "undefined", "DockerSendCredentials": "False", "DockerPullPolicy": `""`}
+	for k, v := range want {
+		if out[k] != v {
+			t.Errorf("%s = %s", k, out[k])
+		}
+	}
+}
+
+func TestTheImage(t *testing.T) {
+	for _, c := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{"JobUniverse = 5"}, `"` + own + `"`},
+		{dockerJob, `"alpine:3.22"`},
+		{[]string{"JobUniverse = 5", "WantContainer = true", "WantDockerImage = true", `ContainerImage = "docker://quay.io/a/b:1"`}, `"quay.io/a/b:1"`},
+	} {
+		if got := hookOut(t, c.lines, run{})["DockerImage"]; got != c.want {
+			t.Errorf("%q: %s", c.lines, got)
+		}
+	}
+	sif := hookOut(t, []string{"JobUniverse = 5", "WantContainer = true", "WantSIF = true", `ContainerImage = "x.sif"`}, run{})
+	if sif["DockerImage"] != `"`+own+`"` || sif["WantSIF"] != "False" || sif["TransferExecutable"] != "False" {
+		t.Errorf("%q", sif)
+	}
+}
+
+func TestWhatIsNotTheNameOfAnImageIsRefused(t *testing.T) {
+	for _, value := range []string{`"--privileged"`, `"-v/:/x"`, `"a b"`, `"a\"\nWantDocker = False"`, `"a\nb"`, `"a/B"`, `""`,
+		`strcat("al","pine")`, "undefined", `"alpine" + "x"`, `"alpine:3.22" `, `"../x"`, `"a@sha256:12"`,
+		`"htcondor.org/a_at_x/python:3.12"`, `"docker://HTCondor.org/a_at_x/a@sha256:` + strings.Repeat("b", 64) + `"`} {
+		out := hookOut(t, []string{"JobUniverse = 5", "WantDocker = true", "DockerImage = " + value}, run{})
+		if _, ok := out["DockerImage"]; out["HookStatusCode"] != "1" || ok {
+			t.Errorf("%s: %q", value, out)
+		}
+	}
+}
+
+func TestFlagsThatAreExpressionsAreRefused(t *testing.T) {
+	for _, flag := range []string{"WantDocker", "WantSIF", "WantContainer"} {
+		if out := hookOut(t, []string{"JobUniverse = 5", flag + " = (1 == 1)"}, run{}); out["HookStatusCode"] != "1" {
+			t.Errorf("%s: %q", flag, out)
+		}
+	}
+}
+
+func TestOnlyVanillaJobs(t *testing.T) {
+	for _, universe := range []string{"JobUniverse = 10", "JobUniverse = 13", "JobUniverse = 4 + 1", "X = 1"} {
+		if out := hookOut(t, []string{universe}, run{}); out["HookStatusCode"] != "1" {
+			t.Errorf("%s: %q", universe, out)
+		}
+	}
+}
+
+func TestRegistriesNearTheOwnerAreRefused(t *testing.T) {
+	for _, address := range []string{"192.168.1.5", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "::1",
+		"fd00::1", "::ffff:10.0.0.1", "64:ff9b::c0a8:101", "64:ff9b::a00:1", "64:ff9b:1:c0a8:1:100::", "64:ff9b:1::5db8:d822",
+		"::c0a8:101", "::5db8:d822", "64:ff9b:0:1::5db8:d822"} {
+		if out := hookOut(t, dockerJob, run{address: address}); out["HookStatusCode"] != "1" ||
+			!strings.Contains(out["HookStatusMessage"], "private or local") {
+			t.Errorf("%s: %q", address, out)
+		}
+	}
+	for _, address := range []string{"64:ff9b::5db8:d822", "64:ff9b:1:808:8:808:808:808", "2606:4700::1111"} {
+		if out := hookOut(t, dockerJob, run{address: address}); out["HookStatusCode"] != "" {
+			t.Errorf("%s: %q", address, out)
+		}
+	}
+	allowed := maps.Clone(settings)
+	allowed["ALLOW_NETS"] = "10.0.0.0/24"
+	for _, address := range []string{"10.0.0.1", "64:ff9b::a00:1", "::ffff:10.0.0.1"} {
+		if out := hookOut(t, dockerJob, run{address: address, settings: allowed}); out["HookStatusCode"] != "" {
+			t.Errorf("allowed %s: %q", address, out)
+		}
+	}
+}
+
+func TestARegistryThatCannotBeLookedUpIsNotAllowed(t *testing.T) {
+	for _, c := range []struct {
+		r    run
+		want string
+	}{
+		{run{failure: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}}, "1"},
+		{run{failure: &net.DNSError{Err: "i/o timeout", Name: "x", IsTimeout: true, IsTemporary: true}}, "300"},
+		{run{failure: &net.DNSError{Err: "server misbehaving", Name: "x"}}, "300"},
+		{run{failure: errors.New("no resolver")}, "300"},
+		{run{address: "none"}, "300"},
+	} {
+		if out := hookOut(t, dockerJob, c.r); out["HookStatusCode"] != c.want {
+			t.Errorf("%v: %q", c.r.failure, out)
+		}
+	}
+}
+
+func TestARegistryThatCannotBeLookedUpForLongHoldsTheJob(t *testing.T) {
+	failing := run{failure: &net.DNSError{Err: "i/o timeout", Name: "x", IsTimeout: true, IsTemporary: true}}
+	for _, c := range []struct {
+		shadows, starts string
+		want            string
+	}{
+		{"4", "0", "300"},
+		{"5", "0", "1"},
+		{"9", "3", "1"},
+		{"7", "3", "300"}, // it has run, and been sent back only four times since
+	} {
+		lines := append(slices.Clone(dockerJob), "NumShadowStarts = "+c.shadows, "NumJobStarts = "+c.starts)
+		out := hookOut(t, lines, failing)
+		if out["HookStatusCode"] != c.want {
+			t.Errorf("%s shadows, %s starts: %q", c.shadows, c.starts, out)
+		}
+	}
+	lines := append(slices.Clone(dockerJob), "NumShadowStarts = 9")
+	if out := hookOut(t, lines, run{address: "93.184.216.34"}); out["HookStatusCode"] != "" {
+		t.Errorf("a registry that is found: %q", out)
+	}
+}
+
+func TestARegistryThatTheFirewallBlocksSendsTheJobBack(t *testing.T) {
+	// One in BLOCK_NETS, and one behind a VPN that takes all traffic
+	// Each also through NAT64, and mapped into IPv6
+	for _, r := range []run{{address: "26.7.8.9"}, {address: "93.184.216.34", blocked: "0.0.0.0/1,128.0.0.0/1"},
+		{address: "64:ff9b::1a07:809"}, {address: "::ffff:26.7.8.9"},
+		{address: "64:ff9b::5db8:d822", blocked: "0.0.0.0/1,128.0.0.0/1"}} {
+		if out := hookOut(t, dockerJob, r); out["HookStatusCode"] != "300" ||
+			out["HookStatusMessage"] != `"this machine's firewall blocks the container image's registry"` {
+			t.Errorf("%s: %q", r.address, out)
+		}
+	}
+}
+
+func TestAMachineWithNoWayOutSendsTheJobBack(t *testing.T) {
+	for _, job := range [][]string{dockerJob, {"JobUniverse = 5"}, {"JobUniverse = 5", "WantSIF = true"}} {
+		if out := hookOut(t, job, run{noWayOut: true}); out["HookStatusCode"] != "300" {
+			t.Errorf("%q: %q", job, out)
+		}
+	}
+	// Jobs on another network do not leave through it.
+	for _, network := range []string{"none", "vpn"} {
+		s := maps.Clone(settings)
+		s["JOB_NETWORK"] = network
+		if out := hookOut(t, []string{"JobUniverse = 5"}, run{settings: s, noWayOut: true}); out["HookStatusCode"] != "" {
+			t.Errorf("%s: %q", network, out)
+		}
+	}
+}
+
+func TestAMachineThatIsNotReadySendsTheJobBack(t *testing.T) {
+	if out := hookOut(t, dockerJob, run{unready: true}); out["HookStatusCode"] != "300" {
+		t.Errorf("%q", out)
+	}
+	if out := hookOut(t, dockerJob, run{settings: map[string]string{"ALLOW_NETS": ""}}); out["HookStatusCode"] != "300" {
+		t.Errorf("%q", out)
+	}
+}
+
+func TestWhereAnImageComesFrom(t *testing.T) {
+	hub := "registry-1.docker.io:443"
+	for image, want := range map[string]string{"alpine": hub, "a/b": hub, "nas/b": hub, "NAS/b": "NAS:443",
+		"localhost/b": "localhost:443", "nas:80/b": "nas:80", "ghcr.io/b": "ghcr.io:443"} {
+		host, port := htcep.Registry(image)
+		if got := host + ":" + strconv.Itoa(port); got != want {
+			t.Errorf("%s: %s", image, got)
+		}
+	}
+}
+
+func TestLinesEndAsTheStarterMayEndThem(t *testing.T) {
+	ad := parse("JobUniverse = 5\r\nWantSIF = true\nWantDocker = x\n")
+	if ad["jobuniverse"] != "5" || ad["wantsif"] != "true" || ad["wantdocker"] != "x" {
+		t.Errorf("%q", ad)
+	}
+}
+
+func TestInetAton(t *testing.T) {
+	for in, want := range map[string]string{
+		"127.1": "127.0.0.1", "10.1": "10.0.0.1", "0x7f000001": "127.0.0.1", "0177.0.0.1": "127.0.0.1",
+		"10.0.0.1": "10.0.0.1", "1.2.3": "1.2.0.3", "4294967295": "255.255.255.255", "0x7f.1": "127.0.0.1",
+		"registry.example.org": "", "256.1": "", "1.2.3.4.5": "", "4294967296": "", "08.1": "", "1..2": "", "": "",
+		"1.2.65536": "", "0x": "",
+	} {
+		a, ok := inetAton(in)
+		got := ""
+		if ok {
+			got = a.String()
+		}
+		if got != want {
+			t.Errorf("inetAton(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

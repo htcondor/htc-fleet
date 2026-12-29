@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // Isolation keeps the containers on some of the release's networks, its zones,
@@ -265,27 +267,7 @@ func checkPorts(ports []string) (errs []error) {
 // beyond the length are cleared. IPv4-mapped IPv6 networks and addresses with
 // a zone are refused.
 func ParseNets(text string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for item := range strings.SplitSeq(text, ",") {
-		if item == "" {
-			continue
-		}
-		var p netip.Prefix
-		var err error
-		if strings.Contains(item, "/") {
-			p, err = netip.ParsePrefix(item)
-		} else {
-			var a netip.Addr
-			if a, err = netip.ParseAddr(item); err == nil && a.Zone() == "" {
-				p = netip.PrefixFrom(a, a.BitLen())
-			}
-		}
-		if err != nil || !p.IsValid() || p.Addr().Is4In6() {
-			return nil, fmt.Errorf("%q is not an IPv4 or IPv6 network", item)
-		}
-		out = append(out, p.Masked())
-	}
-	return out, nil
+	return nets.Parse(text)
 }
 
 // renderIsolation returns a copy with the templates filled in, and checks what

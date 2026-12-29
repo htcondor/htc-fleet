@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/linux/releases"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -25,44 +25,24 @@ var update = flag.Bool("update", false, "rewrite the machine pages in web/src/te
 // answers for each kind of machine.
 const machinePages = "../../../web/src/testdata/machines"
 
-// chtcRelease runs spark/tools/release with args and reads the release it
-// writes, with the content of its "@name" files in place.
+// chtcRelease makes the release that htc-ep-release render makes with args,
+// with the content of its "@name" files in place.
 func chtcRelease(t *testing.T, args ...string) *release.Release {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "release")
-	cmd := exec.CommandContext(t.Context(), "python3", append(append([]string{"../../../spark/tools/release"}, args...), out)...) //nolint:gosec // the test's own arguments
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("tools/release %s: %v\n%s", strings.Join(args, " "), err, msg)
-	}
-	data, err := os.ReadFile(filepath.Join(out, "release.json")) //nolint:gosec // the test's own file
+	o, _, err := releases.ParseFlags(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var r release.Release
-	if err := json.Unmarshal(data, &r); err != nil {
+	o.Source, o.Files = "../../../linux/release", "../../../linux/files"
+	r, err := releases.Build(o)
+	if err != nil {
+		t.Fatalf("%s: %v", strings.Join(args, " "), err)
+	}
+	typed, err := r.Typed()
+	if err != nil {
 		t.Fatal(err)
 	}
-	inline := func(text *string) {
-		if name, ok := strings.CutPrefix(*text, "@"); ok {
-			b, err := os.ReadFile(filepath.Join(out, name)) //nolint:gosec // the test's own files
-			if err != nil {
-				t.Fatal(err)
-			}
-			*text = string(b)
-		}
-	}
-	for i := range r.Components {
-		c := &r.Components[i]
-		inline(&c.AppArmor)
-		inline(&c.Seccomp)
-		if c.DockerJobs != nil {
-			inline(&c.DockerJobs.Seccomp)
-		}
-		for j := range c.Files {
-			inline(&c.Files[j].Template)
-		}
-	}
-	return &r
+	return typed
 }
 
 // A machine of each kind, with CHTC's release for it, as staff see it.
@@ -81,9 +61,6 @@ type pageMachine struct {
 // each kind of machine, for the web interface's tests to render. It fails if
 // the files are not current; go test -run TestMachinePages -args -update rewrites them.
 func TestMachinePages(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("tools/release needs python3")
-	}
 	image := "ghcr.io/bbockelm/htc-ep@sha256:" + strings.Repeat("0", 64)
 	machines := []pageMachine{
 		{name: "linux", release: chtcRelease(t, "--image", image, "--version", "test", "--epoch", "0"), profile: "spark",

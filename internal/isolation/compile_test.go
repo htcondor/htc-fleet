@@ -2,6 +2,7 @@ package isolation
 
 import (
 	"flag"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -83,7 +84,7 @@ func TestSparkText(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "spark.nft", Text(r))
-	if got, want := r.BlockedText(), "0.0.0.0/8,10.0.0.0/8,10.0.0.0/9,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,"+
+	if got, want := r.BlockedText(), "0.0.0.0/8,10.0.0.0/8,10.0.0.0/9,100.64.0.0/10,127.0.0.0/8,168.63.129.16/32,169.254.0.0/16,172.16.0.0/12,"+
 		"172.30.0.0/24,192.0.0.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.7/32,203.0.113.0/24,203.0.113.254/32,224.0.0.0/4,240.0.0.0/4"; got != want {
 		t.Errorf("BlockedText:\n got %s\nwant %s", got, want)
 	}
@@ -155,7 +156,7 @@ func TestNothingToReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "bare.nft", Text(r))
-	if len(r.Sets) != 4 {
+	if len(r.Sets) != 6 {
 		t.Errorf("sets: %v", r.Sets)
 	}
 }
@@ -295,8 +296,8 @@ func TestPointToPoint(t *testing.T) {
 // TestFarEndOnly: a point-to-point interface whose only route is to its far
 // end, as htc-ccb-vpn's are, changes nothing in the rules.
 func TestFarEndOnly(t *testing.T) {
-	links := map[int32]link{2: {"lan0", 0x1002}, 7: {"ccb0", iffPtP | 0x1}}
-	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, hops: []hop{{2, addr("203.0.113.254")}}},
+	links := map[int32]link{2: {"lan0", 0x1002, ""}, 7: {"ccb0", iffPtP | 0x1, "tun"}}
+	routes := []route{{dst: pfx("0.0.0.0/0"), kind: rtnUnicast, table: 254, hops: []hop{{2, addr("203.0.113.254")}}},
 		{dst: pfx("203.0.113.0/24"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 2}}}}
 	compile := func(n Network) *Rules {
 		spec := sparkSpec()
@@ -307,9 +308,9 @@ func TestFarEndOnly(t *testing.T) {
 		}
 		return r
 	}
-	before := compile(networkOf(routes, links, nil))
+	before := compile(networkChosen(routes, links, nil))
 	routes = append(routes, route{dst: pfx("10.77.0.2/32"), kind: rtnUnicast, scope: scopeLink, hops: []hop{{ifindex: 7}}})
-	after := compile(networkOf(routes, links, []farEnd{{7, addr("10.77.0.2")}}))
+	after := compile(networkChosen(routes, links, []farEnd{{7, addr("10.77.0.2")}}))
 	if !slices.Equal(after.Gateways, []netip.Addr{addr("203.0.113.254")}) || !slices.Equal(after.Gateways, before.Gateways) {
 		t.Errorf("Gateways %v, before %v", after.Gateways, before.Gateways)
 	}
@@ -361,6 +362,64 @@ func TestGatewaysOnBridges(t *testing.T) {
 		if s.Name == setGateways && !slices.Equal(s.Gateways, want.Gateways4) ||
 			s.Name == setGateways6 && !slices.Equal(s.Gateways, want6) {
 			t.Errorf("set %s: %v %v", s.Name, s.Elements, s.Gateways)
+		}
+	}
+}
+
+// TestResolversWayOut: the name servers are reached on port 53 only through
+// a gateway, or directly on a gateway's interface, and, at the host's own
+// addresses, from the zones' bridges; neither without a gateway of the
+// family.
+func TestResolversWayOut(t *testing.T) {
+	spec := sparkSpec()
+	spec.Network.Gateways = append(spec.Network.Gateways, Gateway{"eth1", addr("198.51.100.254")})
+	spec.Network.Gateways6 = nil
+	r, err := Compile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, local []string
+	for _, c := range r.Chains {
+		for _, rule := range c.Rules {
+			if rule.DAddr != "reach_jobs_1" && rule.DAddr6 != "reach6_jobs_1" {
+				continue
+			}
+			what := fmt.Sprintf("%s %s %s %s %s", c.Name, rule.IIf, rule.DAddr+rule.DAddr6, rule.Port, rule.IfNexthop+rule.IfNexthop6)
+			if c.Name == chainInput {
+				local = append(local, what)
+			} else {
+				out = append(out, what)
+			}
+		}
+	}
+	if want := []string{"reach_jobs  reach_jobs_1 53/tcp resolvers", "reach_jobs  reach_jobs_1 53/udp resolvers"}; !slices.Equal(out, want) {
+		t.Errorf("the name servers' rules: %q, want %q", out, want)
+	}
+	if hops := reachSet(r, setResolvers).Gateways; !slices.Equal(hops, []Gateway{{"eth1", addr("198.51.100.254")}, {"eth1", addr("203.0.113.53")},
+		{"lan0", addr("203.0.113.53")}, {"lan0", addr("203.0.113.254")}}) {
+		t.Errorf("the next hops to the name servers: %v", hops)
+	}
+	if hops := reachSet(r, setResolvers6).Gateways; len(hops) != 0 {
+		t.Errorf("the next hops to the name servers over IPv6, without a gateway: %v", hops)
+	}
+	if want := []string{"input chtc-jobs0 reach_jobs_1 53/tcp ", "input chtc-jobs0 reach_jobs_1 53/udp "}; !slices.Equal(local, want) {
+		t.Errorf("the name servers on the host: %q, want %q", local, want)
+	}
+	input := r.Chains[len(r.Chains)-1].Rules
+	first := slices.IndexFunc(input, func(r Rule) bool { return r.DAddr != "" })
+	if reject := slices.IndexFunc(input, func(r Rule) bool { return r.Verdict.Kind == RejectPort }); first < 0 || reject < first {
+		t.Error("the name servers on the host are not accepted before the bridges' traffic to the host is refused")
+	}
+	// Without any gateway, the name servers are reached nowhere.
+	spec.Network.Gateways = nil
+	if r, err = Compile(spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.Chains {
+		for _, rule := range c.Rules {
+			if rule.Port.Number == 53 {
+				t.Errorf("chain %s: a rule for the name servers without a gateway: %+v", c.Name, rule)
+			}
 		}
 	}
 }

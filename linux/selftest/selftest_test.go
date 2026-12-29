@@ -1,0 +1,121 @@
+// Copyright 2026 Morgridge Institute for Research
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package selftest
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/htcondor/htc-fleet/linux/htcep"
+)
+
+var works = map[string]string{"SIF": "fuse", "GPU": "yes"}
+
+// outcome is a trial's: what works, or why it failed.
+type outcome struct {
+	found map[string]string
+	err   error
+}
+
+// ran is what a run of the test did: its output, why the GPU was dropped,
+// its error, and whether each trial was with the GPU.
+type ran struct {
+	out, why string
+	err      error
+	calls    []bool
+}
+
+// runWith runs the test with each trial giving the next of outcomes.
+func runWith(t *testing.T, outcomes []outcome, gpu, wsl bool) ran {
+	t.Helper()
+	wasTrial, wasArgs, wasWSL, wasBroken := trial, gpuArgs, wslGPU, gpuBroken
+	defer func() { trial, gpuArgs, wslGPU, gpuBroken = wasTrial, wasArgs, wasWSL, wasBroken }()
+	gpuBroken = filepath.Join(t.TempDir(), "gpu-broken")
+	if err := os.WriteFile(gpuBroken, []byte("from an earlier run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls []bool
+	trial = func(_ map[string]string, withGPU bool) (map[string]string, error) {
+		calls = append(calls, withGPU)
+		o := outcomes[len(calls)-1]
+		return o.found, o.err
+	}
+	gpuArgs = func() []string {
+		if gpu {
+			return []string{"--gpus", "all"}
+		}
+		return nil
+	}
+	wslGPU = func() bool { return wsl }
+	var b strings.Builder
+	err := run(nil, &b)
+	text, _ := htcep.Read(gpuBroken)
+	return ran{b.String(), text, err, calls}
+}
+
+func TestAGPUThatWorks(t *testing.T) {
+	r := runWith(t, []outcome{{works, nil}}, true, true)
+	if r.out != "HasSIF = True\nSifMethod = \"fuse\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{true}) {
+		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
+	}
+}
+
+func TestWSLDropsAGPUTheJobDoesNotSee(t *testing.T) {
+	r := runWith(t, []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}}, true, true)
+	if r.err != nil || !slices.Equal(r.calls, []bool{true}) || !strings.HasSuffix(r.out, "\nHTC_EP_GPU_BROKEN = true\n") ||
+		r.why != "a job's container does not see the GPU\n" {
+		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
+	}
+}
+
+func TestWSLDropsAGPUThatBreaksTheJob(t *testing.T) {
+	r := runWith(t, []outcome{{nil, errors.New("a job's container did not run")}, {works, nil}}, true, true)
+	if r.err != nil || !slices.Equal(r.calls, []bool{true, false}) || !strings.Contains(r.out, "HasSIF = True\n") ||
+		!strings.Contains(r.out, "HTC_EP_GPU_BROKEN = true\n") ||
+		r.why != "a job's container with the GPU failed: a job's container did not run\n" {
+		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
+	}
+}
+
+func TestWhatIsNotTheGPUStillFails(t *testing.T) {
+	failed := errors.New("jobs are not under x")
+	r := runWith(t, []outcome{{nil, failed}, {nil, failed}}, true, true)
+	if r.err == nil || r.err.Error() != "jobs are not under x" || !slices.Equal(r.calls, []bool{true, false}) {
+		t.Errorf("%v %v", r.err, r.calls)
+	}
+}
+
+func TestASparkFails(t *testing.T) {
+	for _, o := range []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}, {nil, errors.New("a job's container did not run")}} {
+		r := runWith(t, []outcome{o}, true, false)
+		if r.err == nil || !strings.HasPrefix(r.err.Error(), "a job's container") || r.out != "" || r.why != "" ||
+			!slices.Equal(r.calls, []bool{true}) {
+			t.Errorf("%v: %q %q %v %v", o, r.out, r.why, r.err, r.calls)
+		}
+	}
+}
+
+func TestWithoutAGPU(t *testing.T) {
+	for _, wsl := range []bool{true, false} {
+		r := runWith(t, []outcome{{map[string]string{"SIF": "no", "GPU": "no"}, nil}}, false, wsl)
+		if r.out != "HasSIF = False\nSifMethod = \"no\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
+			t.Errorf("wsl %v: %q %q %v %v", wsl, r.out, r.why, r.err, r.calls)
+		}
+	}
+}

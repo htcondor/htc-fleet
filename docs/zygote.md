@@ -317,6 +317,12 @@ line, each with the hash of the one before. Older files are compressed.
 - `/run/htc-zygote/host/localtime` is a copy of the machine's
   `/etc/localtime`, made when htc-zygote starts; it is empty if the machine
   has none, which is UTC, and missing if it cannot be read.
+- `/run/htc-zygote/host/resolv.conf` holds the `nameserver` lines of the name
+  servers that Docker gives containers: those of `/etc/resolv.conf`, or of
+  systemd-resolved's `/run/systemd/resolve/resolv.conf` when the first names
+  `127.0.0.53` alone, without loopback addresses. htc-zygote reads them every
+  5 seconds and rewrites the file when they change; it is missing while they
+  cannot be read. The isolation rules' name servers are the same ones.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version
@@ -436,7 +442,9 @@ line, each with the hash of the one before. Older files are compressed.
   release's networks or starts any of its components. It keeps them as the
   routes, the name servers and the addresses of the zones' hosts change; it
   looks the hosts up every 10 seconds, IPv4 and IPv6, and makes no rules for a
-  release before its hosts have been looked up.
+  release before its hosts have been looked up. A host that cannot be looked
+  up, or has no address, keeps the addresses it last had for 10 minutes after
+  they were found.
 - The table isolates the zones of the release that runs and of every other
   release whose containers still run, as while jobs drain after a switch or a
   return to the previous release. Where two releases have a zone on the same
@@ -474,24 +482,29 @@ line, each with the hash of the one before. Older files are compressed.
   htc-zygote stops.
 - Jobs never reach the machine's networks, including its own VPNs. A zone's
   exceptions are reached wherever they are: the pool on port 9618 at any
-  address, the name servers on port 53, the zone's networks, and the zone's
-  hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
-  recognised by its point-to-point interface, as tun, WireGuard and PPP
-  interfaces are. A VPN over an Ethernet-like (TAP) interface, such as
-  ZeroTier or OpenVPN's tap, and IPsec by policy are treated as the LAN: the
-  networks the host is directly on through them are refused, and those behind
-  their gateways are reached.
-- A zone's containers leave only through one of the host's gateways. A
-  gateway counts only on the interface that leads to it, over IPv4 and IPv6.
-  Without an IPv6 one,
+  address, the zone's networks, and the zone's hosts at public addresses or
+  in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. The name servers are reached on port 53
+  through one of the host's gateways (described next), directly on the
+  network of a gateway's interface, or at one of the host's own addresses, such as a dnsmasq on the LAN address
+  or WSL's 10.255.255.254; nothing else of the host is. A VPN is
+  recognised by its interface: a point-to-point one, or a tun or tap
+  (ZeroTier, OpenVPN), WireGuard, GRE or other tunnel. IPsec by policy is
+  treated as the LAN: the networks the host is directly on through it are
+  refused, and those behind its gateway are reached.
+- A zone's containers leave only through one of the host's gateways: those of
+  the routes that the kernel chooses, after its policy rules, for a handful of
+  addresses across the internet, so a default route in another table that a
+  rule leads to counts, and one that wg-quick's rules pass over does not.
+  The routing policy is followed as it changes. A gateway counts only on the
+  interface that leads to it, over IPv4 and IPv6. Without an IPv6 one,
   only the zone's exceptions leave over IPv6. Each way a route goes is
   judged by its interface: a gateway reached through a zone's bridge, a
-  point-to-point interface, or an interface the host does not list (as for a
+  tunnel, or an interface the host does not list (as for a
   route over a nexthop object) is not one of the host's gateways, over IPv4
   or IPv6, and neither is the far end of a point-to-point address.
 - The networks the host is directly on are those its routes reach without a
-  gateway through an interface that is not point-to-point. The networks its
-  routes reach through a point-to-point interface, the fixed private, special
+  gateway through an interface that is not a tunnel. The networks its
+  routes reach through a tunnel, the fixed private, special
   and reserved ranges, and the far end of a point-to-point address are
   refused too, and listed in `BlockedNets` and `BlockedNets6`. A network
   that a multipath route spreads over a tunnel and another way is refused
