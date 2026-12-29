@@ -101,11 +101,14 @@ fleetd: stage-web stage-zygote
 fleetd-files: stage-web check-installers
 	$(FLEETD_BUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
+# sif2oci is a module of its own.
 test:
 	$(HOSTGO) $(GO) test ./...
+	cd sif2oci && $(HOSTGO) $(GO) test ./...
 
 race:
 	$(HOSTGO) $(GO) test -race ./...
+	cd sif2oci && $(HOSTGO) $(GO) test -race ./...
 
 e2e:
 	$(HOSTGO) $(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e
