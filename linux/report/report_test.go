@@ -353,6 +353,11 @@ func ad(cluster int, changes ...string) string {
 // as it writes ads: each with its banner, whose Offset is where the file's
 // last line starts.
 func withBanners(before string, ads ...string) string {
+	return withBannersAs(`*** Offset = %d ClusterId = %s ProcId = %s Owner = "alice" CompletionDate = %s CurrentTime = 1766160000`, before, ads...)
+}
+
+// withBannersAs is withBanners with banners of the format given.
+func withBannersAs(format, before string, ads ...string) string {
 	var b strings.Builder
 	for _, a := range ads {
 		all := before + b.String()
@@ -366,8 +371,7 @@ func withBanners(before string, ads ...string) string {
 			}
 			return "-1"
 		}
-		fmt.Fprintf(&b, "%s*** Offset = %d ClusterId = %s ProcId = %s Owner = \"alice\" CompletionDate = %s CurrentTime = 1766160000\n",
-			a, offset, field("ClusterId"), field("ProcId"), field("CompletionDate"))
+		fmt.Fprintf(&b, "%s"+format+"\n", a, offset, field("ClusterId"), field("ProcId"), field("CompletionDate"))
 	}
 	return b.String()
 }
@@ -442,6 +446,17 @@ func TestDoneOrCut(t *testing.T) {
 		if got := h.counts(); got != [2]int64{3, 4} {
 			t.Errorf("%v", got)
 		}
+	}
+}
+
+// HTCondor 26.2 writes banners without spaces around the equals signs, and
+// with the job's batch after CurrentTime.
+func TestBannersOf262(t *testing.T) {
+	h := newHistory(t)
+	h.write(withBannersAs(`*** Offset=%d ClusterId=%s ProcId=%s Owner="alice" CompletionDate=%s CurrentTime=1766160000 DAGManJobId=3 JobBatchName="b CompletionDate=1"`,
+		"", adDone, adFailed, adSegfault, adPreempted, adDrained, adKilled, adUnended, adNeverRan), "startd_history", false)
+	if got := h.counts(); got != [2]int64{3, 4} {
+		t.Errorf("%v", got)
 	}
 }
 

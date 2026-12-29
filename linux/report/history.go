@@ -148,9 +148,11 @@ func jobOf(attrs map[string]string, how string) (job, bool) {
 
 // bannerLine is the line that the startd writes after each ad: where the
 // line before the ad starts, which is the banner of the ad before or 0, and
-// the job's ID and CompletionDate.
-var bannerLine = regexp.MustCompile(`^\*\*\* Offset = (-?[0-9]+) ClusterId = (-?[0-9]+) ProcId = (-?[0-9]+) Owner = ".*" ` +
-	`CompletionDate = (-?[0-9]+)( CurrentTime = [0-9]+)?\n$`)
+// the job's ID and CompletionDate. HTCondor 26.2 writes it without spaces
+// around the equals signs, and may add DAGManJobId, JobBatchId and
+// JobBatchName after CurrentTime.
+var bannerLine = regexp.MustCompile(`^\*\*\* Offset ?= ?(-?[0-9]+) ClusterId ?= ?(-?[0-9]+) ProcId ?= ?(-?[0-9]+) Owner ?= ?".*?" ` +
+	`CompletionDate ?= ?(-?[0-9]+)(?: CurrentTime ?= ?[0-9]+)?(?: [A-Za-z_][A-Za-z0-9_]*=.*)?\n$`)
 
 // count is the jobs done and cut in the whole ads of a piece of history that
 // starts at byte at of its file, how many bytes those ads take, where the
