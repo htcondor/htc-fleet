@@ -1,9 +1,32 @@
 #!/bin/sh
 # Runs at every boot, from cloud-init, which copied it and the host key to
-# /run/fleet-vm. make-seed.sh puts in the service's address.
+# /run/fleet-vm. make-seed.sh puts in the service's address and the VM's
+# lifetime in hours, if it has one.
 set -eu
 SERVICE=@SERVICE@
+HOURS=@HOURS@
 echo "fleet-vm boot $(date -u +%FT%TZ)"
+
+# A boot that fails powers the VM off half an hour later, so that the job
+# ends rather than holding its slot; with on_exit_remove = false it runs
+# again, on a fresh boot.
+failed() {
+	rc=$?
+	[ "$rc" -eq 0 ] && return
+	echo "fleet-vm: the boot failed (status $rc); powering off in 30 minutes" >&2
+	systemd-run --on-active=30min --unit=fleet-vm-failed systemctl poweroff || true
+}
+trap failed EXIT
+
+# The VM powers itself off at the end of its lifetime, even if what follows
+# fails. The job then ends, and a job with on_exit_remove = false runs again.
+if [ -n "$HOURS" ]; then
+	if systemd-run --on-boot="${HOURS}h" --unit=fleet-vm-lifetime systemctl poweroff; then
+		echo "fleet-vm powers off ${HOURS} h after boot"
+	else
+		echo "fleet-vm: could not set the VM's lifetime" >&2
+	fi
+fi
 
 # The host key is the machine's identity in the fleet.
 install -d -m 0700 /var/lib/htc-zygote
@@ -37,7 +60,17 @@ case " $ID ${ID_LIKE:-} " in
 esac
 systemctl enable --now docker
 
-retry sh -c "curl -fsSL --proto '=https' '$SERVICE/install.sh' | sh"
+# Downloaded first: in "curl | sh" a failed download looks like success.
+retry curl -fsSL --proto '=https' -o /run/fleet-vm/install.sh "$SERVICE/install.sh"
+retry sh /run/fleet-vm/install.sh
+# A zygote in /usr/local/lib/htc-zygote is labelled lib_t, so SELinux runs it
+# as init_t, which can reach neither Docker nor the service. Later zygotes
+# install in /opt/htc-zygote/bin instead. The label lasts until the next boot,
+# which starts from a fresh image.
+if [ -d /usr/local/lib/htc-zygote ] && command -v selinuxenabled >/dev/null && selinuxenabled; then
+	chcon -R -t bin_t /usr/local/lib/htc-zygote
+	systemctl restart htc-zygote.service
+fi
 # With the key approved, this returns at once. Otherwise it asks for a device
 # code, which nobody can see here, and tries again.
 retry timeout 600 /usr/local/sbin/htc-zygote enroll </dev/null
