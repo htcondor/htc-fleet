@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/htcondor/golang-htcondor/audit"
 
@@ -865,7 +866,7 @@ func (a *Agent) nextReport(ctx context.Context, wait time.Duration, problemsAt *
 // status is the report to send now.
 func (a *Agent) status(machine api.Machine) api.Status {
 	a.mu.Lock()
-	st, docker, isolation := a.last.status, a.last.docker, a.last.isolation
+	st, docker, isolation, act := a.last.status, a.last.docker, a.last.isolation, a.last.activity
 	a.mu.Unlock()
 	st.Machine, st.Time = machine, time.Now().UTC()
 	if st.Components == nil {
@@ -873,7 +874,26 @@ func (a *Agent) status(machine api.Machine) api.Status {
 	}
 	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
+	st.Activity = activityNow(act)
 	return fitStatus(st)
+}
+
+// activityNow is what the machine does, as a report says it. It is nil if
+// that is not known lately.
+func activityNow(act Activity) *api.ActivityNow {
+	if act.State == "" || time.Since(act.at) >= sampleGap {
+		return nil
+	}
+	why := strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) {
+			return -1
+		}
+		return c
+	}, strings.ToValidUTF8(act.Why, ""))
+	if len(why) > api.MaxActivityWhy {
+		why = cut(why, api.MaxActivityWhy-len("...")) + "..."
+	}
+	return &api.ActivityNow{State: act.State, Why: why}
 }
 
 // fitStatus leaves the policy out of a report that would otherwise come near

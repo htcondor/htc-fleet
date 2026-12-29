@@ -23,7 +23,8 @@ import { SettingsForm, type Changes as NewValues } from '@/components/SettingsFo
 import { MachineSponsors } from '@/components/Sponsors';
 import { WindowsReports } from '@/components/WindowsReports';
 import { AgentVersion, Ago, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
-import { api, type Machine } from '@/lib/api';
+import { nowState, sentence } from '@/lib/activity';
+import { api, type ActivityNow, type Machine, type State } from '@/lib/api';
 import { count, dateTime, memory, shortKey } from '@/lib/format';
 import { useChange, useSession } from '@/lib/hooks';
 import type { Column } from '@/lib/table';
@@ -37,10 +38,21 @@ export function MachinePage() {
   return (
     <Page
       title={machine.data?.label ?? 'Machine'}
-      actions={machine.data && <NowBadge now={activity.data?.now} state={machine.data.state} own={!machine.data.staff} />}
+      actions={machine.data && <Now now={activity.data?.now} state={machine.data.state} own={!machine.data.staff} />}
     >
       <Loaded query={machine}>{(m) => <Details machine={m} />}</Loaded>
     </Page>
+  );
+}
+
+// Now is what the machine does now, and why, as the machine itself says.
+function Now({ now, state, own }: { now?: ActivityNow; state: State; own: boolean }) {
+  const reason = nowState(now, state, own) && now?.reason;
+  return (
+    <div className="flex max-w-md flex-col items-start gap-1 sm:items-end sm:text-right">
+      <NowBadge now={now} state={state} own={own} />
+      {reason && <p className="text-[0.8125rem] wrap-anywhere text-muted">{sentence(reason)}</p>}
+    </div>
   );
 }
 

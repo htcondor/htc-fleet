@@ -103,6 +103,13 @@ func cleanStatus(s *api.Status) {
 	s.Settings = cleanSettings(s.Settings)
 	s.ReleaseFormats = cleanFormats(s.ReleaseFormats)
 	s.ReleaseFeatures = cleanFeatures(s.ReleaseFeatures)
+	if a := s.Activity; a != nil {
+		if !slices.Contains(api.ActivityStates, a.State) {
+			s.Activity = nil
+		} else {
+			s.Activity = &api.ActivityNow{State: a.State, Why: cleanText(a.Why, api.MaxActivityWhy)}
+		}
+	}
 }
 
 // Bounds of the release formats a host reads.

@@ -135,3 +135,18 @@ describe('the page of a machine whose htc-zygote is too old for its release', ()
     expect(screen.getByText('htc-zygote v0.1.0 or later')).toBeInTheDocument();
   });
 });
+
+describe('the page of a machine that says why it does what it does', () => {
+  it('shows its reason under what it does', async () => {
+    const now = { state: 'owner', why: 'the owner is using the machine', since: '2000-01-01T00:00:00Z', reason: 'somebody is logged in' };
+    serve({ ...linux, '/machines/linux/activity': { ...linux['/machines/linux/activity'], now } });
+    act(() => window.history.replaceState(null, '', '/machines/linux'));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MachinePage />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Somebody is logged in')).toBeInTheDocument();
+    expect(screen.getAllByText('In use by its owner').length).toBeGreaterThan(0);
+  });
+});
