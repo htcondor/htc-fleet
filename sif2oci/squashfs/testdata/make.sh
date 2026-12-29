@@ -28,6 +28,8 @@ mksquashfs /t /out/xz.sqfs -b 4096 -comp xz -noappend -quiet -mkfs-time 17000000
 mksquashfs /t /out/lz4.sqfs -b 4096 -comp lz4 -noappend -quiet -mkfs-time 1700000000
 # apptainer.sqfs: Apptainer's action, a shell, /etc/passwd and no /etc/group
 mkdir -p /app/.singularity.d/actions /app/.singularity.d/env /app/bin /app/etc
+# The action script's $script and $@ are for the image's shell, not this one.
+# shellcheck disable=SC2016
 printf '#!/bin/sh\nfor script in /.singularity.d/env/*.sh; do\n    if [ -f "$script" ]; then\n        . "$script"\n    fi\ndone\nexec "$@"\n' > /app/.singularity.d/actions/exec
 printf 'export LANG=C\n' > /app/.singularity.d/env/90-environment.sh
 printf '#!/bin/sh\n' > /app/bin/sh
