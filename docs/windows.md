@@ -18,7 +18,8 @@ installed only for you from the Microsoft Store, and turns on Virtual Machine
 Platform; if Windows must restart, setup carries on after you sign in again.
 At the end, click Connect this PC: a window waits for the PC to be ready, then
 opens the fleet's page in your browser. Sign in there and check that it shows
-the same code as the window. To upgrade, run a newer setup program and leave
+the same code as the window. The window's Open the fleet's page opens it
+again, and it shows the address to open on another device. To upgrade, run a newer setup program and leave
 the address empty.
 
 Or, in PowerShell, run as administrator:

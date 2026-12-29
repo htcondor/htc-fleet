@@ -51,7 +51,7 @@ linters:
         linters: [gosec]
         text: G101|G301|G115
       # Go calls Windows' API through unsafe pointers.
-      - path: ^windows/winsvc/
+      - path: ^windows/(winsvc|setup)/
         linters: [gosec]
         text: G103
 

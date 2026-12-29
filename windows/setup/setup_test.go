@@ -104,13 +104,18 @@ func waiter(statuses ...string) (*Waiter, *[]string) {
 }
 
 func TestWait(t *testing.T) {
-	w, said := waiter("", "Distribution: not running\nStep: importing the distribution\n", "ready\nDistribution: running\nJobs running: 0\n")
+	w, said := waiter("", "Distribution: not running\nStep: importing the distribution\nProblem: slow disk\n", "ready\nDistribution: running\nJobs running: 0\n")
+	var steps []string
+	w.Step = func(doing, problem string) { steps = append(steps, doing+"/"+problem) }
 	status, err := w.Wait(t.Context())
 	if err != nil || !strings.HasPrefix(status, "Distribution: running") {
 		t.Fatalf("%q, %v", status, err)
 	}
-	if strings.Join(*said, "|") != "  Starting the htc-wsl service. (1 min 0 s)|  Importing the distribution. (2 min 0 s)" {
+	if strings.Join(*said, "|") != "  Starting the htc-wsl service. (1 min 0 s)|  Problem, trying again: slow disk|  Importing the distribution. (2 min 0 s)" {
 		t.Errorf("said %q", *said)
+	}
+	if strings.Join(steps, "|") != "Starting the htc-wsl service./|Importing the distribution./slow disk" {
+		t.Errorf("steps %q", steps)
 	}
 
 	// A problem that a person must fix ends it at once.

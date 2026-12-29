@@ -15,12 +15,22 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/htcondor/htc-fleet/installer"
 	"github.com/htcondor/htc-fleet/windows/winsvc"
 	"github.com/htcondor/htc-fleet/windows/wsl"
+)
+
+var (
+	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
+	procFreeConsole           = kernel32.NewProc("FreeConsole")
+	procAllocConsole          = kernel32.NewProc("AllocConsole")
 )
 
 // displayFull is the setup program's WixBundleUILevel when it shows its
@@ -98,9 +108,12 @@ func setUp() bool {
 // returns its exit code and the last line that it printed.
 func powerShell(script string, out io.Writer) (int, string, error) {
 	ps := filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`)
-	cmd := exec.CommandContext(context.Background(), ps, "-NoProfile", //nolint:gosec // Windows' own PowerShell "-NonInteractive", "-ExecutionPolicy", "Bypass",
+	cmd := exec.CommandContext(context.Background(), ps, //nolint:gosec // Windows' own PowerShell
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-Command", "& ([scriptblock]::Create([Console]::In.ReadToEnd()))")
 	cmd.Stdin = strings.NewReader(script)
+	// A console of its own, without a window: htc-wsl may have none.
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	lines := &lastLine{w: out}
 	cmd.Stdout, cmd.Stderr = lines, lines
 	err := cmd.Run()
@@ -158,27 +171,48 @@ func messageBox(text string) {
 	_, _ = windows.MessageBox(0, t, c, windows.MB_OK|windows.MB_ICONERROR|windows.MB_SETFOREGROUND|windows.MB_TOPMOST)
 }
 
-// Connect is "htc-wsl connect", which the setup program runs at its end, as
-// an administrator, in a window of its own: it waits for the distribution as
+// Connect is "htc-wsl connect [-window]": it waits for the distribution as
 // install.ps1 does, and if the PC is not enrolled, starts enrolling it and
-// opens the page where the person at the screen enters the code.
+// opens the page where the person at the screen enters the code. It writes
+// what happens as text; with -window, which the setup program gives when it
+// runs it at its end as an administrator, or with nowhere to write, it shows
+// a window instead.
 func Connect(args []string) int {
-	if len(args) != 0 {
+	fs := flag.NewFlagSet("htc-wsl connect", flag.ContinueOnError)
+	window := fs.Bool("window", false, "show a window rather than text")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
 	}
+	if *window || !canWrite() {
+		return connectWindow()
+	}
 	defer pause()
-	ctx := context.Background()
-	say := func(s string) { fmt.Println(s) }
+	return connect(context.Background(), &textUI{})
+}
+
+// connectUI is what connect tells as it goes.
+type connectUI interface {
+	fleet(fleetd string)
+	say(line string)            // about the wait
+	step(doing, problem string) // after each look at the distribution
+	line(line string)           // of "htc-wsl enroll"
+	failed(why string, details []string)
+	connected()                // it was already
+	ended(code int, err error) // how "htc-wsl enroll" ended
+}
+
+func connect(ctx context.Context, ui connectUI) int {
 	p, err := winsvc.DefaultPaths()
 	if err != nil {
-		say("htc-fleet: " + err.Error())
+		ui.failed(err.Error(), nil)
 		return 1
 	}
 	fleetd := ""
 	if s, err := wsl.Load(p.Places()); err == nil {
 		fleetd = s.URL
 	}
-	say("Waiting for the distribution to start. The first time takes a few minutes.")
+	ui.fleet(fleetd)
+	ui.say("Waiting for the distribution to start. The first time takes a few minutes.")
 	status := func(ctx context.Context) (string, int) {
 		var b bytes.Buffer
 		code, err := winsvc.ControlContext(ctx, "status", &b)
@@ -187,52 +221,178 @@ func Connect(args []string) int {
 		}
 		return b.String(), code
 	}
-	text, err := NewWaiter(status, say, say).Wait(ctx)
+	w := NewWaiter(status, ui.say, ui.say)
+	w.Step = ui.step
+	text, err := w.Wait(ctx)
 	if err != nil {
-		say("")
-		say("What htc-wsl says:")
+		details := []string{"What htc-wsl says:"}
 		for _, l := range Report(text) {
-			say("  " + l)
+			details = append(details, "  "+l)
 		}
-		say("")
-		say("The end of its log, " + p.Log + ":")
+		details = append(details, "", "The end of its log, "+p.Log+":")
 		for _, l := range tail(p.Log, 20) {
-			say("  " + l)
+			details = append(details, "  "+l)
 		}
-		say("")
-		say("htc-fleet: " + err.Error())
-		if fleetd != "" {
-			say("For help, send what this window shows to the people who run " + fleetd + ".")
-		}
+		ui.failed(err.Error(), details)
 		return 1
 	}
 	if Enrolled(text) {
-		say("This PC is connected to its fleet.")
+		ui.connected()
 		return 0
 	}
-	opened := false
-	w := &lineWriter{line: func(l string) {
-		say(l)
-		if a, ok := Address(l, fleetd); ok && !opened {
-			opened = true
-			openBrowser(a)
-		}
-	}}
-	code, err := winsvc.ControlContext(ctx, "enroll", w)
-	w.flush()
+	lw := &lineWriter{line: ui.line}
+	code, err := winsvc.ControlContext(ctx, "enroll", lw)
+	lw.flush()
+	ui.ended(code, err)
 	if err != nil {
-		say("htc-fleet: " + err.Error())
 		return 1
 	}
 	return code
 }
 
-// openBrowser opens an address in the browser of the person at the screen.
-// Explorer hands it to the shell of their session, which is not elevated.
-func openBrowser(address string) {
-	cmd := exec.CommandContext(context.Background(), filepath.Join(os.Getenv("SystemRoot"), "explorer.exe"), address) //nolint:gosec // an https address under FLEETD_URL
-	if cmd.Start() == nil {
-		go func() { _ = cmd.Wait() }()
+// textUI writes what happens, in a console.
+type textUI struct {
+	fleetd string
+	opened bool
+}
+
+func (t *textUI) fleet(fleetd string) { t.fleetd = fleetd }
+func (t *textUI) say(l string)        { fmt.Println(l) }
+func (t *textUI) step(string, string) {}
+func (t *textUI) connected()          { t.say("This PC is connected to its fleet.") }
+
+func (t *textUI) line(l string) {
+	t.say(l)
+	if a, ok := Address(l, t.fleetd); ok && !t.opened {
+		t.opened = true
+		go func() {
+			if err := openBrowser(a); err != nil {
+				t.say("The browser did not open: " + err.Error())
+			}
+		}()
+	}
+}
+
+func (t *textUI) failed(why string, details []string) {
+	if len(details) > 0 {
+		t.say("")
+		for _, l := range details {
+			t.say(l)
+		}
+		t.say("")
+	}
+	t.say("htc-fleet: " + why)
+	if t.fleetd != "" {
+		t.say("For help, send what this window shows to the people who run " + t.fleetd + ".")
+	}
+}
+
+func (t *textUI) ended(_ int, err error) {
+	if err != nil {
+		t.say("htc-fleet: " + err.Error())
+	}
+}
+
+// viewUI tells a view, which a window shows.
+type viewUI struct {
+	v    *view
+	open func(address string)
+}
+
+func (u *viewUI) fleet(fleetd string)           { u.v.setFleet(fleetd) }
+func (u *viewUI) say(string)                    {}
+func (u *viewUI) step(doing, problem string)    { u.v.step(doing, problem) }
+func (u *viewUI) failed(why string, d []string) { u.v.failed(why, d) }
+func (u *viewUI) connected()                    { u.v.connected() }
+func (u *viewUI) ended(code int, err error)     { u.v.ended(code, err) }
+
+func (u *viewUI) line(l string) {
+	if a := u.v.line(l); a != "" {
+		u.open(a)
+	}
+}
+
+// connectWindow is "htc-wsl connect -window": connect, in a task dialog. A
+// copy of htc-wsl.exe without its manifest has no task dialogs, and writes
+// text in a console instead.
+func connectWindow() int {
+	detachConsole()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if procTaskDialogIndirect.Find() != nil {
+		textConsole()
+		defer pause()
+		return connect(ctx, &textUI{})
+	}
+	v := newView("", time.Now())
+	open := func(address string) {
+		go func() {
+			if err := openBrowser(address); err != nil {
+				v.browserFailed(err)
+			}
+		}()
+	}
+	done := make(chan int, 1)
+	go func() { done <- connect(ctx, &viewUI{v: v, open: open}) }()
+	d := &dialog{v: v, open: open}
+	if err := d.show(); err != nil {
+		messageBox("HTC Fleet cannot show its window: " + err.Error())
+		return 1
+	}
+	// Closed before the end, it stops enrolling.
+	cancel()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(5 * time.Second):
+		return 1
+	}
+}
+
+// canWrite reports whether text has anywhere to go: a console, or a standard
+// output that the process was given.
+func canWrite() bool {
+	if h, _, _ := procGetConsoleWindow.Call(); h != 0 {
+		return true
+	}
+	h, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
+	return err == nil && h != 0
+}
+
+// detachConsole lets go of a console that Windows made for this process
+// alone: before Windows 11 24H2, Windows makes one despite the manifest.
+func detachConsole() {
+	if h, _, _ := procGetConsoleWindow.Call(); h == 0 {
+		return
+	}
+	var pids [2]uint32
+	if n, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids))); n != 1 {
+		return // a terminal's
+	}
+	_, _, _ = procFreeConsole.Call()
+	for _, f := range []struct {
+		file **os.File
+		flag int
+	}{{&os.Stdin, os.O_RDONLY}, {&os.Stdout, os.O_WRONLY}, {&os.Stderr, os.O_WRONLY}} {
+		if nul, err := os.OpenFile(os.DevNull, f.flag, 0); err == nil {
+			*f.file = nul
+		}
+	}
+}
+
+// textConsole gives the process a console to write to, if it has none.
+func textConsole() {
+	if h, _, _ := procGetConsoleWindow.Call(); h != 0 {
+		return
+	}
+	if r, _, _ := procAllocConsole.Call(); r == 0 {
+		return
+	}
+	if in, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
+		os.Stdin = in
+	}
+	if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
+		os.Stdout, os.Stderr = out, out
 	}
 }
 
