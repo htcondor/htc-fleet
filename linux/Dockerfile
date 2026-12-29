@@ -19,7 +19,7 @@ COPY . .
 RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -o /out/htc-ep ./linux/cmd/htc-ep
 
-FROM docker.io/htcondor/execute@sha256:76efa5f4aa04936f2d8e322a45b68adbb8b22f681e9fef5c0c4e8a7c6aa1ae8b AS htcondor
+FROM docker.io/htcondor/execute@sha256:03887f81af4f64e502e843a09ec78a43fea8b27054dc4887e5ca7fae2e2bf587 AS htcondor
 
 FROM htcondor AS ccb
 ARG TARGETARCH
