@@ -22,8 +22,9 @@ on:
   pull_request:
     paths:
       - macmini/**
-      - spark/release/mac*
-      - spark/tools/release
+      - linux/release/mac*
+      - linux/releases/**
+      - linux/cmd/htc-ep-release/**
       - release/**
       - cmd/htc-release/**
       - cmd/htc-zygote/**

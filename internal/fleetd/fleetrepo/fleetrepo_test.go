@@ -518,3 +518,63 @@ func TestEndorsementNotes(t *testing.T) {
 		}
 	}
 }
+
+// A release's minimum htc-zygote is the later of its signed requirements and
+// what it uses needs. Requirements that do not verify refuse the commit.
+func TestReleaseMinZygote(t *testing.T) {
+	pub, key := newKey(t)
+	file := func(r *release.Release, minZygote string) []byte {
+		t.Helper()
+		f, err := release.SignFile(r, minZygote, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	userns := testRelease("2")
+	userns.Components[0].AppArmor = "profile p {\n  userns,\n}\n"
+	files := map[string][]byte{
+		"releases/declared.json": file(testRelease("1"), "v0.1.1-rc.3"),
+		"releases/derived.json":  file(userns, ""),
+		"releases/both.json": file(func() *release.Release {
+			r := testRelease("3")
+			r.Components[0].AppArmor = userns.Components[0].AppArmor
+			return r
+		}(), "v0.1.0"),
+		"releases/plain.json":   signed(t, key, "4"),
+		"profiles/default.json": []byte(goodProfile),
+	}
+	s, err := Parse("c", files, []*mldsa.PublicKey{pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[string]string{"1": "v0.1.1-rc.3", "2": "v0.1.0-rc.19", "3": "v0.1.0", "4": ""} {
+		if got := s.Releases["sample/"+version].MinZygote; got != want {
+			t.Errorf("sample %s: %q, want %q", version, got, want)
+		}
+	}
+	// The envelope that hosts are sent is the release alone.
+	if e := s.Releases["sample/1"].Envelope; bytes.Contains(e.Payload, []byte("zygote")) {
+		t.Errorf("the minimum is in what hosts are sent: %s", e.Payload)
+	}
+
+	var f release.SignedFile
+	if err := json.Unmarshal(files["releases/declared.json"], &f); err != nil {
+		t.Fatal(err)
+	}
+	q := *f.Requirements
+	q.Payload = bytes.Replace(q.Payload, []byte("v0.1.1-rc.3"), []byte("v0.0.1-rc.3"), 1)
+	f.Requirements = &q
+	tampered, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["releases/declared.json"] = tampered
+	if _, err := Parse("c", files, []*mldsa.PublicKey{pub}); err == nil || !strings.Contains(err.Error(), "releases/declared.json: requirements") {
+		t.Errorf("tampered requirements: %v", err)
+	}
+}

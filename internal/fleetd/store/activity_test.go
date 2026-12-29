@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -357,9 +358,9 @@ func TestActivityNotTwice(t *testing.T) {
 		t.Errorf("states %v", hour.States)
 	}
 
-	had := sums{0, 0, 0, 0, 50 * 60_000, 0, 10}
-	if got := fit(&had, &sums{20 * 60_000, 0, 0, 0, 0, 30 * 60_000, 5, 0, 0, 0, 0, 7}, hourMS, counts{12, 1, 1, 1, 1, 1}); got !=
-		(sums{10 * 60_000, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1}) {
+	had := sums{0, 0, 0, 0, 0, 50 * 60_000, 0, 10}
+	if got := fit(&had, &sums{20 * 60_000, 0, 0, 0, 0, 0, 30 * 60_000, 5, 0, 0, 0, 0, 7}, hourMS, counts{12, 1, 1, 1, 1, 1}); got !=
+		(sums{10 * 60_000, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1}) {
 		t.Errorf("fit %v", got)
 	}
 }
@@ -744,5 +745,67 @@ func TestActivityJobsKept(t *testing.T) {
 	}
 	if got := x.jobs(id, t0, x.at); len(got) != MaxHostJobs+50-600 {
 		t.Errorf("%d left after pruning", len(got))
+	}
+}
+
+// While a machine's htc-zygote is too old for its release, what it says is a
+// problem is kept as ActivityOutdated, in its intervals, hours and days. A
+// machine cannot send that state itself.
+func TestActivityOutdated(t *testing.T) {
+	x := openTimed(t)
+	id := x.host("a")
+	t0 := x.at
+	x.at = t0.Add(3 * time.Hour)
+	outdated := lim
+	outdated.Outdated = true
+	if _, err := x.TakeActivity(t.Context(), id, "s", 1, []api.ActivityRecord{span(t0, 30, "ready", ""), span(t0.Add(30*time.Minute), 30, "problem", "the release does not start")},
+		outdated, keep); err != nil {
+		t.Fatal(err)
+	}
+	x.take(id, "s", 3, span(t0.Add(time.Hour), 30, "problem", "jobs may not start"))
+	if got, want := x.show(id, t0, x.at), "ready 0-30, outdated 30-60, problem 60-90"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	hours, err := x.ActivitySums(t.Context(), nil, t0, x.at, false)
+	if err != nil || len(hours) != 2 || hours[0].States[ActivityOutdated] != 30*time.Minute || hours[0].States["ready"] != 30*time.Minute ||
+		hours[1].States["problem"] != 30*time.Minute || hours[1].States[ActivityOutdated] != 0 {
+		t.Errorf("hours %+v %v", hours, err)
+	}
+	days, err := x.ActivitySums(t.Context(), []string{id}, t0, x.at, true)
+	if err != nil || len(days) != 1 || days[0].States[ActivityOutdated] != 30*time.Minute || days[0].States["problem"] != 30*time.Minute {
+		t.Errorf("days %+v %v", days, err)
+	}
+	byHost, err := x.HostSums(t.Context(), []string{id}, t0, x.at)
+	if err != nil || byHost[id].States[ActivityOutdated] != 30*time.Minute {
+		t.Errorf("by host %+v %v", byHost, err)
+	}
+	if _, err := x.TakeActivity(t.Context(), id, "t", 1, []api.ActivityRecord{span(t0.Add(2*time.Hour), 10, ActivityOutdated, "")}, lim, keep); !errors.Is(err, ErrActivityBatch) {
+		t.Errorf("a machine sent outdated: %v", err)
+	}
+}
+
+// A database of an earlier version gains the column of the outdated state,
+// and keeps what it had.
+func TestActivityOutdatedAdded(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "old.db")
+	s, err := Open(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `ALTER TABLE activity_hourly DROP COLUMN outdated_ms; ALTER TABLE activity_daily DROP COLUMN outdated_ms`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(p, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	for _, table := range []string{"activity_hourly", "activity_daily"} {
+		var n int
+		if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'outdated_ms'`, table).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s: %d %v", table, n, err)
+		}
 	}
 }

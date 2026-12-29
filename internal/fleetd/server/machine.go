@@ -305,6 +305,12 @@ type webMachineInfo struct {
 	// Held is the release that the machine's allow settings keep from it,
 	// and why: "r 2 because its allow settings in ... refuse it: ...".
 	Held string `json:"held,omitempty"`
+	// MinZygote is the oldest htc-zygote that the release of its profile
+	// runs with, if that is known. ZygoteCommand is what to run on the
+	// machine to update its htc-zygote, when it is too old for the release
+	// and does not update itself, if that is known.
+	MinZygote     string `json:"min_zygote,omitempty"`
+	ZygoteCommand string `json:"zygote_command,omitempty"`
 	// HostSettings is what the machine said about its own settings; nil if it
 	// said nothing.
 	HostSettings *webHostSettings `json:"host_settings"`
@@ -398,6 +404,7 @@ func (s *Server) machineInfo(ctx context.Context, q *request) (*webMachineInfo, 
 		if a.fits() && !a.ok() {
 			out.Held = a.releaseName() + " because " + a.why()
 		}
+		out.MinZygote, out.ZygoteCommand = a.MinZygote, s.outdatedCommand(h, a)
 		list, iso, err := rendered(a)
 		if err != nil {
 			return nil, err

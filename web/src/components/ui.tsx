@@ -86,6 +86,7 @@ const names: Record<string, string> = {
   awaiting: 'Awaiting approval',
   unknown: 'Unknown',
   attention: 'Needs attention',
+  outdated: 'Needs an htc-zygote update',
   distress: 'Windows problem',
   'not-in-pool': 'Not in pool',
   new: 'Not connected yet',

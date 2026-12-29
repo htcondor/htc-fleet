@@ -3,6 +3,8 @@
 // A release is written as a directory: release.json, in which a file's
 // "template", a component's "seccomp" or "apparmor", or the "seccomp" of its
 // "docker_jobs", may be "@name" to take its content from that file beside it.
+// Its "min_zygote" is the oldest htc-zygote that runs the release, which is
+// signed beside the release rather than in it.
 package main
 
 import (
@@ -26,8 +28,11 @@ import (
 
 const usage = `Usage:
   htc-release keygen KEYFILE                          make a signing key, and KEYFILE.pub beside it
-  htc-release check DIR                               report whether a release is well formed
-  htc-release sign -key KEYFILE DIR                   print the signed release
+  htc-release check DIR                               report whether a release is well formed,
+                                                      and its min_zygote no older than what it
+                                                      uses needs
+  htc-release sign -key KEYFILE DIR                   print the signed release, with its
+                                                      min_zygote signed beside it
   htc-release render [-set name=value]... DIR         print the release with values filled in
   htc-release verify -pub PUBFILE [-endorsement FILE]... [-fleet URL] FILE
                                                       check a signed release and print it; it
@@ -105,13 +110,13 @@ func run(args []string) error {
 	case "keygen":
 		return keygen(arg)
 	case "check":
-		r, err := load(arg)
+		r, minZygote, err := load(arg)
 		if err != nil {
 			return err
 		}
-		return r.Validate()
+		return errors.Join(r.Validate(), release.CheckMinZygote(r, minZygote))
 	case "sign":
-		r, err := load(arg)
+		r, minZygote, err := load(arg)
 		if err != nil {
 			return err
 		}
@@ -119,13 +124,13 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		e, err := release.Sign(r, key)
+		f, err := release.SignFile(r, minZygote, key)
 		if err != nil {
 			return err
 		}
-		return printJSON(e)
+		return printJSON(f)
 	case "render":
-		r, err := load(arg)
+		r, _, err := load(arg)
 		if err != nil {
 			return err
 		}
@@ -211,7 +216,22 @@ func endorsementCommand(command, arg string, o *endorsing) error {
 		if err != nil {
 			return err
 		}
-		return printJSON(r)
+		f := &release.SignedFile{Envelope: *e}
+		if err := readJSON(arg, f); err != nil {
+			return err
+		}
+		q, err := trust.Requirements(f)
+		if err != nil {
+			return err
+		}
+		out := struct {
+			*release.Release
+			MinZygote string `json:"min_zygote,omitempty"`
+		}{Release: r}
+		if q != nil {
+			out.MinZygote = q.MinZygote
+		}
+		return printJSON(out)
 	case "endorse", "revoke":
 		en, err := newEndorsement(arg, command == "revoke", o)
 		if err != nil {
@@ -461,23 +481,28 @@ func newUpdate(dir, version string, epoch int) (*release.Update, error) {
 	return u, u.Validate()
 }
 
-// load reads a release directory, taking "@name" content from its files.
-func load(dir string) (*release.Release, error) {
+// load reads a release directory, taking "@name" content from its files, and
+// the oldest htc-zygote that runs it, which may be empty.
+func load(dir string) (*release.Release, string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = root.Close() }()
 	data, err := root.ReadFile("release.json")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
-	var r release.Release
-	if err := dec.Decode(&r); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "release.json"), err)
+	var in struct {
+		release.Release
+		MinZygote string `json:"min_zygote"`
 	}
+	if err := dec.Decode(&in); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", filepath.Join(dir, "release.json"), err)
+	}
+	r := in.Release
 	include := func(s *string) error {
 		name, ok := strings.CutPrefix(*s, "@")
 		if !ok {
@@ -490,18 +515,18 @@ func load(dir string) (*release.Release, error) {
 	for i := range r.Components {
 		c := &r.Components[i]
 		if err := errors.Join(include(&c.Seccomp), include(&c.AppArmor)); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if j := c.DockerJobs; j != nil {
 			if err := include(&j.Seccomp); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		}
 		for j := range c.Files {
 			if err := include(&c.Files[j].Template); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		}
 	}
-	return &r, nil
+	return &r, in.MinZygote, nil
 }

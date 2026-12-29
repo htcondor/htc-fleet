@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/htcondor/htc-fleet/linux/releases"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -433,19 +433,17 @@ func TestDefaultPolicyAllowsSparkBinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := []string{"../../spark/release/release.json"}
-	// The release with the VPN is made by a script, which needs Python.
-	if python, err := exec.LookPath("python3"); err == nil {
-		out := filepath.Join(t.TempDir(), "vpn")
-		cmd := exec.CommandContext(t.Context(), python, "../../spark/tools/release", "--vpn", "--version", "test", "--epoch", "0", //nolint:gosec // the test's own arguments
-			"--image", "ghcr.io/bbockelm/htc-ep@sha256:"+strings.Repeat("0", 64), out)
-		if msg, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("tools/release --vpn: %v\n%s", err, msg)
-		}
-		files = append(files, filepath.Join(out, "release.json"))
-	} else {
-		t.Log("without python3, the release with the VPN is not checked")
+	files := []string{"../../linux/release/release.json"}
+	vpn, err := releases.Build(releases.Options{Image: "ghcr.io/bbockelm/htc-ep@sha256:" + strings.Repeat("0", 64),
+		Version: "test", VPN: true, Source: "../../linux/release", Files: "../../linux/files"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	out := filepath.Join(t.TempDir(), "vpn")
+	if err := vpn.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, filepath.Join(out, "release.json"))
 	for _, file := range files {
 		data, err := os.ReadFile(file) //nolint:gosec // the test's own files
 		if err != nil {

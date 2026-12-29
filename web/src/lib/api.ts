@@ -361,6 +361,11 @@ export interface Machine extends MachineSummary {
   agent_requests?: { known: boolean; goroutines: string | null; restart: string | null };
   host_settings: HostSettings | null;
   held?: string;
+  // min_zygote is the oldest htc-zygote that the release of its profile runs
+  // with; zygote_command updates its htc-zygote when that is too old and the
+  // machine does not update itself.
+  min_zygote?: string;
+  zygote_command?: string;
   profiles?: string[];
   staff: boolean;
   // auto_update is set for a machine that can install new versions itself:
@@ -932,7 +937,7 @@ export interface BoardChart {
   series: BoardSeries[];
 }
 
-export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
+export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'outdated' | 'problem' | 'off';
 export type ActivityPeriod = '24h' | '7d';
 
 // ActivityTotals add up what machines did. states are seconds. Bytes are left

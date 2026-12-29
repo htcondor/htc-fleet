@@ -2,6 +2,8 @@ package setup
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,10 +12,19 @@ import (
 )
 
 // fakeHost is a machine below a directory, with the packages and the program
-// that a test says.
+// that a test says. Its systemd reads the unit of the agent when it is told
+// to, and may refuse.
 type fakeHost struct {
 	*host
-	calls [][]string
+	calls    [][]string
+	relabels []string
+	writes   []string // in order
+	tried    []string
+	loaded   string // what systemd runs to start the agent
+
+	reloadErr error  // daemon-reload fails
+	failWrite string // writing this file fails
+	tryErr    error  // the program does not run
 }
 
 func newHost(t *testing.T, self string, packaged ...string) *fakeHost {
@@ -25,13 +36,62 @@ func newHost(t *testing.T, self string, packaged ...string) *fakeHost {
 		owned: func(_ context.Context, path string) bool { return slices.Contains(packaged, path) },
 		systemctl: func(_ context.Context, args ...string) error {
 			f.calls = append(f.calls, args)
+			if args[0] != "daemon-reload" {
+				return nil
+			}
+			if f.reloadErr != nil {
+				return f.reloadErr
+			}
+			f.load()
 			return nil
 		},
+		execStart: func(context.Context, string) (string, error) { return f.loaded, nil },
+	}
+	f.relabel = func(_ context.Context, paths ...string) error {
+		for _, p := range paths {
+			f.relabels = append(f.relabels, strings.TrimPrefix(p, f.root))
+		}
+		return nil
+	}
+	f.write = func(path string, data []byte, mode fs.FileMode) error {
+		path = strings.TrimPrefix(path, f.root)
+		if path == f.failWrite {
+			return errors.New("no space left on device")
+		}
+		f.writes = append(f.writes, path)
+		return replace(f.path(path), data, mode)
+	}
+	f.try = func(_ context.Context, path string) error {
+		f.tried = append(f.tried, strings.TrimPrefix(path, f.root))
+		return f.tryErr
 	}
 	for _, path := range append(packaged, self) {
 		f.put(path, "program or unit")
 	}
 	return f
+}
+
+// load has systemd read the unit of the agent, and answer as systemctl show
+// would.
+func (f *fakeHost) load() {
+	f.loaded = ""
+	unit, _ := os.ReadFile(f.path(filepath.Join(localUnits, serviceUnit)))
+	for line := range strings.SplitSeq(string(unit), "\n") {
+		if argv, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			program, _, _ := strings.Cut(argv, " ")
+			f.loaded = "ExecStart={ path=" + program + " ; argv[]=" + argv + " ; ignore_errors=no ; start_time=[n/a] }\n"
+		}
+	}
+}
+
+// startsAgain is moved, which must not fail here.
+func (f *fakeHost) startsAgain(t *testing.T, self, argv0 string) bool {
+	t.Helper()
+	moved, err := f.moved(t.Context(), self, argv0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return moved
 }
 
 func (f *fakeHost) put(path, text string) {
@@ -46,9 +106,9 @@ func (f *fakeHost) put(path, text string) {
 // installedLocally makes what the installer leaves, and the agent's state.
 func (f *fakeHost) installedLocally(t *testing.T) {
 	t.Helper()
-	installer := &host{root: f.root, self: func() (string, error) { return localBinary, nil }}
+	installer := &host{root: f.root, self: func() (string, error) { return localBinary, nil }, relabel: f.relabel, write: replace}
 	f.put(localBinary, "local program")
-	if err := installer.installLocally(); err != nil {
+	if err := installer.installLocally(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.put(filepath.Join(localDir, "previous"), "the version before")
@@ -100,7 +160,7 @@ func TestInstallFromThePackageReplacesTheInstallers(t *testing.T) {
 	if !slices.EqualFunc(f.calls, want, slices.Equal) {
 		t.Errorf("systemctl %v, want %v", f.calls, want)
 	}
-	gone := []string{localDir, localCommand}
+	gone := []string{localHome, localCommand}
 	for path := range localFiles(false) {
 		gone = append(gone, path)
 	}
@@ -292,6 +352,375 @@ func TestRefreshRefuses(t *testing.T) {
 			}
 			if now, _ := os.ReadFile(f.path(unit)); string(now) != string(old) || len(f.calls) != len(before) {
 				t.Errorf("changed the unit or called systemctl: %v", f.calls)
+			}
+		})
+	}
+}
+
+// legacyInstalled makes what an earlier version of the installer left in
+// legacyDir, and the agent's state. Its program is old.
+func (f *fakeHost) legacyInstalled() {
+	f.put(legacyBinary, old)
+	f.put(legacyBinary+".previous", "the version before")
+	f.put(legacyReceipt, "v0.1.0\n")
+	f.put(filepath.Join(legacyDir, "guard"), "an older guard")
+	f.put(filepath.Join(legacyDir, "update", "failed"), `{"to": "bad"}`)
+	f.put(filepath.Join(legacyDir, "update", "progress"), `{"ready": true}`)
+	f.put(filepath.Join(localUnits, serviceUnit), "[Service]\nExecStartPre=/bin/sh "+legacyDir+"/guard\nExecStart="+legacyBinary+" run\n")
+	f.put(filepath.Join(localUnits, sliceUnit), slice)
+	if err := os.MkdirAll(filepath.Dir(f.path(localCommand)), 0o750); err != nil {
+		panic(err)
+	}
+	if err := os.Symlink(legacyBinary, f.path(localCommand)); err != nil {
+		panic(err)
+	}
+	f.put("/var/lib/htc-zygote/host.key", "key")
+	f.load()
+}
+
+const old = "old program"
+
+// An update that an earlier version installed beside itself, in legacyDir,
+// moves itself to localDir once it works; legacyDir goes, and the agent is
+// then started again from there.
+func TestRefreshMovesTheProgramOutOfLegacyDir(t *testing.T) {
+	f := newHost(t, legacyBinary)
+	f.legacyInstalled()
+	f.put(legacyBinary, "new program") // as the update left it
+	if !f.byInstaller(legacyBinary) {
+		t.Error("the program in legacyDir may not update itself")
+	}
+	if why := f.stale(); !strings.Contains(why, legacyDir) || !strings.Contains(why, localDir) {
+		t.Errorf("stale = %q", why)
+	}
+	if f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("moved before the unit names localDir")
+	}
+	if err := f.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(f.path(localBinary)); err != nil || string(data) != "new program" {
+		t.Errorf("the program: %q %v", data, err)
+	}
+	for path, text := range localFiles(false) {
+		if data, err := os.ReadFile(f.path(path)); err != nil || string(data) != text {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	for name, text := range map[string]string{"failed": `{"to": "bad"}`, "progress": `{"ready": true}`} {
+		if data, err := os.ReadFile(f.path(filepath.Join(localDir, "update", name))); err != nil || string(data) != text {
+			t.Errorf("update/%s: %q %v", name, data, err)
+		}
+	}
+	if target, err := os.Readlink(f.path(localCommand)); err != nil || target != localBinary {
+		t.Errorf("%s -> %q %v", localCommand, target, err)
+	}
+	if _, err := os.Lstat(f.path(legacyDir)); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", legacyDir, err)
+	}
+	if !f.exists(localReceipt) || !f.exists("/var/lib/htc-zygote/host.key") {
+		t.Error("no receipt, or the state is gone")
+	}
+	if !slices.Equal(f.relabels, []string{localHome}) || !slices.EqualFunc(f.calls, [][]string{{"daemon-reload"}}, slices.Equal) {
+		t.Errorf("relabelled %v, systemctl %v", f.relabels, f.calls)
+	}
+	if why := f.stale(); why != "" {
+		t.Errorf("stale after moving: %s", why)
+	}
+	if !f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("the agent, from legacyDir, is not started again")
+	}
+	if f.startsAgain(t, localBinary, localBinary) {
+		t.Error("the agent, from localDir, is started again")
+	}
+	if !f.byInstaller(localBinary) || f.byInstaller(legacyBinary) {
+		t.Error("byInstaller")
+	}
+	if !slices.Equal(f.writes, moveWrites) || !slices.Equal(f.tried, []string{moving}) {
+		t.Errorf("wrote %v, tried %v", f.writes, f.tried)
+	}
+}
+
+var (
+	moving = filepath.Join(localDir, ".moving")
+	// moveWrites are the files that a move writes, in order: the program
+	// runs before it takes its place, the receipt comes before the units,
+	// and the service, which names the guard and the slice, last.
+	moveWrites = []string{moving, filepath.Join(localDir, "update", "failed"), filepath.Join(localDir, "update", "progress"),
+		localReceipt, localGuard, filepath.Join(localUnits, sliceUnit), filepath.Join(localUnits, serviceUnit)}
+)
+
+// legacyIntact fails the test unless what an earlier installer left is as it
+// was, and systemd still runs the agent from there.
+func (f *fakeHost) legacyIntact(t *testing.T) {
+	t.Helper()
+	for path, text := range map[string]string{legacyBinary: "new program", legacyReceipt: "v0.1.0\n",
+		filepath.Join(legacyDir, "guard"): "an older guard", filepath.Join(legacyDir, "update", "failed"): `{"to": "bad"}`} {
+		if data, err := os.ReadFile(f.path(path)); err != nil || string(data) != text {
+			t.Errorf("%s: %q %v", path, data, err)
+		}
+	}
+	if !strings.Contains(f.loaded, "path="+legacyBinary+" ;") {
+		t.Errorf("systemd runs %q", f.loaded)
+	}
+	if f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("started again, which runs it from legacyDir once more")
+	}
+}
+
+// Until systemd has read the unit that names localDir, legacyDir stays and
+// the agent is not started again, though the unit on disk names localDir. The
+// next refresh, from legacyDir, ends the move.
+func TestRefreshWaitsForSystemd(t *testing.T) {
+	f := newHost(t, legacyBinary)
+	f.legacyInstalled()
+	f.put(legacyBinary, "new program")
+	f.reloadErr = errors.New("Failed to reload daemon: Access denied")
+	if err := f.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "Access denied") {
+		t.Fatalf("err = %v", err)
+	}
+	if unit, _ := os.ReadFile(f.path(filepath.Join(localUnits, serviceUnit))); !strings.Contains(string(unit), "ExecStart="+localBinary+" run") {
+		t.Errorf("the unit on disk: %s", unit)
+	}
+	f.legacyIntact(t)
+	if why := f.stale(); why == "" {
+		t.Error("not stale")
+	}
+
+	f.reloadErr = nil
+	f.writes, f.tried = nil, nil
+	if err := f.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.writes, moveWrites) || !slices.Equal(f.tried, []string{moving}) {
+		t.Errorf("wrote %v, tried %v", f.writes, f.tried)
+	}
+	if _, err := os.Lstat(f.path(legacyDir)); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", legacyDir, err)
+	}
+	if !f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("not started again")
+	}
+}
+
+// A move cut short at any file leaves the earlier installation as it was. If
+// the unit on disk names localDir, everything it names is there, for systemd
+// to start after a reboot. The next refresh ends the move.
+func TestRefreshCutShort(t *testing.T) {
+	for _, fail := range moveWrites {
+		t.Run(fail, func(t *testing.T) {
+			f := newHost(t, legacyBinary)
+			f.legacyInstalled()
+			f.put(legacyBinary, "new program")
+			f.failWrite = fail
+			if err := f.refresh(t.Context()); err == nil {
+				t.Fatal("no error")
+			}
+			if len(f.calls) != 0 {
+				t.Errorf("systemctl %v", f.calls)
+			}
+			f.legacyIntact(t)
+			if unit, _ := os.ReadFile(f.path(filepath.Join(localUnits, serviceUnit))); strings.Contains(string(unit), localBinary) {
+				for path, text := range map[string]string{localBinary: "new program", localGuard: guard, localReceipt: "v"} {
+					if data, err := os.ReadFile(f.path(path)); err != nil || !strings.HasPrefix(string(data), text) {
+						t.Errorf("the unit names localDir, but %s: %q %v", path, data, err)
+					}
+				}
+			}
+
+			f.failWrite = ""
+			if err := f.refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(f.path(localBinary)); err != nil || string(data) != "new program" {
+				t.Errorf("the program: %q %v", data, err)
+			}
+			if !f.startsAgain(t, legacyBinary, legacyBinary) || f.stale() != "" {
+				t.Errorf("not moved: %s", f.stale())
+			}
+		})
+	}
+}
+
+// A copy of the program that does not run from localDir, as on a file system
+// mounted noexec, goes, and nothing else changes.
+func TestRefreshTriesTheProgram(t *testing.T) {
+	f := newHost(t, legacyBinary)
+	f.legacyInstalled()
+	f.put(legacyBinary, "new program")
+	unit := filepath.Join(localUnits, serviceUnit)
+	before, _ := os.ReadFile(f.path(unit))
+	f.tryErr = errors.New("fork/exec " + moving + ": permission denied")
+	if err := f.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("err = %v", err)
+	}
+	if !slices.Equal(f.tried, []string{moving}) || len(f.calls) != 0 {
+		t.Errorf("tried %v, systemctl %v", f.tried, f.calls)
+	}
+	for _, path := range []string{moving, localBinary, localReceipt, localGuard} {
+		if f.exists(path) {
+			t.Errorf("%s is there", path)
+		}
+	}
+	if now, _ := os.ReadFile(f.path(unit)); string(now) != string(before) {
+		t.Errorf("the unit changed:\n%s", now)
+	}
+	if target, err := os.Readlink(f.path(localCommand)); err != nil || target != legacyBinary {
+		t.Errorf("%s -> %q %v", localCommand, target, err)
+	}
+	f.legacyIntact(t)
+}
+
+// If the program cannot be moved, nothing changes: the agent goes on from
+// legacyDir. A label that cannot be given does not stop it.
+func TestRefreshKeepsLegacyDirIfItCannotMove(t *testing.T) {
+	f := newHost(t, "/tmp/htc-zygote")
+	f.legacyInstalled()
+	unit := filepath.Join(localUnits, serviceUnit)
+	before, _ := os.ReadFile(f.path(unit))
+	if err := f.refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "not the program in "+legacyDir) {
+		t.Errorf("err = %v", err)
+	}
+	if now, _ := os.ReadFile(f.path(unit)); string(now) != string(before) || len(f.calls) != 0 {
+		t.Errorf("the unit changed, or systemctl %v", f.calls)
+	}
+	if data, err := os.ReadFile(f.path(legacyBinary)); err != nil || string(data) != old || !f.exists(legacyReceipt) {
+		t.Errorf("legacyDir changed: %q %v", data, err)
+	}
+	if f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("started again with the old unit")
+	}
+
+	f.self = func() (string, error) { return legacyBinary, nil }
+	f.relabel = func(context.Context, ...string) error { return errors.New("restorecon: no") }
+	if err := f.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.startsAgain(t, legacyBinary, legacyBinary) {
+		t.Error("not moved")
+	}
+}
+
+// The installer, run over what an earlier one left, installs in localDir. A
+// link takes the place of the old program, which the running agent starts
+// anew when it is reloaded; that program then starts again from localDir.
+// The next installation removes the link.
+func TestInstallOverLegacyDir(t *testing.T) {
+	f := newHost(t, "/home/me/htc-zygote")
+	f.put("/home/me/htc-zygote", "new program")
+	f.legacyInstalled()
+	p, err := f.plan(t.Context())
+	if err != nil || p != planLocal {
+		t.Fatalf("%v %v", p, err)
+	}
+	if err := f.apply(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(f.calls, started, slices.Equal) || !slices.Equal(f.relabels, []string{localHome}) {
+		t.Errorf("systemctl %v, relabelled %v", f.calls, f.relabels)
+	}
+	want := []string{localBinary, localReceipt, localGuard, filepath.Join(localUnits, sliceUnit), filepath.Join(localUnits, serviceUnit)}
+	if !slices.Equal(f.writes, want) {
+		t.Errorf("wrote %v, want %v", f.writes, want)
+	}
+	if data, err := os.ReadFile(f.path(localBinary)); err != nil || string(data) != "new program" {
+		t.Errorf("the program: %q %v", data, err)
+	}
+	if target, err := os.Readlink(f.path(legacyBinary)); err != nil || target != localBinary {
+		t.Errorf("%s -> %q %v", legacyBinary, target, err)
+	}
+	entries, _ := os.ReadDir(f.path(legacyDir))
+	if len(entries) != 1 {
+		t.Errorf("%s holds %v", legacyDir, entries)
+	}
+	if target, err := os.Readlink(f.path(localCommand)); err != nil || target != localBinary {
+		t.Errorf("%s -> %q %v", localCommand, target, err)
+	}
+	if why := f.stale(); why != "" {
+		t.Errorf("stale: %s", why)
+	}
+	// The agent that ran from legacyDir started this program, which has
+	// os.Executable in localDir and argv[0] in legacyDir.
+	if !f.startsAgain(t, localBinary, legacyBinary) || f.startsAgain(t, localBinary, localBinary) {
+		t.Error("moved")
+	}
+
+	if err := f.apply(t.Context(), planLocal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.path(legacyDir)); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", legacyDir, err)
+	}
+}
+
+// What an earlier installer left goes when the package replaces it, or when
+// everything is removed.
+func TestLegacyDirGoes(t *testing.T) {
+	f := newHost(t, PackagedBinary, PackagedBinary, packagedUnit)
+	f.legacyInstalled()
+	if p, err := f.plan(t.Context()); err != nil || p != planReplaceLocal {
+		t.Fatalf("%v %v", p, err)
+	}
+	if err := f.removeLocal(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{legacyDir, localHome, localCommand, filepath.Join(localUnits, serviceUnit)} {
+		if _, err := os.Lstat(f.path(path)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", path, err)
+		}
+	}
+	// From legacyDir, beside a package, the installer's program says which to run.
+	f = newHost(t, legacyBinary, PackagedBinary, packagedUnit)
+	f.legacyInstalled()
+	if _, err := f.plan(t.Context()); err == nil || !strings.Contains(err.Error(), "sudo /usr/sbin/htc-zygote install") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestLegacy(t *testing.T) {
+	f := newHost(t, localBinary)
+	if f.legacy() {
+		t.Error("nothing there")
+	}
+	if err := os.MkdirAll(f.path(legacyDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if !f.legacy() {
+		t.Error("an empty directory is left")
+	}
+	if err := os.Symlink(localBinary, f.path(legacyBinary)); err != nil {
+		t.Fatal(err)
+	}
+	if f.legacy() {
+		t.Error("the link alone counts")
+	}
+	f.put(filepath.Join(legacyDir, "guard"), "guard")
+	if !f.legacy() {
+		t.Error("the guard does not count")
+	}
+	f.mac = true
+	if f.legacy() {
+		t.Error("on a Mac")
+	}
+}
+
+func TestSELinuxProblem(t *testing.T) {
+	for name, c := range map[string]struct {
+		self, label, service string
+		want                 []string
+	}{
+		"legacy":  {legacyBinary, "lib_t", "https://fleet.example.org/", []string{"runs as init_t", legacyBinary + " is labelled lib_t", "curl -fsSL https://fleet.example.org/install.sh | sh"}},
+		"local":   {localBinary, "lib_t", "https://fleet.example.org", []string{"sudo restorecon -Rv " + localDir + " && sudo systemctl restart htc-zygote.service"}},
+		"package": {PackagedBinary, "", "https://fleet.example.org", []string{"labelled nothing", "sudo restorecon -v " + PackagedBinary}},
+		"bin_t":   {localBinary, "bin_t", "", []string{"To fix it, sudo systemctl restart htc-zygote.service"}},
+		"usr_t":   {localBinary, "usr_t", "", []string{"To fix it, sudo systemctl restart htc-zygote.service"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := selinuxProblem(c.self, c.label, c.service)
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("no %q in %q", w, got)
+				}
 			}
 		})
 	}

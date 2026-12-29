@@ -51,7 +51,7 @@ func (h *host) applyOnMac(ctx context.Context, p plan) error {
 			return fmt.Errorf("cannot install in %s: %w", localDir, err)
 		}
 		before, _ := os.ReadFile(h.path(daemonPlist))
-		if err := h.installLocally(); err != nil {
+		if err := h.installLocally(ctx); err != nil {
 			return err
 		}
 		if before != nil && string(before) != daemonFile() && h.launchctl(ctx, "print", daemonTarget) == nil {

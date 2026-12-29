@@ -8,9 +8,9 @@
 3. `gh release create v1.2.3 --generate-notes`
 4. The workflow builds `htc-zygote` and its packages, then waits. Its summary
    shows the checksums of `htc-zygote` and its packages, and what changed in the
-   Spark, WSL and Mac releases since the last signed one. Read it, then approve
+   Linux, WSL and Mac releases since the last signed one. Read it, then approve
    `release-approval`, once; every job that signs waits for that job.
-5. The signing job signs the RPMs, then the Spark, WSL and Mac releases and the update,
+5. The signing job signs the RPMs, then the Linux, WSL and Mac releases and the update,
    which lists every package of `htc-zygote` with its SHA-256 as signed.
 6. The workflow checks the signatures against `keys/ci.pub` and
    `keys/htc-fleet-packages*.asc`, builds `htc-fleetd` around the signed files,
@@ -34,7 +34,7 @@
 | `htc-fleet-wsl-VERSION-x64-unsigned.msi`, `htc-fleet-setup-VERSION-x64-unsigned.exe` | The same, not signed, in place of them until signing is set up |
 | `SHA256SUMS` | Checksums |
 | `ghcr.io/htcondor/htc-fleetd` | The web service as a container, with `htc-zygote`, its RPM and deb packages, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
-| `ghcr.io/htcondor/htc-ep` | The execution point that the Spark releases run |
+| `ghcr.io/htcondor/htc-ep` | The [Linux execution point](../linux/README.md), which the Linux and WSL releases run |
 
 ## Signing
 
@@ -146,6 +146,30 @@ enrolls it with a test htc-fleetd, and runs on it the `chtc-wsl` release that
 the latest release of htc-fleet attached (`e2e/wsl`), on `main` and on pull
 requests that touch the Windows side. It also installs and removes the setup
 program built from the branch, on each run.
+
+## The oldest htc-zygote a release works with
+
+A release's `release.json` names the oldest `htc-zygote` that runs it, such as
+`"min_zygote": "v0.1.0"`. `htc-release sign` signs it beside the release, with
+the same key, in the signed file's `requirements`; machines are not sent it,
+so `htc-zygote` of every version reads the release as before. `htc-release
+check` and `sign` refuse a `min_zygote` older than what the release uses needs:
+
+| The release uses | Needs |
+|---|---|
+| isolation | v0.1.0-rc.7 |
+| isolation with a `pool` exception | v0.1.0-rc.10 |
+| format 2 | v0.1.0-rc.12 |
+| a platform, or a process | v0.1.0-rc.13 |
+| a kind of host, or a `report` command | v0.1.0-rc.14 |
+| `dns`, or `userns,` in an AppArmor profile | v0.1.0-rc.19 |
+| `docker_jobs` | v0.1.0 |
+
+`htc-fleetd` takes the later of the two, so a release signed without
+`min_zygote` still needs what it uses. The Spark and WSL releases name
+v0.1.0, and the Mac release v0.1.0-rc.14. `htc-fleetd` from before
+`min_zygote` refuses a commit with a release that has `requirements`: update
+it before adding such a release to its repository.
 
 ## A fleet's own key
 

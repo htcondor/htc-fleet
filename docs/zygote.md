@@ -17,6 +17,14 @@ machine are yours. If staff have to approve machines that you add, it says so
 and waits for them; it starts by itself once they do, also if you close it.
 Run the same line again to upgrade.
 
+With SELinux, the installer gives `/opt/htc-zygote/bin` the labels of the
+policy, `bin_t`, and systemd runs the agent as `unconfined_service_t`; a
+package's `/usr/sbin/htc-zygote` is `bin_t` too. Earlier versions of the
+installer put the program in `/usr/local/lib/htc-zygote`, which the policy
+labels `lib_t`. systemd then runs the agent as `init_t`, which may connect
+neither to Docker nor to the service, and `status` and `enroll` say so. Running
+the installer again moves the program.
+
 ### From a package
 
 The service's Add a machine page offers RPM and deb packages, for x86_64 and
@@ -311,6 +319,12 @@ line, each with the hash of the one before. Older files are compressed.
 - `/run/htc-zygote/host/localtime` is a copy of the machine's
   `/etc/localtime`, made when htc-zygote starts; it is empty if the machine
   has none, which is UTC, and missing if it cannot be read.
+- `/run/htc-zygote/host/resolv.conf` holds the `nameserver` lines of the name
+  servers that Docker gives containers: those of `/etc/resolv.conf`, or of
+  systemd-resolved's `/run/systemd/resolve/resolv.conf` when the first names
+  `127.0.0.53` alone, without loopback addresses. htc-zygote reads them every
+  5 seconds and rewrites the file when they change; it is missing while they
+  cannot be read. The isolation rules' name servers are the same ones.
 - A component is replaced together with every component that comes `after` it,
   and with the networks it provides the driver for. Those that depend on it are
   drained and stopped first. If it stops while they drain, its new version
@@ -430,7 +444,9 @@ line, each with the hash of the one before. Older files are compressed.
   release's networks or starts any of its components. It keeps them as the
   routes, the name servers and the addresses of the zones' hosts change; it
   looks the hosts up every 10 seconds, IPv4 and IPv6, and makes no rules for a
-  release before its hosts have been looked up.
+  release before its hosts have been looked up. A host that cannot be looked
+  up, or has no address, keeps the addresses it last had for 10 minutes after
+  they were found.
 - The table isolates the zones of the release that runs and of every other
   release whose containers still run, as while jobs drain after a switch or a
   return to the previous release. Where two releases have a zone on the same
@@ -468,24 +484,29 @@ line, each with the hash of the one before. Older files are compressed.
   htc-zygote stops.
 - Jobs never reach the machine's networks, including its own VPNs. A zone's
   exceptions are reached wherever they are: the pool on port 9618 at any
-  address, the name servers on port 53, the zone's networks, and the zone's
-  hosts at public addresses or in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. A VPN is
-  recognised by its point-to-point interface, as tun, WireGuard and PPP
-  interfaces are. A VPN over an Ethernet-like (TAP) interface, such as
-  ZeroTier or OpenVPN's tap, and IPsec by policy are treated as the LAN: the
-  networks the host is directly on through them are refused, and those behind
-  their gateways are reached.
-- A zone's containers leave only through one of the host's gateways. A
-  gateway counts only on the interface that leads to it, over IPv4 and IPv6.
-  Without an IPv6 one,
+  address, the zone's networks, and the zone's hosts at public addresses or
+  in `ZYGOTE_ALLOWED_OPEN_NETWORKS`. The name servers are reached on port 53
+  through one of the host's gateways (described next), directly on the
+  network of a gateway's interface, or at one of the host's own addresses, such as a dnsmasq on the LAN address
+  or WSL's 10.255.255.254; nothing else of the host is. A VPN is
+  recognised by its interface: a point-to-point one, or a tun or tap
+  (ZeroTier, OpenVPN), WireGuard, GRE or other tunnel. IPsec by policy is
+  treated as the LAN: the networks the host is directly on through it are
+  refused, and those behind its gateway are reached.
+- A zone's containers leave only through one of the host's gateways: those of
+  the routes that the kernel chooses, after its policy rules, for a handful of
+  addresses across the internet, so a default route in another table that a
+  rule leads to counts, and one that wg-quick's rules pass over does not.
+  The routing policy is followed as it changes. A gateway counts only on the
+  interface that leads to it, over IPv4 and IPv6. Without an IPv6 one,
   only the zone's exceptions leave over IPv6. Each way a route goes is
   judged by its interface: a gateway reached through a zone's bridge, a
-  point-to-point interface, or an interface the host does not list (as for a
+  tunnel, or an interface the host does not list (as for a
   route over a nexthop object) is not one of the host's gateways, over IPv4
   or IPv6, and neither is the far end of a point-to-point address.
 - The networks the host is directly on are those its routes reach without a
-  gateway through an interface that is not point-to-point. The networks its
-  routes reach through a point-to-point interface, the fixed private, special
+  gateway through an interface that is not a tunnel. The networks its
+  routes reach through a tunnel, the fixed private, special
   and reserved ranges, and the far end of a point-to-point address are
   refused too, and listed in `BlockedNets` and `BlockedNets6`. A network
   that a multipath route spreads over a tunnel and another way is refused
@@ -531,13 +552,26 @@ the owner resumes. The release's epoch counts only once it is good.
 An agent that the installer put in place updates itself when the service passes
 on a signed update. Containers keep running. The new version has two starts of
 up to two minutes to reach Docker and the service; otherwise the shell script
-`/usr/local/lib/htc-zygote/guard`, which systemd runs before each start, puts the
+`/opt/htc-zygote/bin/guard`, which systemd runs before each start, puts the
 previous version back.
 
 An update replaces the program only. Once it works, it has `systemd-run`
 rewrite a unit, slice or guard of another version. If that fails, it goes on
 with the old ones and reports, as a problem with its installation, that the
 installer must be run again. The update counts as installed either way.
+
+An update that works in `/usr/local/lib/htc-zygote`, where earlier versions of
+the installer put the program, moves to `/opt/htc-zygote/bin`: the rewrite
+copies the program there, labels it, runs the copy once, and writes the
+receipt, command, guard and units. Once systemd has read the units, it deletes
+`/usr/local/lib/htc-zygote`. If a step fails, `/usr/local/lib/htc-zygote`
+stays, the agent goes on from there, and the next start tries again. Once the
+units systemd has read name `/opt/htc-zygote/bin`, the agent exits, and systemd
+starts it from there; containers keep running. The installer, run over
+such an installation, does the same, and leaves in `/usr/local/lib/htc-zygote`
+a link to the new program for the agent that runs from there; the reload that
+follows starts the new program through it, which then has systemd start it
+again. The next installation, or `remove`, deletes the link.
 
 An agent from a deb or RPM is left to the package manager, which upgrades it
 from the service's repository, until its owner, or staff, turns on automatic
@@ -596,7 +630,7 @@ it is installed.
 | `/etc/htc-zygote/config.json` | Settings of earlier releases, if the administrator has any |
 | `/var/lib/htc-zygote/` | Service and release keys that `install` kept in JSON, host key, state, pool token, audit trail, logs and activity that wait to be sent, and the files made for containers |
 | `/run/htc-zygote/` | Control socket, and what containers may know about the machine |
-| `/usr/local/lib/htc-zygote/` | Program, previous version and guard |
+| `/opt/htc-zygote/bin/` | Program, previous version, guard, and the state of an update on trial |
 | `/usr/local/sbin/htc-zygote` | Link to the program |
 | `/etc/systemd/system/htc-zygote.service`, `htc.slice` | Units |
 

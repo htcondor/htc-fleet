@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"slices"
@@ -36,6 +38,19 @@ func run(command string, args []string) int {
 		return setup.Connect(args)
 	case command == "wsl-flags":
 		err = winsvc.WSLFlags()
+	case command == service.Restart:
+		r, rerr := service.RestartRequest(args, os.Stderr)
+		if errors.Is(rerr, flag.ErrHelp) {
+			return 0
+		}
+		if rerr != nil {
+			return 2
+		}
+		code, cerr := winsvc.ControlReport(context.Background(), r, os.Stdout)
+		if cerr != nil {
+			fmt.Fprintf(os.Stderr, "htc-wsl restart: %v\n", cerr)
+		}
+		return code
 	case slices.Contains(service.Controls, command) && len(args) == 0:
 		code, cerr := winsvc.Control(command, os.Stdout)
 		if cerr != nil {

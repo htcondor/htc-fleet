@@ -362,9 +362,14 @@ func (a *Agent) OnTrial() bool { return a.engine.program.trial != nil }
 // Run.
 func (a *Agent) SetNotice(notice string) { a.engine.program.Notice = notice }
 
-// Replaced reports whether Run returned because a new version is in place. The
-// components go on, for the new version to adopt.
-func (a *Agent) Replaced() bool { return a.engine.replaced }
+// Replaced reports whether Run returned because a new version is in place, or
+// because of StartAgain. The components go on, for the next run to adopt.
+func (a *Agent) Replaced() bool { return a.engine.replaced || a.engine.again }
+
+// StartAgain makes Run return before it begins anything, and leave the
+// components running, as after an update: the program is then started again.
+// It is called before Run.
+func (a *Agent) StartAgain() { a.engine.again = true }
 
 // Prove ends the trial of this program once it has reached Docker and the
 // service. It touches nothing else. If it fails, the caller exits. It must

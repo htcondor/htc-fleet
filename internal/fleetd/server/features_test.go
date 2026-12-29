@@ -51,7 +51,7 @@ func testReportGoesToHostsThatKnowIt(t *testing.T) {
 		t.Errorf("update %+v, %v", u, err)
 	}
 	if m := stan.machine(old.Token.HostID); m.Held != "k 1 because its htc-zygote is too old for it" ||
-		m.State.Text != "It keeps its previous configuration: its htc-zygote is too old for k 1." {
+		m.State.Text != "Its htc-zygote is too old for k 1. It updates itself to v2. Until then it keeps its previous configuration." {
 		t.Errorf("machine = %+v, held %q", m.State, m.Held)
 	}
 

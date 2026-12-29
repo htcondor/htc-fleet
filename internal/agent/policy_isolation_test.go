@@ -569,6 +569,43 @@ func TestIsolationLookupOfAnotherWant(t *testing.T) {
 	}
 }
 
+// TestIsolationLookupThatFails: a name that cannot be looked up keeps the
+// addresses it last had for remember after they were found, then has none.
+func TestIsolationLookupThatFails(t *testing.T) {
+	a := &isolated{key: "a", releases: []isolatedRelease{{key: "a", rel: isolatedSample("1")}}}
+	now := time.Unix(1000, 0)
+	i := &isolator{names: map[string][]netip.Addr{}, changed: make(chan struct{}, 1), wake: func() {}, now: func() time.Time { return now }}
+	var answer []netip.Addr
+	i.lookup = func(context.Context, string) []netip.Addr { return answer }
+	i.set(a)
+	first := []netip.Addr{netip.MustParseAddr("10.0.0.5")}
+	answer = first
+	if !i.lookUp(t.Context()) || !slices.Equal(i.names["cm.test"], first) {
+		t.Fatalf("names %v", i.names)
+	}
+	answer = nil
+	now = now.Add(remember - time.Second)
+	if i.lookUp(t.Context()) || !slices.Equal(i.names["cm.test"], first) {
+		t.Errorf("a lookup that fails soon after: names %v", i.names)
+	}
+	now = now.Add(time.Second)
+	if !i.lookUp(t.Context()) || len(i.names["cm.test"]) != 0 {
+		t.Errorf("a lookup that fails %v after: names %v", remember, i.names)
+	}
+	if i.lookUp(t.Context()) || len(i.names["cm.test"]) != 0 {
+		t.Errorf("again: names %v", i.names)
+	}
+	// Each answer found starts the time again.
+	second := []netip.Addr{netip.MustParseAddr("10.0.0.6")}
+	answer = second
+	i.lookUp(t.Context())
+	answer = nil
+	now = now.Add(remember - time.Second)
+	if i.lookUp(t.Context()) || !slices.Equal(i.names["cm.test"], second) {
+		t.Errorf("after a new answer: names %v", i.names)
+	}
+}
+
 // TestIsolationSpecOfTwoReleases: the goal's zone wins on a shared bridge, the
 // names of zones stay unique, each release reaches its pool, and only the
 // goal supersedes.

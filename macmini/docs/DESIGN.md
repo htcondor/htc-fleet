@@ -186,7 +186,7 @@ Packet filter rules by account are a second layer, and also cover HTCondor's own
 
 `make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, `htc-ccb`, htc-zygote and its LaunchDaemon, the HTC Fleet menu bar app, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy. After an install the HTC Fleet app opens for the user at the screen; on a Mac that is connected, or whose fleet a file in `/etc/htc-zygote/config.d` names, it opens in the menu bar alone, and an install with the `installer` command opens it only to restart a copy that ran before.
 
-The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `spark/tools/release --mac` writes:
+The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `htc-ep-release render --mac` writes:
 
 ```
 {"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},

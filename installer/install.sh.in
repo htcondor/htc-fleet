@@ -64,14 +64,14 @@ main() {
 
     say "Installing. This needs administrator rights."
     # Not run from $tmp, which may not allow it.
-    lib=/usr/local/lib/htc-zygote
+    lib=/opt/htc-zygote/bin
     $SUDO install -d -m 755 "$lib"
     $SUDO install -m 755 "$tmp/htc-zygote" "$lib/install"
     # The service and keys go to /etc/htc-zygote/config.d/00-install.conf.
     # Later files there win over them.
     if ! release_keys | $SUDO "$lib/install" install -service "$service" -release-keys -; then
         $SUDO rm -f "$lib/install"
-        $SUDO rmdir "$lib" 2>/dev/null || true
+        $SUDO rmdir "$lib" "${lib%/bin}" 2>/dev/null || true
         die "the installation did not finish; run this again once the problem is solved"
     fi
     $SUDO rm -f "$lib/install"

@@ -374,6 +374,7 @@ CREATE TABLE IF NOT EXISTS activity_hourly (
 	jobs_cut    INTEGER NOT NULL DEFAULT 0,
 	bytes_in    INTEGER NOT NULL DEFAULT 0,
 	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	outdated_ms INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (host_id, hour_ms)
 );
 CREATE INDEX IF NOT EXISTS activity_hourly_at ON activity_hourly(hour_ms);
@@ -408,6 +409,7 @@ CREATE TABLE IF NOT EXISTS activity_daily (
 	jobs_cut    INTEGER NOT NULL DEFAULT 0,
 	bytes_in    INTEGER NOT NULL DEFAULT 0,
 	bytes_out   INTEGER NOT NULL DEFAULT 0,
+	outdated_ms INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (host_id, day_ms)
 );
 CREATE INDEX IF NOT EXISTS activity_daily_at ON activity_daily(day_ms);
@@ -456,6 +458,9 @@ var addedColumns = []struct{ table, column string }{
 	{"hosts", "asked_at INTEGER NOT NULL DEFAULT 0"},
 	// Admins were for good; SetAppointmentLimit gives them an end.
 	{"institution_admins", "ends_at INTEGER NOT NULL DEFAULT 0"},
+	// No machine needed an update of htc-zygote before there was the state.
+	{"activity_hourly", "outdated_ms INTEGER NOT NULL DEFAULT 0"},
+	{"activity_daily", "outdated_ms INTEGER NOT NULL DEFAULT 0"},
 	// Staff asked nothing of a host's htc-zygote before they could.
 	{"hosts", "goroutines_request TEXT NOT NULL DEFAULT ''"},
 	{"hosts", "goroutines_asked_at INTEGER NOT NULL DEFAULT 0"},

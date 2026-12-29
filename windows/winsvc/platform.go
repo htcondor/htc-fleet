@@ -196,35 +196,42 @@ func (w *Platform) Unregister(ctx context.Context, line func(string)) error {
 }
 
 // Restart stops the distribution. For the virtual machine, it then waits for
-// WSL to stop the machine once idle, which only stops htc-fleet's; with
-// ZYGOTE_WSL_VM_IDLE_TIMEOUT at -1 it runs wsl --shutdown as htc-fleet.
-func (w *Platform) Restart(ctx context.Context, vm bool) error {
+// WSL to stop the machine once idle, which only stops htc-fleet's, and which
+// it cannot see; with ZYGOTE_WSL_VM_IDLE_TIMEOUT at -1 it runs wsl --shutdown
+// as htc-fleet, and says that the machine stopped.
+func (w *Platform) Restart(ctx context.Context, vm bool) (bool, error) {
 	sess, err := w.logon()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := sess.WSL(ctx, "--terminate", wsl.Distribution); err != nil {
-		return err
+		return false, err
 	}
 	if !vm {
-		return nil
+		return false, nil
 	}
 	w.mu.Lock()
 	idle := w.settings.VMIdleTimeout
 	w.mu.Unlock()
 	if idle < 0 {
 		if _, err := sess.WSL(ctx, "--shutdown"); err != nil {
-			return err
+			return false, err
 		}
-	} else {
-		t := time.NewTimer(time.Duration(idle)*time.Millisecond + 15*time.Second)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return ctx.Err()
-		case <-t.C:
-		}
+		return true, nil
 	}
+	t := time.NewTimer(time.Duration(idle)*time.Millisecond + 15*time.Second)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-t.C:
+	}
+	return false, nil
+}
+
+// VMCurrent removes the mark that .wslconfig changed since WSL's virtual
+// machine started.
+func (w *Platform) VMCurrent() error {
 	if err := os.Remove(w.vmStaleFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

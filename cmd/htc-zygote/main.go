@@ -292,8 +292,16 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 			return fmt.Errorf("this version does not work here: %w", err)
 		}
 	}
-	if notice := setup.Stale(); notice != "" && setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn {
-		a.SetNotice(refresh(ctx, a.Log(), notice, setup.RefreshOutside, setup.Stale))
+	moved := installation{
+		underSystemd:   os.Getenv("NOTIFY_SOCKET") != "",
+		stale:          setup.Stale,
+		selfUpdate:     func(ctx context.Context) bool { return setup.SelfUpdate(ctx, cfg) == api.SelfUpdateOn },
+		refreshOutside: func(ctx context.Context) error { return setup.RefreshOutside(ctx, self) },
+		moved:          func(ctx context.Context) (bool, error) { return setup.Moved(ctx, self, os.Args[0]) },
+		selinuxProblem: func() string { return setup.SELinuxProblem(self, cfg.Service) },
+	}.settle(ctx, a.Log(), a.SetNotice)
+	if moved {
+		a.StartAgain()
 	}
 	listener, err := agent.ListenControl(cfg)
 	if err != nil {
@@ -341,9 +349,10 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		select {} // the program ends as the agent asked
 	}
 	if a.Replaced() || a.Restarting() {
-		if a.Restarting() {
+		switch {
+		case a.Restarting():
 			slog.Info("htc-zygote starts again, as staff asked; containers keep running")
-		} else {
+		case !moved:
 			slog.Info("a new version is in place; containers keep running")
 		}
 		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
@@ -428,6 +437,45 @@ func (e *ending) now(x agent.Exit) {
 		slog.Error("htc-zygote ends to start again, without handing over the streams of jobs' containers in time", "why", x.Why, "status", x.Code)
 	}
 	e.exit(x.Code)
+}
+
+// installation is what runAgent knows of the installation, once this version
+// works.
+type installation struct {
+	underSystemd   bool
+	stale          func() string
+	selfUpdate     func(context.Context) bool
+	refreshOutside func(context.Context) error
+	moved          func(context.Context) (bool, error)
+	selinuxProblem func() string
+}
+
+// settle rewrites the files of the installation if they are from another
+// version, and passes on what is still wrong with it. It reports whether the
+// agent must start again: the program moved from where an earlier version put
+// it, and systemd now runs it from its new place, in its own domain under
+// SELinux.
+func (in installation) settle(ctx context.Context, log *slog.Logger, setNotice func(string)) bool {
+	notice := in.stale()
+	if notice != "" && in.selfUpdate(ctx) {
+		notice = refresh(ctx, log, notice, in.refreshOutside, in.stale)
+		setNotice(notice)
+	}
+	if in.underSystemd {
+		moved, err := in.moved(ctx)
+		if err != nil {
+			log.Warn("could not ask systemd where it starts the program", "error", err)
+		}
+		if moved {
+			log.Info("starting again from where the program now is; containers keep running")
+			return true
+		}
+	}
+	if problem := in.selinuxProblem(); problem != "" {
+		log.Error(problem)
+		setNotice(strings.TrimPrefix(notice+"; "+problem, "; "))
+	}
+	return false
 }
 
 // refresh rewrites the files of an installation by the installer that are
@@ -831,6 +879,14 @@ func waiting(o *agent.Overview, n int64, what string) string {
 }
 
 func enroll(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+	// What keeps the agent from reaching the service, as SELinux may, first.
+	if resp, err := ask(ctx, cfg, http.MethodGet, "/status"); err == nil {
+		var o agent.Overview
+		if json.NewDecoder(resp.Body).Decode(&o) == nil && o.Status.InstallProblem != "" {
+			fmt.Fprintln(os.Stderr, "htc-zygote: installation:", o.Status.InstallProblem)
+		}
+		_ = resp.Body.Close()
+	}
 	resp, err := ask(ctx, cfg, http.MethodPost, "/enroll")
 	if err != nil {
 		return err
