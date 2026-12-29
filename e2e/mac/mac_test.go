@@ -165,7 +165,7 @@ func chtcMac(t *testing.T, dir string) (string, []string) {
 	t.Helper()
 	out := filepath.Join(dir, "chtc-mac")
 	run(t, 2*time.Minute, "go", "build", "-o", filepath.Join(dir, "htc-release"), "../../cmd/htc-release")
-	r, err := releases.Build(releases.Options{Mac: true, Version: "e2e", Epoch: 1, Source: "../../linux/release", Files: "../../linux/files"})
+	r, err := releases.Build(releases.Options{Variant: "chtc-mac", Version: "e2e", Epoch: 1, Source: "../../linux/release", Files: "../../linux/files"})
 	if err == nil {
 		err = r.Write(out)
 	}

@@ -43,6 +43,28 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestRenderEachVariantOfADirectory(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "r")
+	var stderr bytes.Buffer
+	dir := filepath.Join("..", "..", "release", "variants")
+	if code := run([]string{"render", "--variant", dir, "--image", image, "--version", "1.2", "--epoch", "3", out}, nil, &stderr); code != 0 {
+		t.Fatalf("%d: %s", code, stderr.String())
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatal(paths, err)
+	}
+	for _, p := range paths {
+		name := strings.TrimSuffix(filepath.Base(p), ".json")
+		if !strings.Contains(stderr.String(), name+" 1.2, epoch 3: "+filepath.Join(out, name)+"\n") {
+			t.Errorf("%s: %s", name, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(out, name, "release.json")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestBadArguments(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "x")
 	for _, args := range [][]string{
@@ -56,6 +78,9 @@ func TestBadArguments(t *testing.T) {
 		{"--mac", "--image", image, "--version", "1", "--epoch", "1"},
 		{"--mac", "--vpn", "--version", "1", "--epoch", "1"},
 		{"--mac", "--wsl", "--version", "1", "--epoch", "1"},
+		{"--variant", "chtc-wsl", "--vpn", "--image", image, "--version", "1", "--epoch", "1"},
+		{"--variant", "chtc-spark", "--version", "1", "--epoch", "1"},
+		{"--variant", "a b", "--image", image, "--version", "1", "--epoch", "1"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(append(append([]string{"render"}, args...), out), nil, &stderr); code != 2 {

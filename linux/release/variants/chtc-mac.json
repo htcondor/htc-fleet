@@ -1,0 +1,4 @@
+{
+  "$comment": "Apple-silicon Macs with the htc-mac package: two processes of the package, and no image.",
+  "base": "mac.json"
+}

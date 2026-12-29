@@ -1,0 +1,75 @@
+{
+  "$comment": "chtc-spark with jobs' traffic through the broker's exit. Jobs' networks: vpn and none.",
+  "base": "chtc-spark",
+  "variables": {
+    "HTC_EP_JOB_NETWORK": {
+      "default": "vpn",
+      "enum": ["vpn", "none"],
+      "description": "What jobs can reach. vpn: what the broker's exit allows, from the exit's address. none: nothing."
+    },
+    "CCB_OUTBOUND_NEXT_HOP": {
+      "$add": true,
+      "type": "string",
+      "pattern": "wss://[A-Za-z0-9._:/-]+",
+      "description": "The broker at the other end of the tunnel, such as wss://ccb.example.org/ccb/tunnel"
+    },
+    "USE_OUTBOUND_CCB": {
+      "$add": true,
+      "type": "bool",
+      "default": "false",
+      "description": "Whether HTCondor's own connections, to the pool and to access points, go through the tunnel too. Images and files that jobs name by URL are still fetched directly."
+    }
+  },
+  "networks": [
+    {"name": "chtc-jobs", "$remove": true},
+    {"name": "chtc-vpn", "$add": true, "driver": "htc-ccb-vpn", "subnet": "10.77.0.0/24", "gateway": "10.77.0.1", "after": "vpn"}
+  ],
+  "components": [
+    {
+      "name": "guard",
+      "$comment": "The guard lets the execution point reach the broker.",
+      "files": [{"path": "network", "template": "@guard.vpn.network"}]
+    },
+    {
+      "name": "vpn",
+      "$add": true,
+      "$after": "watch",
+      "image": "@IMAGE@",
+      "command": ["/usr/local/bin/htc-ccb-vpn", "plugin"],
+      "after": ["guard"],
+      "network": "host",
+      "cap_add": ["DAC_OVERRIDE", "NET_ADMIN"],
+      "devices": ["/dev/net/tun"],
+      "mounts": [
+        {"type": "bind", "source": "/run/docker/plugins", "target": "/run/docker/plugins", "create": true},
+        {"type": "bind", "source": "/run/htc-ccb", "target": "/run/htc-ccb", "create": true}
+      ],
+      "pids_limit": 1024,
+      "stop_timeout_seconds": 10
+    },
+    {
+      "name": "cache",
+      "$comment": "The cache downloads through the exit as well. It is listed after ep, whose broker its network needs, but does not wait for ep, and keeps running while ep is replaced.",
+      "$after": "ep",
+      "network": "chtc-vpn",
+      "dns": ["10.77.0.1"],
+      "after": ["guard", "vpn"]
+    },
+    {
+      "name": "ep",
+      "after": ["guard", "watch", "vpn"],
+      "docker_jobs": {
+        "networks": ["none", "chtc-vpn"],
+        "dns": ["10.77.0.1"]
+      },
+      "mounts": [
+        {"$add": true, "type": "bind", "source": "/run/htc-ccb", "target": "/run/htc-ccb", "create": true},
+        {"$add": true, "type": "bind", "source": "/run/docker/plugins", "target": "/run/docker/plugins", "read_only": true, "create": true}
+      ],
+      "files": [
+        {"$add": true, "$before": "condor.d/30-defaults.conf", "path": "condor.d/15-vpn.conf", "template": "@ep.vpn.conf"},
+        {"$add": true, "$before": "condor.d/90-release.conf", "$comment": "After the last layer, whose USE_OUTBOUND_CCB it reads.", "path": "condor.d/85-outbound.conf", "template": "@ep.outbound.conf"}
+      ]
+    }
+  ]
+}

@@ -19,19 +19,25 @@ import (
 	"io"
 )
 
-// ParseFlags reads the options of render: --image, --version, --epoch, --vpn,
-// --wsl, --mac, --source and --files, before or among the other arguments,
+// ParseFlags reads the options of render: --image, --version, --epoch,
+// --variant, --source and --files, before or among the other arguments,
 // which it returns. Its errors are *UsageError.
+//
+// --vpn, --wsl and --mac are the old names of the variants chtc-spark-vpn,
+// chtc-wsl, chtc-wsl-vpn and chtc-mac, kept until the release workflow
+// renders the variants directory.
 func ParseFlags(args []string) (Options, []string, error) {
 	var o Options
+	var vpn, wsl, mac bool
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.Image, "image", "", "")
 	fs.StringVar(&o.Version, "version", "", "")
 	fs.Int64Var(&o.Epoch, "epoch", 0, "")
-	fs.BoolVar(&o.VPN, "vpn", false, "")
-	fs.BoolVar(&o.WSL, "wsl", false, "")
-	fs.BoolVar(&o.Mac, "mac", false, "")
+	fs.StringVar(&o.Variant, "variant", "", "")
+	fs.BoolVar(&vpn, "vpn", false, "")
+	fs.BoolVar(&wsl, "wsl", false, "")
+	fs.BoolVar(&mac, "mac", false, "")
 	fs.StringVar(&o.Source, "source", "", "")
 	fs.StringVar(&o.Files, "files", "", "")
 	var rest []string
@@ -49,6 +55,22 @@ func ParseFlags(args []string) (Options, []string, error) {
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if !set["version"] || !set["epoch"] {
 		return o, nil, &UsageError{"--version and --epoch are required"}
+	}
+	if vpn || wsl || mac {
+		switch {
+		case o.Variant != "":
+			return o, nil, &UsageError{"--variant takes no --vpn, --wsl or --mac"}
+		case mac && (o.Image != "" || vpn || wsl):
+			return o, nil, &UsageError{"--mac takes no --image, --vpn or --wsl"}
+		case mac:
+			o.Variant = "chtc-mac"
+		case wsl && vpn:
+			o.Variant = "chtc-wsl-vpn"
+		case wsl:
+			o.Variant = "chtc-wsl"
+		default:
+			o.Variant = "chtc-spark-vpn"
+		}
 	}
 	if err := o.Check(); err != nil {
 		return o, nil, err

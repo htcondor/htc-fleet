@@ -1,0 +1,35 @@
+{
+  "$comment": "chtc-spark for the htc-fleet distribution on Windows. The owner and Windows' networks come from htc-wsl, through /run/htc-wsl, which is not created: without htc-wsl-link, guard and watch do not start, and no job does. The NVIDIA GPU that Windows may lend goes to jobs only where HTC_EP_SHARE_GPU is true. The memory settings' most is what ep.wsl.conf computes.",
+  "base": "chtc-spark",
+  "host": "wsl",
+  "variables": {
+    "RESERVED_MEMORY": {"default": "4096", "description": "Memory that jobs are never offered. At most an eighth of the virtual machine's memory, or 1536 if that is more."},
+    "RESERVED_DISK": {"default": "8192"},
+    "StartFreeMemory": {"default": "8192", "description": "Free memory that a job needs before it may start. At most a quarter of the virtual machine's memory."},
+    "EvictFreeMemory": {"default": "1024", "description": "Free memory below which the job is asked to leave, with a minute to save its work. At most a 16th of the virtual machine's memory."},
+    "HurryFreeMemory": {"default": "768", "description": "Free memory below which the job is killed. At most a 24th of the virtual machine's memory."},
+    "KillFreeMemory": {"default": "512", "description": "Free memory below which jobs are killed without waiting for Docker. At most a 32nd of the virtual machine's memory."},
+    "HTC_EP_SHARE_GPU": {
+      "$add": true,
+      "type": "bool",
+      "default": "false",
+      "description": "Whether jobs may use the NVIDIA GPU that Windows lends, if it lends one. A job that asks for it starts only while Windows reports that the owner leaves the GPU free. Jobs that ask for no GPU run either way."
+    }
+  },
+  "components": [
+    {
+      "name": "guard",
+      "mounts": [{"$add": true, "type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl", "read_only": true}]
+    },
+    {
+      "name": "watch",
+      "$comment": "watch asks nvidia-smi about the owner, who is on Windows, out of its sight.",
+      "gpus": false,
+      "mounts": [{"$add": true, "type": "bind", "source": "/run/htc-wsl", "target": "/run/htc-wsl", "read_only": true}]
+    },
+    {
+      "name": "ep",
+      "files": [{"$add": true, "$before": "condor.d/90-release.conf", "path": "condor.d/80-wsl.conf", "template": "@ep.wsl.conf"}]
+    }
+  ]
+}

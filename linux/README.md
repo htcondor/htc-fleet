@@ -16,7 +16,8 @@ of its own.
 Every component runs the image, and each of its programs is one Go program,
 [`htc-ep`](cmd/htc-ep): `htc-ep guard`, or `/usr/local/lib/htc-ep/guard`, which
 is a link to it. CHTC's releases `chtc-spark` and `chtc-spark-vpn`, which needs
-a broker, are made from it, and so are `chtc-wsl` and `chtc-wsl-vpn` for
+a broker, are made from it, and so are `chtc-wsl`, `chtc-wsl-vpn` and
+`chtc-wsl-nogpu` (`chtc-wsl` without the GPU) for
 [Windows](../windows/docs/DESIGN.md). [docs/DESIGN.md](docs/DESIGN.md) explains
 how the parts work together.
 
@@ -99,7 +100,7 @@ lists them.
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `HTC_EP_DEFAULT_IMAGE` | `docker://` the release's own image | The image for jobs that name none |
 
-`chtc-wsl` and `chtc-wsl-vpn`, for [Windows PCs](../windows/docs/DESIGN.md), have other
+`chtc-wsl`, `chtc-wsl-vpn` and `chtc-wsl-nogpu`, for [Windows PCs](../windows/docs/DESIGN.md), have other
 defaults. There the memory is the virtual machine's, and each memory setting is at most
 a share of it, whatever it is set to:
 
@@ -248,12 +249,13 @@ docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/OWNER/h
     --build-arg PELICAN_SHA256_ARM64=$PELICAN_SHA256_ARM64 --build-arg PELICAN_SHA256_AMD64=$PELICAN_SHA256_AMD64 \
     -f linux/Dockerfile .
 make tools
-bin/tools/htc-ep-release render       --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark
-bin/tools/htc-ep-release render --vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
-bin/tools/htc-ep-release render --wsl --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-wsl    # and --wsl --vpn
-bin/tools/htc-ep-release render --mac --version 1.2 --epoch 1 out/chtc-mac
+bin/tools/htc-ep-release render --variant linux/release/variants --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out
+bin/tools/htc-ep-release render --variant chtc-spark-vpn --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out/chtc-spark-vpn
 bin/tools/htc-release check out/chtc-spark
 ```
+
+The first writes every variant to `out/NAME`, the second one. `chtc-mac` names no
+image and ignores `--image`.
 
 The `CCB_` arguments name a [golang-ccb](https://github.com/bbockelm/golang-ccb)
 release and the SHA-256 of its `linux` archives, from [`ccb.env`](ccb.env). Without them the image builds
@@ -261,6 +263,54 @@ but has no VPN, and only `chtc-spark` can be used. The `PELICAN_` arguments do t
 same for `pelican-server`, from [`pelican.env`](pelican.env); without them there is
 no cache. `htc-ep-release render` writes a
 finished directory; nothing in it is edited by hand.
+
+### Variants
+
+Each release is a variant: a file
+[`release/variants/NAME.json`](release/variants) that makes the release `NAME`
+from a base and changes to it. The release workflow writes and signs every
+variant there, so a new file is a new release. For example,
+[`chtc-wsl-nogpu.json`](release/variants/chtc-wsl-nogpu.json):
+
+```json
+{
+  "base": "chtc-wsl",
+  "components": [
+    {"name": "ep", "gpus": false, "docker_jobs": {"gpus": false}}
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `base` | Another variant, by name, or a release file: `release.json`, with `variables.info`, or `mac.json`, with `mac.variables.info` |
+| `include` | Variants whose changes, without their bases, are made first |
+| `$comment` | Ignored, in any object |
+| Anything else | A change to the release, in the shape of `release.json` |
+
+A change is a JSON merge patch (RFC 7386): an object changes the object it is
+set on, `null` removes a field, and any other value replaces what was there,
+lists included. Components, networks, mounts, files, jobs' binds and variables
+are matched by `name`, `target`, `path` and `path`, and by the variable's name;
+an entry that matches nothing is an error, and so is a field that `release.json`
+does not have. An entry takes `"$add": true` to add it (at the end unless
+placed), `"$replace": true` to replace it whole, `"$remove": true` to remove it,
+and `"$before": NAME` or `"$after": NAME` to place it. Variables take no place.
+The file's name is the release's name; a variant does not set `name`,
+`version` or `epoch`.
+
+A variant may live outside this repository. With `--source` and `--files`
+naming this repository's `linux/release` and `linux/files`, a name is looked up
+beside the file that gives it, then in `linux/release/variants`, and the files a
+release names (`"@NAME"`) beside its variants first:
+
+```sh
+htc-ep-release render --variant ../my-variants --source linux/release --files linux/files \
+    --image ghcr.io/OWNER/htc-ep@sha256:... --version 1.2 --epoch 1 out
+```
+
+`go test ./linux/releases` compares each variant with its rendering in
+`releases/testdata/rendered`; `go test ./linux/releases -update` rewrites them.
 
 The broker at the far end of the VPN is an `htc-ccb` with `CCB_CARRIER_LISTEN`,
 `CCB_OUTBOUND_PROXY = True` and `CCB_VPN_EXIT = True`. It must accept the

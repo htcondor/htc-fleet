@@ -435,7 +435,7 @@ func TestDefaultPolicyAllowsSparkBinds(t *testing.T) {
 	}
 	files := []string{"../../linux/release/release.json"}
 	vpn, err := releases.Build(releases.Options{Image: "ghcr.io/bbockelm/htc-ep@sha256:" + strings.Repeat("0", 64),
-		Version: "test", VPN: true, Source: "../../linux/release", Files: "../../linux/files"})
+		Version: "test", Variant: "chtc-spark-vpn", Source: "../../linux/release", Files: "../../linux/files"})
 	if err != nil {
 		t.Fatal(err)
 	}

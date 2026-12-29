@@ -38,34 +38,26 @@ var testImages = []string{
 
 type m = map[string]any
 
-// variants are the four releases from an image.
-var variants = [][]string{nil, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}}
+// variants are the four releases of Linux from an image, before chtc-wsl-nogpu.
+var variants = []string{"chtc-spark", "chtc-spark-vpn", "chtc-wsl", "chtc-wsl-vpn"}
 
-// options are the options of flags, for the release's own sources.
-func options(image string, flags ...string) Options {
-	o := Options{Image: image, Version: "1.2", Epoch: 3, Source: "../release", Files: "../files"}
-	for _, f := range flags {
-		switch f {
-		case "--vpn":
-			o.VPN = true
-		case "--wsl":
-			o.WSL = true
-		case "--mac":
-			o.Mac = true
-		}
-	}
-	return o
+// vpn is whether variant is one of the VPN's.
+func vpn(variant string) bool { return strings.HasSuffix(variant, "-vpn") }
+
+// options are the options of a variant, for the release's own sources.
+func options(image, variant string) Options {
+	return Options{Image: image, Version: "1.2", Epoch: 3, Variant: variant, Source: "../release", Files: "../files"}
 }
 
-// write writes the release of flags and reads its release.json.
-func write(t *testing.T, image string, flags ...string) (string, m) {
+// write writes the release of a variant and reads its release.json.
+func write(t *testing.T, image, variant string) (string, m) {
 	t.Helper()
-	r, err := Build(options(image, flags...))
+	r, err := Build(options(image, variant))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Validate(); err != nil {
-		t.Fatalf("%v: %v", flags, err)
+		t.Fatalf("%v: %v", variant, err)
 	}
 	out := filepath.Join(t.TempDir(), "r")
 	if err := r.Write(out); err != nil {
@@ -154,16 +146,16 @@ func eq(t *testing.T, got, want any, what ...any) {
 }
 
 func TestNothingIsLeftToFillIn(t *testing.T) {
-	for _, flags := range variants {
-		out, rel := write(t, testImages[0], flags...)
-		eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3}, flags)
+	for _, variant := range variants {
+		out, rel := write(t, testImages[0], variant)
+		eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3}, variant)
 		// The ep's AppArmor profile has userns, and the ep has docker_jobs.
-		eq(t, rel["min_zygote"], "v0.1.0", flags)
+		eq(t, rel["min_zygote"], "v0.1.0", variant)
 		images := map[any]bool{}
 		for _, c := range components(rel) {
 			images[c["image"]] = true
 		}
-		eq(t, slices.Collect(maps.Keys(images)), []string{testImages[0]}, flags)
+		eq(t, slices.Collect(maps.Keys(images)), []string{testImages[0]}, variant)
 		entries, err := os.ReadDir(out)
 		if err != nil {
 			t.Fatal(err)
@@ -171,11 +163,11 @@ func TestNothingIsLeftToFillIn(t *testing.T) {
 		for _, e := range entries {
 			text := readFile(t, filepath.Join(out, e.Name()))
 			if regexp.MustCompile(`@[A-Z]+@`).MatchString(text) {
-				t.Errorf("%v %s: a placeholder is left", flags, e.Name())
+				t.Errorf("%v %s: a placeholder is left", variant, e.Name())
 			}
 			for _, name := range regexp.MustCompile(`\{\{(\w+)\}\}`).FindAllStringSubmatch(text, -1) {
 				if _, ok := obj(rel["variables"])[name[1]]; !ok {
-					t.Errorf("%v %s: {{%s}} is not a variable", flags, e.Name(), name[1])
+					t.Errorf("%v %s: {{%s}} is not a variable", variant, e.Name(), name[1])
 				}
 			}
 		}
@@ -183,28 +175,28 @@ func TestNothingIsLeftToFillIn(t *testing.T) {
 }
 
 func TestWhatEachComponentMayDo(t *testing.T) {
-	for _, flags := range variants[:2] {
-		_, rel := write(t, testImages[0], flags...)
-		eq(t, having(rel, func(c m) bool { return truth(c["docker_socket"]) }), []string{}, flags)
-		eq(t, having(rel, func(c m) bool { return truth(c["docker_jobs"]) }), []string{"ep"}, flags)
-		eq(t, having(rel, func(c m) bool { return truth(c["token_file"]) }), []string{"ep"}, flags)
-		eq(t, having(rel, func(c m) bool { return truth(c["host_pid"]) }), []string{"watch"}, flags)
+	for _, variant := range variants[:2] {
+		_, rel := write(t, testImages[0], variant)
+		eq(t, having(rel, func(c m) bool { return truth(c["docker_socket"]) }), []string{}, variant)
+		eq(t, having(rel, func(c m) bool { return truth(c["docker_jobs"]) }), []string{"ep"}, variant)
+		eq(t, having(rel, func(c m) bool { return truth(c["token_file"]) }), []string{"ep"}, variant)
+		eq(t, having(rel, func(c m) bool { return truth(c["host_pid"]) }), []string{"watch"}, variant)
 		netAdmin := []string{"guard"}
-		if flags != nil {
+		if vpn(variant) {
 			netAdmin = []string{"guard", "vpn"}
 		}
-		eq(t, having(rel, func(c m) bool { return slices.Contains(strs(c["cap_add"]), "NET_ADMIN") }), netAdmin, flags)
+		eq(t, having(rel, func(c m) bool { return slices.Contains(strs(c["cap_add"]), "NET_ADMIN") }), netAdmin, variant)
 		ep := component(rel, "ep")
 		if !slices.Contains(strs(ep["after"]), "guard") {
-			t.Errorf("%v: ep does not wait for the guard", flags)
+			t.Errorf("%v: ep does not wait for the guard", variant)
 		}
-		eq(t, having(rel, func(c m) bool { return truth(c["report"]) }), []string{"ep"}, flags)
-		eq(t, ep["report"], []string{"/usr/local/lib/htc-ep/ep", "report"}, flags)
+		eq(t, having(rel, func(c m) bool { return truth(c["report"]) }), []string{"ep"}, variant)
+		eq(t, ep["report"], []string{"/usr/local/lib/htc-ep/ep", "report"}, variant)
 	}
 }
 
 func TestTheVPNReleaseHasNoOtherNetworkForJobs(t *testing.T) {
-	_, rel := write(t, testImages[0], "--vpn")
+	_, rel := write(t, testImages[0], "chtc-spark-vpn")
 	vars := obj(rel["variables"])
 	eq(t, obj(vars["HTC_EP_JOB_NETWORK"])["enum"], []string{"vpn", "none"})
 	if _, ok := obj(vars["CCB_OUTBOUND_NEXT_HOP"])["default"]; ok {
@@ -237,16 +229,16 @@ func wrapperHas(t *testing.T, text string) bool {
 // TestWhatJobsContainersMayHave: what the docker wrapper asks for, and no more.
 func TestWhatJobsContainersMayHave(t *testing.T) {
 	gpuArgs := strings.Fields(readFile(t, "../files/gpu-args"))
-	for _, flags := range variants {
-		_, rel := write(t, testImages[0], flags...)
+	for _, variant := range variants {
+		_, rel := write(t, testImages[0], variant)
 		ep := component(rel, "ep")
 		jobs := obj(ep["docker_jobs"])
 		for _, text := range []string{`"` + ep["job_label"].(string) + `"`, strconv.Itoa(int(jobs["min_uid"].(float64))), `"chtc-job/"`, `"htcondor.org/"`} { //nolint:forcetypeassert // as the release has them
 			if !wrapperHas(t, text) {
-				t.Errorf("%v: the docker wrapper does not have %s", flags, text)
+				t.Errorf("%v: the docker wrapper does not have %s", variant, text)
 			}
 		}
-		eq(t, jobs["images"], []string{"chtc-job/", "htcondor.org/"}, flags)
+		eq(t, jobs["images"], []string{"chtc-job/", "htcondor.org/"}, variant)
 		sources := map[string]bool{}
 		for _, mount := range list(ep["mounts"]) {
 			if mo := obj(mount); mo["type"] == "bind" {
@@ -257,62 +249,59 @@ func TestWhatJobsContainersMayHave(t *testing.T) {
 		for _, b := range list(jobs["binds"]) {
 			binds[obj(b)["path"].(string)] = truth(obj(b)["writable"]) //nolint:forcetypeassert // paths are strings
 		}
-		eq(t, binds, map[string]bool{"/var/lib/htc-ep/execute": true, "/run/htc-ep-cache": false}, flags)
+		eq(t, binds, map[string]bool{"/var/lib/htc-ep/execute": true, "/run/htc-ep-cache": false}, variant)
 		if sources["/var/lib/htc-ep/execute"] {
-			t.Errorf("%v: the jobs' directory is read-only", flags)
+			t.Errorf("%v: the jobs' directory is read-only", variant)
 		}
 		if _, ok := sources["/run/htc-ep"]; !ok {
-			t.Errorf("%v: ep has no /run/htc-ep", flags)
+			t.Errorf("%v: ep has no /run/htc-ep", variant)
 		}
 		if !sources["/run/htc-ep-cache"] {
-			t.Errorf("%v: the cache's directory is writable", flags)
+			t.Errorf("%v: the cache's directory is writable", variant)
 		}
 		for _, k := range []string{"devices", "apparmor", "seccomp"} {
 			if _, ok := jobs[k]; ok {
-				t.Errorf("%v: jobs have %s", flags, k)
+				t.Errorf("%v: jobs have %s", variant, k)
 			}
 		}
 		if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
-			t.Errorf("%v: no GPUs", flags)
+			t.Errorf("%v: no GPUs", variant)
 		}
-		eq(t, jobs["env"], []string{gpuArgs[slices.Index(gpuArgs, "--env")+1]}, flags)
+		eq(t, jobs["env"], []string{gpuArgs[slices.Index(gpuArgs, "--env")+1]}, variant)
 	}
 }
 
 func TestOnlyTheVPNReleasesGuardReachesABroker(t *testing.T) {
 	for _, c := range []struct {
-		flags    []string
+		variant  string
 		template string
-	}{{nil, "@guard.network"}, {[]string{"--vpn"}, "@guard.vpn.network"}} {
-		out, rel := write(t, testImages[0], c.flags...)
+	}{{"chtc-spark", "@guard.network"}, {"chtc-spark-vpn", "@guard.vpn.network"}} {
+		out, rel := write(t, testImages[0], c.variant)
 		var templates []any
 		for _, f := range list(component(rel, "guard")["files"]) {
 			templates = append(templates, obj(f)["template"])
 		}
-		eq(t, templates, []string{c.template}, c.flags)
+		eq(t, templates, []string{c.template}, c.variant)
 		lines := strings.Split(strings.TrimSuffix(readFile(t, filepath.Join(out, c.template[1:])), "\n"), "\n")
 		for _, line := range strings.Split(strings.TrimSuffix(readFile(t, "../release/guard.network"), "\n"), "\n") {
 			if !slices.Contains(lines, line) {
-				t.Errorf("%v: the VPN's has what the other has: %s", c.flags, line)
+				t.Errorf("%v: the VPN's has what the other has: %s", c.variant, line)
 			}
 		}
-		if slices.Contains(lines, "BROKER={{CCB_OUTBOUND_NEXT_HOP}}") != (c.flags != nil) {
-			t.Errorf("%v: BROKER", c.flags)
+		if slices.Contains(lines, "BROKER={{CCB_OUTBOUND_NEXT_HOP}}") != vpn(c.variant) {
+			t.Errorf("%v: BROKER", c.variant)
 		}
 	}
 }
 
 func TestTheWSLReleases(t *testing.T) {
-	for _, c := range []struct {
-		flags []string
-		name  string
-	}{{[]string{"--wsl"}, "chtc-wsl"}, {[]string{"--wsl", "--vpn"}, "chtc-wsl-vpn"}} {
-		_, rel := write(t, testImages[0], c.flags...)
-		eq(t, rel["name"], c.name)
-		eq(t, having(rel, func(c m) bool { return truth(c["gpus"]) }), []string{"ep"}, c.flags)
+	for _, name := range []string{"chtc-wsl", "chtc-wsl-vpn"} {
+		_, rel := write(t, testImages[0], name)
+		eq(t, rel["name"], name)
+		eq(t, having(rel, func(c m) bool { return truth(c["gpus"]) }), []string{"ep"}, name)
 		share := obj(obj(rel["variables"])["HTC_EP_SHARE_GPU"])
 		if share["type"] != "bool" || share["default"] != "false" || share["reload"] != nil {
-			t.Errorf("%v: HTC_EP_SHARE_GPU %v: the startd counts GPUs only as it starts", c.flags, share)
+			t.Errorf("%v: HTC_EP_SHARE_GPU %v: the startd counts GPUs only as it starts", name, share)
 		}
 		for _, part := range []string{"guard", "watch"} {
 			var windows []any
@@ -331,23 +320,23 @@ func TestTheWSLReleases(t *testing.T) {
 			}
 		}
 		want := "@guard.network"
-		if slices.Contains(c.flags, "--vpn") {
+		if vpn(name) {
 			want = "@guard.vpn.network"
 		}
-		eq(t, network, want, c.flags)
+		eq(t, network, want, name)
 		eq(t, rel["host"], "wsl")
 		var paths []string
 		for _, f := range list(component(rel, "ep")["files"]) {
 			paths = append(paths, obj(f)["path"].(string)) //nolint:forcetypeassert // paths are strings
 		}
 		last := []string{"condor.d/51-machine.conf", "condor.d/80-wsl.conf"}
-		if slices.Contains(c.flags, "--vpn") {
+		if vpn(name) {
 			last = append(last, "condor.d/85-outbound.conf")
 		}
 		last = append(last, "condor.d/90-release.conf")
-		eq(t, paths[len(paths)-len(last):], last, c.flags)
+		eq(t, paths[len(paths)-len(last):], last, name)
 	}
-	_, spark := write(t, testImages[0])
+	_, spark := write(t, testImages[0], "chtc-spark")
 	if spark["host"] != nil {
 		t.Error("chtc-spark has a host")
 	}
@@ -359,7 +348,7 @@ func TestTheWSLReleases(t *testing.T) {
 // The Spark's policy is untouched; a PC runs jobs without the GPU too, and
 // jobs with it only as owner-probe allows.
 func TestTheWSLReleasesGPU(t *testing.T) {
-	out, _ := write(t, testImages[0], "--wsl")
+	out, _ := write(t, testImages[0], "chtc-wsl")
 	text := readFile(t, filepath.Join(out, "ep.wsl.conf"))
 	for _, want := range []string{
 		"if ! $(HTC_EP_SHARE_GPU)\n    STARTD_DETECT_GPUS = false\nelif $(HTC_EP_GPU_BROKEN:false)\n    STARTD_DETECT_GPUS = false\nendif\n",
@@ -381,8 +370,8 @@ func TestTheWSLReleasesGPU(t *testing.T) {
 // TestTheWSLReleasesMemory: the settings as HTCondor works them out, in
 // machines of several sizes.
 func TestTheWSLReleasesMemory(t *testing.T) {
-	out, rel := write(t, testImages[0], "--wsl")
-	_, spark := write(t, testImages[0])
+	out, rel := write(t, testImages[0], "chtc-wsl")
+	_, spark := write(t, testImages[0], "chtc-spark")
 	names := []string{"RESERVED_MEMORY", "StartFreeMemory", "EvictFreeMemory", "HurryFreeMemory", "KillFreeMemory"}
 	number := func(v any) int {
 		n, err := strconv.Atoi(fmt.Sprint(v))
@@ -456,11 +445,10 @@ func TestTheWSLReleasesMemory(t *testing.T) {
 }
 
 func TestTheCache(t *testing.T) {
-	for _, flags := range variants {
-		out, rel := write(t, testImages[0], flags...)
+	for _, variant := range variants {
+		out, rel := write(t, testImages[0], variant)
 		cache := component(rel, "cache")
-		vpn := slices.Contains(flags, "--vpn")
-		if vpn {
+		if vpn(variant) {
 			// Through the exit, as the jobs: the network that the vpn component drives,
 			// whose gateway answers its names.
 			var network m
@@ -469,24 +457,24 @@ func TestTheCache(t *testing.T) {
 					network = obj(n)
 				}
 			}
-			eq(t, []any{network["driver"], network["after"]}, []any{"htc-ccb-vpn", "vpn"}, flags)
-			eq(t, []any{cache["dns"], cache["after"]}, []any{[]any{network["gateway"]}, []string{"guard", "vpn"}}, flags)
+			eq(t, []any{network["driver"], network["after"]}, []any{"htc-ccb-vpn", "vpn"}, variant)
+			eq(t, []any{cache["dns"], cache["after"]}, []any{[]any{network["gateway"]}, []string{"guard", "vpn"}}, variant)
 			names := having(rel, func(m) bool { return true })
 			eq(t, names[len(names)-2:], []string{"ep", "cache"}, "listed after ep, whose broker its network needs")
 		} else {
-			eq(t, []any{cache["network"], cache["after"]}, []any{"htc-ep", []string{"guard"}}, flags)
+			eq(t, []any{cache["network"], cache["after"]}, []any{"htc-ep", []string{"guard"}}, variant)
 			if _, ok := cache["dns"]; ok {
-				t.Errorf("%v: the cache has dns", flags)
+				t.Errorf("%v: the cache has dns", variant)
 			}
 		}
 		withDNS := []string{}
-		if vpn {
+		if vpn(variant) {
 			withDNS = []string{"cache"}
 		}
-		eq(t, having(rel, func(c m) bool { _, ok := c["dns"]; return ok }), withDNS, flags)
+		eq(t, having(rel, func(c m) bool { _, ok := c["dns"]; return ok }), withDNS, variant)
 		for _, k := range []string{"cap_add", "devices", "host_pid", "gpus", "docker_socket", "docker_jobs", "token_file"} {
 			if _, ok := cache[k]; ok {
-				t.Errorf("%v: the cache has %s", flags, k)
+				t.Errorf("%v: the cache has %s", variant, k)
 			}
 		}
 		var writable, readOnly []any
@@ -499,7 +487,7 @@ func TestTheCache(t *testing.T) {
 				readOnly = append(readOnly, mo["source"])
 			}
 		}
-		eq(t, writable, []string{"/run/htc-ep-cache"}, flags)
+		eq(t, writable, []string{"/run/htc-ep-cache"}, variant)
 		eq(t, readOnly, []string{"/run/htc-ep/firewall"}, "only the guard's report")
 		for _, part := range components(rel) {
 			var targets []string
@@ -518,18 +506,18 @@ func TestTheCache(t *testing.T) {
 		eq(t, having(rel, func(c m) bool { return slices.Contains(strs(c["after"]), "cache") }), []string{}, "nothing waits for it")
 		eq(t, having(rel, func(c m) bool {
 			return slices.ContainsFunc(list(c["mounts"]), func(mount any) bool { return obj(mount)["type"] == "volume" })
-		}), []string{"cache"}, flags)
+		}), []string{"cache"}, variant)
 		size := obj(obj(rel["variables"])["HTC_EP_PELICAN_CACHE_SIZE"])
-		eq(t, []any{size["type"], size["default"], size["min"]}, []any{"int", "0", 0}, flags)
-		eq(t, readFile(t, filepath.Join(out, "cache.conf")), "SIZE={{HTC_EP_PELICAN_CACHE_SIZE}}\nRESERVED_DISK={{RESERVED_DISK}}\n", flags)
+		eq(t, []any{size["type"], size["default"], size["min"]}, []any{"int", "0", 0}, variant)
+		eq(t, readFile(t, filepath.Join(out, "cache.conf")), "SIZE={{HTC_EP_PELICAN_CACHE_SIZE}}\nRESERVED_DISK={{RESERVED_DISK}}\n", variant)
 	}
 }
 
 func TestHTCondorsConnectionsUseTheTunnelOnlyWhenTold(t *testing.T) {
-	if _, rel := write(t, testImages[0]); obj(rel["variables"])["USE_OUTBOUND_CCB"] != nil {
+	if _, rel := write(t, testImages[0], "chtc-spark"); obj(rel["variables"])["USE_OUTBOUND_CCB"] != nil {
 		t.Error("chtc-spark has USE_OUTBOUND_CCB")
 	}
-	out, rel := write(t, testImages[0], "--vpn")
+	out, rel := write(t, testImages[0], "chtc-spark-vpn")
 	variable := obj(obj(rel["variables"])["USE_OUTBOUND_CCB"])
 	_, reload := variable["reload"]
 	eq(t, []any{variable["type"], variable["default"], reload}, []any{"bool", "false", false})
@@ -539,7 +527,7 @@ func TestHTCondorsConnectionsUseTheTunnelOnlyWhenTold(t *testing.T) {
 }
 
 func TestADrainEndsBeforeTheEPIsStopped(t *testing.T) {
-	_, rel := write(t, testImages[0])
+	_, rel := write(t, testImages[0], "chtc-spark")
 	limit := int(component(rel, "ep")["drain_limit_seconds"].(float64)) //nolint:forcetypeassert // a number
 	retirement := obj(obj(rel["variables"])["DrainRetirement"])
 	eq(t, []any{retirement["default"], retirement["max"], retirement["reload"]}, []any{strconv.Itoa(limit - 120), limit - 120, true})
@@ -677,13 +665,13 @@ func TestLeavingJobsAreKilledAtOnce(t *testing.T) {
 }
 
 func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
-	for _, flags := range variants[:2] {
-		out, rel := write(t, testImages[0], flags...)
+	for _, variant := range variants[:2] {
+		out, rel := write(t, testImages[0], variant)
 		eq(t, rel["format"], 2)
 		vars := obj(rel["variables"])
 		eq(t, vars["StartIdleTime"], m{
 			"type": "int", "description": "Time without the owner before a job may start",
-			"min": 60, "max": 86400, "reload": true, "default": "900"}, flags)
+			"min": 60, "max": 86400, "reload": true, "default": "900"}, variant)
 		eq(t, obj(vars["START"])["type"], "expr")
 		eq(t, obj(vars["HTC_EP_DEFAULT_IMAGE"])["default"], "docker://"+testImages[0])
 		if _, ok := vars["DEFAULT_CONTAINER_IMAGE"]; ok {
@@ -704,12 +692,12 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 		// Only the VPN's release has a file between the last layer and the release's own.
 		wantOutbound := []string(nil)
 		beforeRelease := "condor.d/51-machine.conf"
-		if flags != nil {
+		if vpn(variant) {
 			wantOutbound = []string{"condor.d/85-outbound.conf"}
 			beforeRelease = "condor.d/85-outbound.conf"
 		}
-		eq(t, outbound, wantOutbound, flags)
-		eq(t, paths[len(paths)-2:], []string{beforeRelease, "condor.d/90-release.conf"}, flags)
+		eq(t, outbound, wantOutbound, variant)
+		eq(t, paths[len(paths)-2:], []string{beforeRelease, "condor.d/90-release.conf"}, variant)
 		var lastPaths []any
 		var lastLayers []any
 		for _, f := range files[len(files)-6:] {
@@ -717,9 +705,9 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 			lastLayers = append(lastLayers, []any{f["layer"], truth(f["reload"])})
 		}
 		eq(t, lastPaths, []string{"condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
-			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"}, flags)
+			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"}, variant)
 		eq(t, lastLayers, []any{[]any{"defaults", false}, []any{"profile", false}, []any{"profile", true},
-			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}}, flags)
+			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}}, variant)
 		// What reloaded in place before reloads still; the rest replaces the container.
 		var reloading []string
 		for name, v := range vars {
@@ -729,7 +717,7 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 		}
 		slices.Sort(reloading)
 		eq(t, reloading, []string{"DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS",
-			"HTC_EP_LENDING_HOURS", "HurryFreeMemory", "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"}, flags)
+			"HTC_EP_LENDING_HOURS", "HurryFreeMemory", "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"}, variant)
 		// The lending hours reach owner-probe as one value, every hour by default.
 		hours := obj(vars["HTC_EP_LENDING_HOURS"])
 		eq(t, []any{hours["type"], hours["default"]}, []any{"string", ""})
@@ -744,14 +732,14 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 		for _, e := range entries {
 			if !slices.Contains([]string{"guard.network", "guard.vpn.network", "cache.conf"}, e.Name()) &&
 				strings.Contains(readFile(t, filepath.Join(out, e.Name())), "{{") {
-				t.Errorf("%v: %s has {{", flags, e.Name())
+				t.Errorf("%v: %s has {{", variant, e.Name())
 			}
 		}
 	}
 }
 
 func TestTheMacRelease(t *testing.T) {
-	out, rel := write(t, "", "--mac")
+	out, rel := write(t, "", "chtc-mac")
 	eq(t, []any{rel["name"], rel["platform"], rel["format"]}, []any{"chtc-mac", "darwin/arm64", 2})
 	eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3})
 	eq(t, rel["min_zygote"], "v0.1.0-rc.14")
@@ -795,12 +783,6 @@ func TestTheMacRelease(t *testing.T) {
 	if !strings.Contains(diff, "| Image | none | none |") {
 		t.Errorf("the difference:\n%s", diff)
 	}
-	for _, flags := range [][]string{{testImages[0]}, {"", "--vpn"}, {"", "--wsl"}} {
-		o := options(flags[0], append([]string{"--mac"}, flags[1:]...)...)
-		if _, err := Build(o); err == nil {
-			t.Errorf("--mac %v", flags)
-		}
-	}
 }
 
 func TestIntSettings(t *testing.T) {
@@ -820,7 +802,7 @@ func TestIntSettings(t *testing.T) {
 
 func TestBadArguments(t *testing.T) {
 	for _, c := range []struct{ image, version string }{{"ghcr.io/x/y:1", "1"}, {testImages[0] + " ", "1"}, {testImages[0], `a"b`}, {"", "1"}} {
-		o := options(c.image)
+		o := options(c.image, "chtc-spark")
 		o.Version, o.Epoch = c.version, 1
 		if _, err := Build(o); err == nil {
 			t.Errorf("%+v", c)
@@ -847,8 +829,8 @@ func showDiff(t *testing.T, oldPath, newPath string) string {
 }
 
 func TestTheDifference(t *testing.T) {
-	old, rel := write(t, testImages[0])
-	newDir, _ := write(t, testImages[1])
+	old, rel := write(t, testImages[0], "chtc-spark")
+	newDir, _ := write(t, testImages[1], "chtc-spark")
 	f, err := os.OpenFile(filepath.Join(newDir, "ep.policy.conf"), os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // the test's own file
 	if err != nil {
 		t.Fatal(err)

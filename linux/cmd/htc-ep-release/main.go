@@ -15,13 +15,17 @@
 // Command htc-ep-release writes the releases of the execution point, ready
 // for "htc-release sign", and shows what changes between two of them.
 //
-//	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--vpn] [--wsl] OUTDIR
-//	htc-ep-release render --mac --version 1.2 --epoch 3 OUTDIR
+//	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--variant VARIANT] OUTDIR
 //	htc-ep-release diff OLD NEW
 //
-// render writes a finished release directory. --source names the release's
-// source and --files the image's files; they are linux/release and
-// linux/files of the repository that holds the working directory.
+// render writes a finished release directory. VARIANT is the name of one of
+// the source's variants, such as chtc-spark-vpn, or a variant file: a path
+// with a "/" or ending in .json. It is chtc-spark if not given. If VARIANT is
+// a directory, render writes each of its variants, NAME.json, to OUTDIR/NAME.
+// --image is the image for the releases that name it, and ignored by the
+// others. --source names the release's source and --files the image's
+// files; they are linux/release and linux/files of the repository that holds
+// the working directory.
 //
 // diff shows in Markdown what changes between two releases, for the person
 // who approves the new one. Each is a release directory or a signed release.
@@ -38,7 +42,7 @@ import (
 	"github.com/htcondor/htc-fleet/linux/releases"
 )
 
-const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--vpn] [--wsl] [--mac]
+const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--variant VARIANT]
                               [--source DIR] [--files DIR] OUTDIR
        htc-ep-release diff OLD NEW
 `
@@ -93,18 +97,44 @@ func render(args []string, stderr io.Writer) int {
 			o.Files = filepath.Join(top, "linux", "files")
 		}
 	}
-	r, err := releases.Build(o)
-	if err == nil {
-		err = r.Validate()
+	jobs := []struct{ variant, out string }{{o.Variant, out}}
+	if info, err := os.Stat(o.Variant); err == nil && info.IsDir() {
+		paths, err := releases.VariantFiles(o.Variant)
+		if err != nil {
+			sayln(stderr, "htc-ep-release render:", err)
+			return 1
+		}
+		jobs = jobs[:0]
+		for _, p := range paths {
+			jobs = append(jobs, struct{ variant, out string }{p, filepath.Join(out, releases.VariantName(p))})
+		}
 	}
-	if err == nil {
-		err = r.Write(out)
+	// All are made and checked before any is written.
+	built := make([]*releases.Release, len(jobs))
+	for i, j := range jobs {
+		o.Variant = j.variant
+		r, err := releases.Build(o)
+		var ue *releases.UsageError
+		if errors.As(err, &ue) {
+			sayf(stderr, "%shtc-ep-release render: error: %s\n", usage, err)
+			return 2
+		}
+		if err == nil {
+			err = r.Validate()
+		}
+		if err != nil {
+			sayln(stderr, "htc-ep-release render:", err)
+			return 1
+		}
+		built[i] = r
 	}
-	if err != nil {
-		sayln(stderr, "htc-ep-release render:", err)
-		return 1
+	for i, r := range built {
+		if err := r.Write(jobs[i].out); err != nil {
+			sayln(stderr, "htc-ep-release render:", err)
+			return 1
+		}
+		sayf(stderr, "%s %s, epoch %d: %s\n", r.Name(), o.Version, o.Epoch, jobs[i].out)
 	}
-	sayf(stderr, "%s %s, epoch %d: %s\n", r.Name(), o.Version, o.Epoch, out)
 	return 0
 }
 

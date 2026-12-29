@@ -216,11 +216,13 @@ func readTestKey(t *testing.T, path string) *mldsa.PrivateKey {
 // Each release made from linux/release declares the oldest htc-zygote that
 // runs it, no older than what it uses needs.
 func TestLinuxReleasesDeclareTheirMinimum(t *testing.T) {
-	for _, o := range []releases.Options{{}, {VPN: true}, {WSL: true}, {WSL: true, VPN: true}, {Mac: true}} {
-		o.Version, o.Epoch, o.Source, o.Files = "1.0", 0, "../../linux/release", "../../linux/files"
-		if !o.Mac {
-			o.Image = "ghcr.io/example/htc-ep@sha256:" + strings.Repeat("0", 64)
-		}
+	variants, err := releases.VariantFiles(releases.VariantsDir("../../linux/release"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range variants {
+		o := releases.Options{Variant: variant, Version: "1.0", Source: "../../linux/release", Files: "../../linux/files",
+			Image: "ghcr.io/example/htc-ep@sha256:" + strings.Repeat("0", 64)}
 		out := filepath.Join(t.TempDir(), "r")
 		built, err := releases.Build(o)
 		if err != nil {

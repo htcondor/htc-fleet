@@ -342,7 +342,7 @@ Each time it starts, the service makes its pipe under a new random name, `\\.\pi
 
 ## What the other parts need
 
-- `htc-ep-release render --wsl` (with `--vpn`) makes `chtc-wsl` and `chtc-wsl-vpn`, with `HTC_EP_SHARE_GPU`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
+- The variants `chtc-wsl` and `chtc-wsl-vpn` (in `linux/release/variants`) have `HTC_EP_SHARE_GPU`; `chtc-wsl-nogpu` is `chtc-wsl` without the GPU, for a PC whose `ZYGOTE_ALLOW_GPUS` is `False`; `watch`, `firewall`, `guard` and `owner-probe` read `/run/htc-wsl`; `ep.wsl.conf` sizes `RESERVED_MEMORY` and the `*FreeMemory` settings to the virtual machine.
 - htc-zygote reports `Host = wsl`, and the serial number, model, host name, Windows build and reporting key of `/run/htc-wsl/machine`; it sends `/run/htc-wsl/log` as the log of `windows`.
 - fleetd serves `install.ps1` with the release's MSI, offers a Windows PC only releases for Windows PCs and `FLEET_DEFAULT_PROFILE_WSL` as its first profile, takes distress reports, and shows the reports and the Windows build on the machine's page.
 

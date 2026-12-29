@@ -235,49 +235,49 @@ func TestSparkCacheNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flags := range [][]string{{}, {"--vpn"}, {"--wsl"}, {"--wsl", "--vpn"}} {
-		vpn := slices.Contains(flags, "--vpn")
-		r := toolRelease(t, append([]string{"--version", "test", "--epoch", "0",
-			"--image", "ghcr.io/bbockelm/htc-ep@sha256:" + strings.Repeat("0", 64)}, flags...)...)
+	for _, variant := range []string{"chtc-spark", "chtc-spark-vpn", "chtc-wsl", "chtc-wsl-vpn", "chtc-wsl-nogpu"} {
+		vpn := strings.HasSuffix(variant, "-vpn")
+		r := toolRelease(t, "--variant", variant, "--version", "test", "--epoch", "0",
+			"--image", "ghcr.io/bbockelm/htc-ep@sha256:"+strings.Repeat("0", 64))
 		var l release.Layers
 		if vpn {
 			l.Machine = map[string]string{"CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/ccb/tunnel"}
 		}
 		rendered, err := r.RenderLayers(l)
 		if err != nil {
-			t.Fatalf("%v: %v", flags, err)
+			t.Fatalf("%v: %v", variant, err)
 		}
 		// The distribution for Windows has its own policy.
-		if err := policy.Check(rendered, nil); err != nil && !slices.Contains(flags, "--wsl") {
-			t.Errorf("%v: %v", flags, err)
+		if err := policy.Check(rendered, nil); err != nil && !strings.HasPrefix(variant, "chtc-wsl") {
+			t.Errorf("%v: %v", variant, err)
 		}
 		p := &plan{rel: rendered, networks: map[string]string{}, parts: map[string]*part{}, needs: map[string][]string{}}
 		if err := p.hashAll(); err != nil {
-			t.Fatalf("%v: %v", flags, err)
+			t.Fatalf("%v: %v", variant, err)
 		}
 		cache := p.parts["cache"]
 		if !vpn {
 			if cache.c.Network != "htc-ep" || cache.c.DNS != nil || slices.Contains(rendered.Needs(), release.FeatureDNS) ||
 				!slices.Equal(cache.meta.After, []string{"guard"}) {
 				t.Errorf("%v: cache on %s, name servers %q, after %q; release needs %q",
-					flags, cache.c.Network, cache.c.DNS, cache.meta.After, rendered.Needs())
+					variant, cache.c.Network, cache.c.DNS, cache.meta.After, rendered.Needs())
 			}
 			continue
 		}
 		i := slices.IndexFunc(rendered.Networks, func(n release.Network) bool { return n.Name == cache.c.Network })
 		if i < 0 {
-			t.Fatalf("%v: the cache is on %s, which the release does not make", flags, cache.c.Network)
+			t.Fatalf("%v: the cache is on %s, which the release does not make", variant, cache.c.Network)
 		}
 		n := rendered.Networks[i]
 		if n.Driver != "htc-ccb-vpn" || n.After != "vpn" || !slices.Equal(cache.c.DNS, []string{n.Gateway}) {
-			t.Errorf("%v: cache on %+v, name servers %q", flags, n, cache.c.DNS)
+			t.Errorf("%v: cache on %+v, name servers %q", variant, n, cache.c.DNS)
 		}
 		// It starts after the driver, and is replaced with it, but not with ep.
 		if !slices.Contains(p.needs["cache"], n.Name) || !slices.Equal(cache.meta.After, []string{"guard", "vpn"}) {
-			t.Errorf("%v: the cache needs %q, after %q", flags, p.needs["cache"], cache.meta.After)
+			t.Errorf("%v: the cache needs %q, after %q", variant, p.needs["cache"], cache.meta.After)
 		}
 		if !slices.Contains(rendered.Needs(), release.FeatureDNS) {
-			t.Errorf("%v: the release needs %q", flags, rendered.Needs())
+			t.Errorf("%v: the release needs %q", variant, rendered.Needs())
 		}
 	}
 }

@@ -1,0 +1,4 @@
+{
+  "$comment": "Linux machines with Docker, such as a DGX Spark. Jobs' networks: nat and none.",
+  "base": "release.json"
+}
