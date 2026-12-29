@@ -529,6 +529,12 @@
     "send_problem": "",
     "isolation_problem": "",
     "install_problem": "",
+    "agent_problem": "",
+    "agent_requests": {
+      "known": false,
+      "goroutines": null,
+      "restart": null
+    },
     "min_zygote": "v0.1.0",
     "host_settings": null,
     "events": [
@@ -963,6 +969,22 @@
       {
         "name": "fleet.machine.update_now",
         "text": "offered the machine the update of htc-zygote out of its turn"
+      },
+      {
+        "name": "fleet.machine.goroutines_asked",
+        "text": "asked the machine's htc-zygote for the stacks of its goroutines"
+      },
+      {
+        "name": "fleet.machine.goroutines_written",
+        "text": "wrote the stacks of its htc-zygote's goroutines into its log, as staff asked"
+      },
+      {
+        "name": "fleet.machine.htc_zygote_restart_asked",
+        "text": "asked the machine to restart the htc-zygote program, which leaves containers running and does not restart the machine"
+      },
+      {
+        "name": "fleet.machine.htc_zygote_restarted",
+        "text": "restarted the htc-zygote program, as staff asked"
       },
       {
         "name": "fleet.machine.profile",

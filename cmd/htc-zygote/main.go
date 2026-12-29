@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -85,6 +86,10 @@ func run(args []string) error {
 	fs.IntVar(&f.forUID, "for", -1, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if args[0] == "run" {
+		// Its default action would end the agent.
+		signal.Notify(usr1, syscall.SIGUSR1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -323,13 +328,31 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		<-hup
 		close(leave)
 	}()
+	go dumpOn(usr1, a.DumpGoroutines)
+	end := &ending{
+		handOff: func() []dockerproxy.Handed { return a.HandOffDocker(handOffLimit) },
+		store:   dockerproxy.Store, ended: a.EndsCleanly, exit: os.Exit, after: time.After,
+	}
+	// The agent asks for this when its engine is stuck, so that Run would not
+	// return. Containers keep running, and their streams are handed over.
+	go func() {
+		if x := <-a.Exits(); end.claim() {
+			end.now(x)
+		}
+	}()
 	if err := started(); err != nil {
 		return err
 	}
 	a.Log().Info("htc-zygote started", "version", version.Version, "service", cfg.Service)
 	a.Run(ctx, leave)
-	if a.Replaced() {
-		if !moved {
+	if !end.claim() {
+		select {} // the program ends as the agent asked
+	}
+	if a.Replaced() || a.Restarting() {
+		switch {
+		case a.Restarting():
+			slog.Info("htc-zygote starts again, as staff asked; containers keep running")
+		case !moved:
 			slog.Info("a new version is in place; containers keep running")
 		}
 		if err := dockerproxy.Store(a.HandOffDocker(handOffLimit)); err != nil {
@@ -355,6 +378,65 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 	default:
 		return nil
 	}
+}
+
+// usr1 has each SIGUSR1 to the agent, from its start to its exit, so that
+// the signal never ends it.
+var usr1 = make(chan os.Signal, 1)
+
+// dumpOn calls dump at each signal on c. SIGQUIT keeps Go's own meaning: the
+// stacks to stderr, and an exit.
+func dumpOn(c <-chan os.Signal, dump func(why string)) {
+	for range c {
+		dump("SIGUSR1")
+	}
+}
+
+// exitMargin is how much longer than handOffLimit the program takes at most
+// to end once the agent asked it to through Exits, however long the
+// hand-over takes.
+const exitMargin = 25 * time.Second
+
+// ending owns the end of the program: the first of the agent's request
+// through Exits and Run's return claims it, and the hand-over of the Docker
+// sockets of components happens once.
+type ending struct {
+	once    sync.Once
+	handOff func() []dockerproxy.Handed
+	store   func([]dockerproxy.Handed) error
+	ended   func() // notes that the end is clean
+	exit    func(code int)
+	after   func(time.Duration) <-chan time.Time
+}
+
+// claim reports whether the caller owns the end: only the first does.
+func (e *ending) claim() bool {
+	won := false
+	e.once.Do(func() { won = true })
+	return won
+}
+
+// now hands over the Docker sockets and their streams, notes the end as
+// clean, and exits with x.Code. What the stuck engine holds may keep the
+// hand-over from finishing: after handOffLimit and exitMargin the program
+// exits without, and the end is not noted as clean, as it is not.
+func (e *ending) now(x agent.Exit) {
+	limit := e.after(handOffLimit + exitMargin)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := e.store(e.handOff()); err != nil {
+			slog.Warn("could not keep the streams of jobs' containers for the next run", "error", err)
+		}
+		e.ended()
+	}()
+	select {
+	case <-done:
+		slog.Error("htc-zygote ends to start again", "why", x.Why, "status", x.Code)
+	case <-limit:
+		slog.Error("htc-zygote ends to start again, without handing over the streams of jobs' containers in time", "why", x.Why, "status", x.Code)
+	}
+	e.exit(x.Code)
 }
 
 // installation is what runAgent knows of the installation, once this version
@@ -590,6 +672,9 @@ func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
 func problems(say func(format string, args ...any), o *agent.Overview) {
 	if o.DockerProblem != "" {
 		say("%s cannot be used: %s", runner, o.DockerProblem)
+	}
+	if o.Status.AgentProblem != "" {
+		say("%s", o.Status.AgentProblem)
 	}
 	if o.Status.RolledBack {
 		say("A newer release did not work here, so the previous one runs. To try it again: sudo htc-zygote resume")

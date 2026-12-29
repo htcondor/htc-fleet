@@ -141,15 +141,16 @@ describe('ComponentStatuses', () => {
 
 describe('HostProblems', () => {
   it('shows what the machine reported', () => {
-    render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy', isolation_problem: 'nftables is missing', install_problem: 'a unit file is from another version' }} />);
+    render(<HostProblems machine={{ docker_problem: 'cannot reach Docker', send_problem: 'the service answered: busy', isolation_problem: 'nftables is missing', install_problem: 'a unit file is from another version', agent_problem: "the agent's engine has been stuck since 2026-12-28T15:12:42Z" }} />);
     expect(screen.getByRole('alert')).toHaveTextContent('Docker: cannot reach Docker');
     expect(screen.getByRole('alert')).toHaveTextContent("Isolating the release's networks: nftables is missing");
     expect(screen.getByRole('alert')).toHaveTextContent('Sending audit trail and logs: the service answered: busy');
     expect(screen.getByRole('alert')).toHaveTextContent('Installation: a unit file is from another version');
+    expect(screen.getByRole('alert')).toHaveTextContent("htc-zygote: the agent's engine has been stuck since 2026-12-28T15:12:42Z");
   });
 
   it('shows nothing without problems', () => {
-    const { container } = render(<HostProblems machine={{ docker_problem: '', send_problem: '', isolation_problem: '', install_problem: '' }} />);
+    const { container } = render(<HostProblems machine={{ docker_problem: '', send_problem: '', isolation_problem: '', install_problem: '', agent_problem: '' }} />);
     expect(container).toBeEmptyDOMElement();
   });
 });

@@ -197,8 +197,9 @@ func TestCheckSelf(t *testing.T) {
 	}
 }
 
-// stop-jobs does nothing after a clean exit, or while an update is on trial,
-// which the guard looks after; it touches neither Docker nor the state then.
+// stop-jobs does nothing after a clean exit, an exit of the agent to start
+// again, or while an update is on trial, which the guard looks after; it
+// touches neither Docker nor the state then.
 func TestStopJobsLeavesCleanEnds(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(name string) string { return vars[name] }
@@ -215,6 +216,7 @@ func TestStopJobsLeavesCleanEnds(t *testing.T) {
 	}
 	for _, vars := range []map[string]string{
 		{"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
+		{"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "70", "INVOCATION_ID": "6"},
 		{"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL", "INVOCATION_ID": "7"},
 		{},
 	} {

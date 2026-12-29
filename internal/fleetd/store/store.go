@@ -461,6 +461,11 @@ var addedColumns = []struct{ table, column string }{
 	// No machine needed an update of htc-zygote before there was the state.
 	{"activity_hourly", "outdated_ms INTEGER NOT NULL DEFAULT 0"},
 	{"activity_daily", "outdated_ms INTEGER NOT NULL DEFAULT 0"},
+	// Staff asked nothing of a host's htc-zygote before they could.
+	{"hosts", "goroutines_request TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "goroutines_asked_at INTEGER NOT NULL DEFAULT 0"},
+	{"hosts", "restart_request TEXT NOT NULL DEFAULT ''"},
+	{"hosts", "restart_asked_at INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

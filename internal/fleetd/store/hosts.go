@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/fleetd/secret"
 )
 
 // States of a host.
@@ -57,7 +58,23 @@ type Host struct {
 	// Stopped says why the service stopped sending the release that the host
 	// ran before, if it did and was told nothing to run in its place.
 	Stopped string
+	// Goroutines and Restart are staff's requests of the host's htc-zygote
+	// that it has yet to carry out: for the stacks of its goroutines in its
+	// log, and to restart the htc-zygote program. Empty if there are none.
+	Goroutines, Restart Request
 }
+
+// Request is one of staff's requests of a host's htc-zygote.
+type Request struct {
+	ID      string
+	AskedAt time.Time
+}
+
+// The requests of a host's htc-zygote, for AskAgent.
+const (
+	AskGoroutines = "goroutines"
+	AskRestart    = "restart"
+)
 
 // Value is a value set for one host.
 type Value struct {
@@ -74,18 +91,20 @@ const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id
 	(SELECT json_group_array(json_object('name', name, 'value', value, 'by_staff', by_staff, 'by', set_by, 'at', set_at, 'principal', set_by_principal))
 		FROM host_values WHERE host_id = hosts.id),
 	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), ''),
-	COALESCE((SELECT stopped FROM host_desired WHERE host_id = hosts.id), '')`
+	COALESCE((SELECT stopped FROM host_desired WHERE host_id = hosts.id), ''),
+	goroutines_request, goroutines_asked_at, restart_request, restart_asked_at`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
 	var machine, status, values, distress string
-	var statusAt, seen, offered, created, revoked, asked int64
+	var statusAt, seen, offered, created, revoked, asked, goroutinesAt, restartAt int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended, &h.AutoUpdate,
 		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &h.Sponsor.Kind, &h.Sponsor.ID, &asked,
-		&values, &distress, &h.Stopped); err != nil {
+		&values, &distress, &h.Stopped, &h.Goroutines.ID, &goroutinesAt, &h.Restart.ID, &restartAt); err != nil {
 		return nil, err
 	}
+	h.Goroutines.AskedAt, h.Restart.AskedAt = fromMillis(goroutinesAt), fromMillis(restartAt)
 	h.AskedAt = fromMillis(max(asked, created))
 	h.PublicKey = pub
 	h.StatusAt, h.SeenAt, h.CreatedAt, h.RevokedAt = fromMillis(statusAt), fromMillis(seen), fromMillis(created), fromMillis(revoked)
@@ -285,6 +304,74 @@ func (s *Store) SetSuspended(ctx context.Context, a Actor, id string, suspended 
 		}
 		return s.audit(ctx, t, a, event, id, "", nil)
 	})
+}
+
+// AskAgent makes one of staff's requests of a host's htc-zygote, AskGoroutines or
+// AskRestart, with a new ID, and returns the ID. If the host has yet to carry
+// out one of the kind, that one stands and its ID is returned: replaced, its
+// completion would go unrecorded, and a restart asked twice would happen
+// twice.
+func (s *Store) AskAgent(ctx context.Context, a Actor, id, what string) (string, error) {
+	var event Event
+	var pending, ask string
+	switch what {
+	case AskGoroutines:
+		event = MachineGoroutinesAsked
+		pending = `SELECT goroutines_request FROM hosts WHERE id = ? AND state = 'active'`
+		ask = `UPDATE hosts SET goroutines_request = ?, goroutines_asked_at = ? WHERE id = ?`
+	case AskRestart:
+		event = MachineRestartAsked
+		pending = `SELECT restart_request FROM hosts WHERE id = ? AND state = 'active'`
+		ask = `UPDATE hosts SET restart_request = ?, restart_asked_at = ? WHERE id = ?`
+	default:
+		return "", fmt.Errorf("unknown request %q", what)
+	}
+	var request string
+	err := s.tx(ctx, func(t *sql.Tx) error {
+		err := t.QueryRowContext(ctx, pending, id).Scan(&request)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrState
+		case err != nil || request != "":
+			return err
+		}
+		request = secret.ID("q-")
+		if err := execOne(ctx, t, ErrState, ask, request, millis(s.now()), id); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, event, id, "", Fields{"Request": request})
+	})
+	return request, err
+}
+
+// requestsDone forgets the requests that a host says it carried out, and
+// records that it did.
+func (s *Store) requestsDone(ctx context.Context, t *sql.Tx, h *Host, done *api.RequestsDone) error {
+	if done == nil {
+		return nil
+	}
+	for _, r := range []struct {
+		pending Request
+		done    string
+		query   string
+		event   Event
+	}{
+		{h.Goroutines, done.DumpGoroutines,
+			`UPDATE hosts SET goroutines_request = '', goroutines_asked_at = 0 WHERE id = ? AND goroutines_request = ?`, MachineGoroutinesWritten},
+		{h.Restart, done.RestartHTCZygote,
+			`UPDATE hosts SET restart_request = '', restart_asked_at = 0 WHERE id = ? AND restart_request = ?`, MachineRestarted},
+	} {
+		if r.pending.ID == "" || r.done != r.pending.ID {
+			continue
+		}
+		if _, err := t.ExecContext(ctx, r.query, h.ID, r.pending.ID); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, t, HostActor(h, h.SourceIP), r.event, h.ID, "", Fields{"Request": r.pending.ID}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetAutoUpdate lets a host install the packages of updates itself, or stops
@@ -517,6 +604,9 @@ func (s *Store) SaveStatus(ctx context.Context, id string, st *api.Status, event
 		}
 		if _, err := t.ExecContext(ctx, `UPDATE hosts SET status = ?, status_at = ?, seen_at = ?, machine = ? WHERE id = ?`,
 			toJSON(st), millis(now), millis(now), toJSON(m), id); err != nil {
+			return err
+		}
+		if err := s.requestsDone(ctx, t, h, st.Requests); err != nil {
 			return err
 		}
 		return s.addEvents(ctx, t, id, now, events(h.Status))

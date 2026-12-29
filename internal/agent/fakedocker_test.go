@@ -63,8 +63,12 @@ type fakeDocker struct {
 	// stops held so.
 	stopHangs map[string]chan struct{}
 	stopsHeld int
-	log       []string // every change, in order
-	problems  []string
+	// networksHang, if set, holds each listing of networks, whatever its
+	// context, until it is closed; networksHeld counts the listings held so.
+	networksHang chan struct{}
+	networksHeld int
+	log          []string // every change, in order
+	problems     []string
 	// panics counts the calls, by name, that are to panic.
 	panics map[string]int
 }
@@ -519,6 +523,15 @@ func (s *session) Follow(ctx context.Context, id string, since time.Time, f func
 }
 
 func (s *session) Networks(_ context.Context, label string) (out []docker.Network, err error) {
+	s.mu.Lock()
+	hang := s.networksHang
+	if hang != nil {
+		s.networksHeld++
+	}
+	s.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
 	return out, s.look(func() error {
 		for _, name := range slices.Sorted(maps.Keys(s.networks)) {
 			if n := s.networks[name]; n.Labels[label] != "" {

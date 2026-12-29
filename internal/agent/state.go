@@ -68,6 +68,9 @@ type State struct {
 	// JobSockets are the policies of the Docker sockets of components with
 	// docker_jobs, which are served again after a restart.
 	JobSockets []JobSocket `json:"job_sockets,omitempty"`
+	// Requests are the last of staff's requests that this program carried
+	// out, so that it does each once.
+	Requests api.RequestsDone `json:"requests,omitzero"`
 }
 
 // JobSocket is the policy of the Docker socket of a component, for its
@@ -176,6 +179,9 @@ func (w *Awaiting) lapsed() bool { return !w.Until.IsZero() && !time.Now().Befor
 type Trial struct {
 	Key    string `json:"key"`
 	Starts int    `json:"starts"` // times this program started during the trial
+	// Excused counts the next starts that do not count: this program
+	// restarted itself, as its engine was stuck.
+	Excused int `json:"excused,omitempty"`
 }
 
 // Failed is a release that was given up on. It is not tried again until the

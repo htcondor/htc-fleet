@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -322,14 +323,17 @@ func stopJobsLocked(ctx context.Context, cfg *Config, d dockerAPI, why string, c
 }
 
 // WhyStopJobs says, from what systemd tells ExecStopPost, how the agent
-// ended, or that stop-jobs has nothing to do: the agent exited cleanly.
-// Without any of it, somebody asked.
+// ended, or that stop-jobs has nothing to do: the agent exited cleanly, or
+// with ExitStuck to start again. That end counts at the next start unless
+// the agent noted it as clean. Without any of it, somebody asked.
 func WhyStopJobs(result, code, status string) (string, bool) {
-	switch result {
-	case "success":
+	switch {
+	case result == "success":
 		return "", false
-	case "":
+	case result == "":
 		return "htc-zygote stop-jobs was run", true
+	case result == "exit-code" && code == "exited" && status == strconv.Itoa(ExitStuck):
+		return "", false
 	}
 	why := "htc-zygote ended without exiting cleanly (" + result
 	if code != "" {

@@ -261,6 +261,7 @@ func TestWhyStopJobs(t *testing.T) {
 		{"success", "exited", "0", "", false},
 		{"", "", "", "htc-zygote stop-jobs was run", true},
 		{"exit-code", "exited", "2", "htc-zygote ended without exiting cleanly (exit-code: exited 2)", true},
+		{"exit-code", "exited", "70", "", false}, // the agent restarts itself
 		{"signal", "killed", "KILL", "htc-zygote ended without exiting cleanly (signal: killed KILL)", true},
 		{"timeout", "", "", "htc-zygote ended without exiting cleanly (timeout)", true},
 		{"oom-kill", "killed", "KILL", "htc-zygote ended without exiting cleanly (oom-kill: killed KILL)", true},

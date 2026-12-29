@@ -301,7 +301,8 @@ func (s *Server) condition(h *store.Host, a *assignment) webState {
 		return webState{"paused", "idle", "Paused by the owner."}
 	case a.Release == nil:
 		return webState{"unassigned", "idle", "No profile assigned. Nothing runs."}
-	case st.Generation != a.desired(h.Suspended, s.updateFor(h)).Generation && st.Generation != a.desired(h.Suspended, hostUpdate{auto: h.AutoUpdate}).Generation:
+	case st.Generation != withRequests(a.desired(h.Suspended, s.updateFor(h)), h).Generation &&
+		st.Generation != withRequests(a.desired(h.Suspended, hostUpdate{auto: h.AutoUpdate}), h).Generation:
 		return webState{"updating", "busy", "Not yet running the latest configuration."}
 	}
 	return webState{"running", "good", "Running the latest configuration."}
@@ -881,6 +882,33 @@ func (s *Server) webSuspend(w http.ResponseWriter, r *http.Request, q *request) 
 		s.webFail(w, r, err)
 		return
 	}
+	s.hub.changed(q.host.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webAskGoroutines asks the machine's htc-zygote for the stacks of its
+// goroutines, in its log.
+func (s *Server) webAskGoroutines(w http.ResponseWriter, r *http.Request, q *request) {
+	s.webAskAgent(w, r, q, store.AskGoroutines)
+}
+
+// webAskRestart asks the machine to restart the htc-zygote program. Its
+// containers keep running, and nothing else on the machine restarts.
+func (s *Server) webAskRestart(w http.ResponseWriter, r *http.Request, q *request) {
+	s.webAskAgent(w, r, q, store.AskRestart)
+}
+
+func (s *Server) webAskAgent(w http.ResponseWriter, r *http.Request, q *request, what string) {
+	var in struct{}
+	if !webRead(w, r, &in) {
+		return
+	}
+	id, err := s.store.AskAgent(r.Context(), q.actor(), q.host.ID, what)
+	if err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.log.Info("asked a machine's htc-zygote", "what", what, "request", id, "host", q.host.ID, "by", q.session.Principal)
 	s.hub.changed(q.host.ID)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
