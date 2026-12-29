@@ -55,8 +55,15 @@ class Notifications(unittest.TestCase):
 
 
 class FakeState:
-    def __init__(self, name):
+    def __init__(self, name, servers="203.0.113.53"):
         self.name, self.gateways, self.tunnels, self.bare_default = name, [], [], False
+        self.servers, self.own_resolvers = servers, []
+
+    def reachable_resolvers(self):
+        return self.servers.split(",") if self.servers else []
+
+    def name_servers(self):
+        return f"name servers from /etc/resolv.conf: {self.servers or 'none'}"
 
     def __eq__(self, other):
         return isinstance(other, FakeState) and other.name == self.name
@@ -106,6 +113,28 @@ class Passes(unittest.TestCase):
         self.mocks["load"].assert_called_once()
         self.assertEqual(self.guard.listing, "loaded again")
         self.assertTrue(self.reported())
+
+    def test_the_name_servers_are_said_when_they_change(self):
+        self.mocks["listed"].return_value = "as loaded"
+        with mock.patch.object(guard, "say") as say:
+            self.assertTrue(self.guard.apply())
+            self.assertTrue(self.guard.apply())
+            self.mocks["State"].return_value = FakeState("b", servers="")
+            self.assertTrue(self.guard.apply())
+        said = [c.args[0] for c in say.call_args_list]
+        self.assertEqual(said, ["blocking 10.0.0.0/8; gateways none; point-to-point none; name servers from /etc/resolv.conf: 203.0.113.53",
+                                "rules loaded; blocking 10.0.0.0/8; gateways none; point-to-point none; "
+                                "name servers from /etc/resolv.conf: none"])
+        with open(self.report, encoding="utf-8") as f:
+            self.assertIn('NameServers = ""\nRefusedNameServers = ""\n', f.read())
+
+    def test_the_report_names_the_name_servers(self):
+        self.mocks["listed"].return_value = "as loaded"
+        self.mocks["State"].return_value = state = FakeState("a", servers="203.0.113.53,198.51.100.53")
+        state.own_resolvers = ["10.255.255.254"]
+        self.guard.apply()
+        with open(self.report, encoding="utf-8") as f:
+            self.assertIn('NameServers = "203.0.113.53,198.51.100.53"\nRefusedNameServers = "10.255.255.254"\n', f.read())
 
     def test_rules_that_cannot_be_loaded_again_withdraw_the_report(self):
         self.mocks["listed"].return_value = None

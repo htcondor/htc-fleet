@@ -63,7 +63,7 @@ NLM_F_REQUEST, NLM_F_DUMP, NLM_F_DUMP_INTR = 0x1, 0x300, 0x10
 RTM_NEWLINK, RTM_GETLINK, RTM_NEWADDR, RTM_GETADDR, RTM_NEWROUTE, RTM_GETROUTE = 16, 18, 20, 22, 24, 26
 IFA_ADDRESS, IFA_LOCAL = 1, 2
 RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_MULTIPATH = 1, 4, 5, 9
-RTN_UNICAST, RT_SCOPE_LINK = 1, 253
+RTN_UNICAST, RTN_LOCAL, RT_SCOPE_LINK = 1, 2, 253
 IFLA_IFNAME = 3
 IFF_LOOPBACK, IFF_POINTOPOINT = 0x8, 0x10
 # The interface names that the rules may name; a gateway on one named otherwise is no
@@ -366,11 +366,15 @@ def windows_host(now=None):
     return nets, usable
 
 
+def resolv_conf():
+    """The file that lists this machine's own name servers."""
+    path = "/run/systemd/resolve/resolv.conf"
+    return path if os.access(path, os.R_OK) else "/etc/resolv.conf"
+
+
 def resolvers(version=4):
     """This machine's own name servers, to which Docker sends the containers' lookups."""
-    path = "/run/systemd/resolve/resolv.conf"
-    if not os.access(path, os.R_OK):
-        path = "/etc/resolv.conf"
+    path = resolv_conf()
     found = set()
     try:
         with open(path, encoding="utf-8") as f:
@@ -398,7 +402,10 @@ class State:
         self.bare_default, self.tunnels, self.tunnelled = network.bare_default, network.tunnels, network.tunnelled
         self.multipath = network.multipath
         self.pool = sorted({ipaddress.ip_address(a) for a in pool})
-        self.resolvers = resolvers()
+        self.resolvers, self.resolv_conf = resolvers(), resolv_conf()
+        # A name server at an address of this machine is refused like the rest of it.
+        own = {r.destination.network_address for r in found_routes if r.kind == RTN_LOCAL}
+        self.own_resolvers = [a for a in self.resolvers if a in own]
         self.allow = networks(setting("ALLOW_NETS"))
         self.block = networks(setting("BLOCK_NETS"))
         if windows is not None:
@@ -422,6 +429,20 @@ class State:
         BLOCK_NETS, the networks this machine is on and the gateways."""
         nets = {ipaddress.ip_network(n) for n in PRIVATE} | set(self.block) | set(self.local)
         return sorted(nets | {ipaddress.ip_network(g) for g in self.refused_gateways})
+
+    def reachable_resolvers(self):
+        """The name servers that the containers may reach."""
+        return [a for a in self.resolvers if a not in self.own_resolvers]
+
+    def name_servers(self):
+        """The name servers that the containers may reach, and those refused, for people."""
+        text = f"name servers from {self.resolv_conf}: {elements(self.reachable_resolvers()) or 'none'}"
+        own = self.own_resolvers
+        if len(own) == 1:
+            text += f"; {own[0]} is refused, as it is this machine's own address"
+        elif own:
+            text += f"; {elements(own)} are refused, as they are this machine's own addresses"
+        return text
 
     def blocked(self):
         """Every network the rules keep the jobs from, those through point-to-point

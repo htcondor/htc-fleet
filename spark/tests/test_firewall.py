@@ -347,6 +347,37 @@ class Rules(unittest.TestCase):
             with mock.patch.object(firewall, "resolvers", return_value=[]):
                 firewall.State([], [], {}, (0, [], "the broker wss://x:99999 has no host or port"))
 
+    def test_the_name_servers_are_said(self):
+        state, _ = self.rules()
+        with mock.patch.object(state, "resolv_conf", "/etc/resolv.conf"):
+            self.assertEqual(state.name_servers(), "name servers from /etc/resolv.conf: 203.0.113.53")
+        with mock.patch.object(firewall, "resolvers", return_value=[]):
+            state = firewall.State([], [], {})
+        self.assertIn(": none", state.name_servers())
+
+    def test_a_name_server_at_this_machines_own_address_is_said_to_be_refused(self):
+        # WSL's DNS tunnel answers at an address on the loopback interface.
+        local = route("203.0.113.53", 32, kind=firewall.RTN_LOCAL, scope=254, oif=LO)
+        state, lines = self.rules(found=[local])
+        self.assertEqual(state.own_resolvers, [ipaddress.ip_address("203.0.113.53")])
+        self.assertEqual(state.reachable_resolvers(), [])
+        self.assertTrue(state.name_servers().endswith(": none; 203.0.113.53 is refused, as it is this machine's own address"),
+                        state.name_servers())
+        self.assertIn("ip daddr { 203.0.113.53 } meta l4proto { tcp, udp } th dport 53 accept", lines, "the rules stay as they were")
+        self.assertEqual(state, self.rules()[0])
+
+    def test_the_name_servers_come_from_systemds_list_if_it_can_be_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "resolv.conf")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("nameserver 127.0.0.53\nnameserver 10.255.255.254\nnameserver fe80::1\nnameserver bad\n")
+            with mock.patch.object(firewall, "resolv_conf", return_value=path):
+                self.assertEqual(firewall.resolvers(), [ipaddress.ip_address("10.255.255.254")])
+        with mock.patch.object(firewall.os, "access", return_value=False):
+            self.assertEqual(firewall.resolv_conf(), "/etc/resolv.conf")
+        with mock.patch.object(firewall.os, "access", return_value=True):
+            self.assertEqual(firewall.resolv_conf(), "/run/systemd/resolve/resolv.conf")
+
     def test_a_bad_setting_stops_the_rules(self):
         with self.assertRaises(ValueError):
             self.rules(BLOCK_NETS="26.0.0.0/8,nonsense")

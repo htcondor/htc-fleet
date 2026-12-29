@@ -210,7 +210,7 @@ class Guard:
                 loaded = ""
             self.report(state)
             news = (f"blocking {state.blocked()}; gateways {firewall.elements(state.gateways) or 'none'}; "
-                    f"point-to-point {', '.join(state.tunnels) or 'none'}")
+                    f"point-to-point {', '.join(state.tunnels) or 'none'}; {state.name_servers()}")
             if news != self.news:
                 say(loaded + news)
             if state.bare_default and not self.bare_default:
@@ -232,10 +232,13 @@ class Guard:
     def report(self, state):
         uptime = (cs.read("/proc/uptime") or "0").split()[0]
         gateways = ",".join(str(g) for g in state.gateways)
+        servers = ",".join(str(a) for a in state.reachable_resolvers())
+        refused = ",".join(str(a) for a in state.own_resolvers)
         for path in reversed(reports()):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path + ".new", "w", encoding="utf-8") as f:
-                f.write(f'Time = {uptime}\nBlockedNets = "{state.blocked()}"\nGateways = "{gateways}"\n')
+                f.write(f'Time = {uptime}\nBlockedNets = "{state.blocked()}"\nGateways = "{gateways}"\n'
+                        f'NameServers = "{servers}"\nRefusedNameServers = "{refused}"\n')
             os.replace(path + ".new", path)
 
     def run(self):

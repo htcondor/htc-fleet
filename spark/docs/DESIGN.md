@@ -164,7 +164,10 @@ gateway it has yet to add holds traffic back rather than letting it through.
 `guard` also follows nftables' notifications, and loads the rules again as soon
 as something else removes or changes them, as `nft flush ruleset` or a firewall
 service that starts again would. It writes its report only once the kernel lists
-the rules it loaded, and checks them every 5 seconds.
+the rules it loaded, and checks them every 5 seconds. When the rules change, its log
+names the host's name servers that the containers may reach, and those refused
+as the host's own addresses; its report lists them as `NameServers` and
+`RefusedNameServers`.
 
 In `chtc-spark-vpn`, `htc-ccb` runs in `ep` as one of HTCondor's daemons, from
 the start whatever `HTC_EP_JOB_NETWORK` says, and carries the cache's traffic and,
