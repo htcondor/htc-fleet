@@ -37,6 +37,6 @@ updates:
       npm: {update-types: [minor, patch]}
 
   - package-ecosystem: docker
-    directories: [/, /spark, /e2e]
+    directories: [/, /linux, /e2e]
     schedule: {interval: weekly}
     cooldown: {default-days: 7}

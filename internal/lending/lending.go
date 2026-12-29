@@ -8,9 +8,8 @@
 // past midnight into the next day. An empty value is every hour, and never
 // is none.
 //
-// spark/files/htc_ep.py and web/src/lib/hours.ts read the same syntax, with
-// the same messages; testdata/vectors.json holds the cases on which the three
-// agree.
+// web/src/lib/hours.ts reads the same syntax, with the same messages;
+// testdata/vectors.json holds the cases on which the two agree.
 package lending
 
 import (

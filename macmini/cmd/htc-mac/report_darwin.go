@@ -378,6 +378,8 @@ func judgeReport(c *config, ads []map[string]any, slotsErr error, relay string, 
 		r.blockedBy, r.reason = "fault", "HTCondor offers nothing of this Mac"
 	case relay != "":
 		r.blockedBy, r.reason = "fault", relay
+	case len(c.AllowedUsers) == 0:
+		r.blockedBy, r.reason = "fault", "no user's jobs may run here until HTC_MAC_ALLOWED_USERS lists somebody"
 	case !s.fresh:
 		r.blockedBy, r.reason = "unseen", "whether somebody uses this Mac cannot be seen"
 	case s.back && s.loggedIn && !c.WhileLoggedIn:

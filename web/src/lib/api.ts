@@ -354,8 +354,18 @@ export interface Machine extends MachineSummary {
   send_problem: string;
   isolation_problem: string;
   install_problem: string;
+  agent_problem: string;
+  // agent_requests are staff's requests of the machine's htc-zygote, for
+  // staff only: whether its htc-zygote knows them, and when each was asked,
+  // while the machine has yet to carry it out.
+  agent_requests?: { known: boolean; goroutines: string | null; restart: string | null };
   host_settings: HostSettings | null;
   held?: string;
+  // min_zygote is the oldest htc-zygote that the release of its profile runs
+  // with; zygote_command updates its htc-zygote when that is too old and the
+  // machine does not update itself.
+  min_zygote?: string;
+  zygote_command?: string;
   profiles?: string[];
   staff: boolean;
   // auto_update is set for a machine that can install new versions itself:
@@ -927,7 +937,7 @@ export interface BoardChart {
   series: BoardSeries[];
 }
 
-export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'problem' | 'off';
+export type ActivityState = 'working' | 'ready' | 'owner' | 'paused' | 'updating' | 'outdated' | 'problem' | 'off';
 export type ActivityPeriod = '24h' | '7d';
 
 // ActivityTotals add up what machines did. states are seconds. Bytes are left
@@ -983,6 +993,8 @@ export interface ActivityNow {
   state: ActivityState;
   why?: string;
   since?: string;
+  // reason is what the machine itself says of its state, if that is more.
+  reason?: string;
 }
 
 export interface MachineActivity {
@@ -1092,6 +1104,8 @@ export const api = {
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
   setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
   updateNow: (m: string) => call('POST', `/machines/${id(m)}/update-now`),
+  askGoroutines: (m: string) => call('POST', `/machines/${id(m)}/htc-zygote/goroutines`),
+  restartHTCZygote: (m: string) => call('POST', `/machines/${id(m)}/htc-zygote/restart`),
   previewProfile: (m: string, profile: string) => call<ProfileChange>('GET', `/machines/${id(m)}/profile?profile=${id(profile)}`),
   setProfile: (m: string, profile: string, remove: string[]) => call('POST', `/machines/${id(m)}/profile`, { profile, remove }),
   enrollment: (code: string) => call<Enrollment>('GET', `/enrollments/${id(code)}`),

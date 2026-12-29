@@ -18,8 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/htcondor/golang-htcondor/audit"
 
@@ -51,9 +53,18 @@ type Agent struct {
 	// agent starts again.
 	settings *api.Settings
 
+	exits chan Exit // the program is to end at once
+	// restarting is closed when staff asked for a restart of htc-zygote,
+	// for the reason in restartWhy.
+	restarting  chan struct{}
+	restartOnce sync.Once
+	restartWhy  string
+	// excused is set once this run has excused the next start from the trial
+	// of a release.
+	excused  atomic.Bool
 	kick     chan struct{} // makes the sync loop try now
 	changed  chan struct{} // the status is worth reporting
-	problems chan struct{} // DockerProblem, SendProblem or IsolationProblem came or went
+	problems chan struct{} // DockerProblem, SendProblem, IsolationProblem or AgentProblem came or went
 	enrolled sync.Mutex    // held during an interactive enrollment
 	panics   panics.Limiter
 
@@ -158,7 +169,7 @@ func open(cfg *Config, opts Options) (*Agent, error) {
 	hidden := &secrets{}
 	a := &Agent{
 		cfg: cfg, log: opts.Log, secrets: hidden, settings: cfg.Report(), metered: opts.metered,
-		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
+		exits: make(chan Exit, 1), restarting: make(chan struct{}), kick: make(chan struct{}, 1), changed: make(chan struct{}, 1), problems: make(chan struct{}, 1), updated: make(chan struct{}),
 	}
 	if a.metered == nil {
 		a.metered = cfg.defaultMetered()
@@ -238,6 +249,8 @@ func (a *Agent) build(opts Options) error {
 	}
 	a.engine.loadProfile = appArmor(filepath.Join(cfg.stateDir, "apparmor"))
 	a.engine.publish = a.publish
+	a.engine.dog.told = func() { notify(a.problems) }
+	a.engine.dog.restart = a.restartStuck
 	a.measure(a.log)
 	a.engine.iso.uptime = opts.Clock
 	switch {
@@ -260,6 +273,9 @@ func (a *Agent) build(opts Options) error {
 	}
 	if err := a.files.setLocaltime(); err != nil {
 		a.log.Warn("components cannot tell the machine's time zone", "error", err)
+	}
+	if err := a.files.setResolvers(); err != nil {
+		a.log.Warn("components cannot tell the machine's name servers", "error", err)
 	}
 	return a.files.setOwner(a.store.get().Paused)
 }
@@ -314,6 +330,7 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 	wg.Go(func() { a.keepUp(side, "judging an update", a.log, a.judgeUpdate) })
 	wg.Go(func() { a.keepUp(side, "measuring", a.log, a.sampler.run) })
 	wg.Go(func() { a.keepUp(side, "watching the network", a.log, a.watchMetered) })
+	wg.Go(func() { a.keepUp(side, "watching the name servers", a.log, a.watchResolvers) })
 	// Sending goes on while everything is being stopped.
 	sending, cancelSending := context.WithCancel(context.WithoutCancel(ctx))
 	sent := make(chan struct{})
@@ -322,11 +339,11 @@ func (a *Agent) Run(ctx context.Context, leave <-chan struct{}) {
 		// Its own log is not sent, so that it does not feed itself.
 		a.keepUp(sending, "sending", a.sender.log, a.sender.run)
 	}()
-	a.engine.run(ctx, leave)
+	a.engine.run(ctx, a.leaving(leave))
 	a.sampler.finish()
 	a.trail.record(auditAgentStopped, audit.AppEvent{Subject: "agent", Reason: a.whyStopped(ctx)})
 	a.logs.close()
-	if ctx.Err() != nil && !a.engine.replaced {
+	if ctx.Err() != nil && !a.engine.replaced && !a.engine.again {
 		// The components are gone, and so are their sockets.
 		a.engine.jobs.Close()
 		// Whoever comes next may be long in coming.
@@ -372,10 +389,18 @@ func (a *Agent) keepUp(ctx context.Context, what string, log *slog.Logger, f fun
 // that.
 func (a *Agent) Log() *slog.Logger { return a.log }
 
+// DumpGoroutines writes the stacks of all goroutines into the log, saying
+// why.
+func (a *Agent) DumpGoroutines(why string) { a.engine.dog.dump(slog.LevelInfo, why) }
+
 func (a *Agent) whyStopped(ctx context.Context) string {
 	switch {
+	case a.Restarting():
+		return a.restartWhy + "; containers keep running"
 	case a.engine.replaced:
 		return "to start a new version; containers keep running"
+	case a.engine.again:
+		return "to start again from where the program now is; containers keep running"
 	case ctx.Err() == nil:
 		return "to start again; containers keep running"
 	}
@@ -473,6 +498,7 @@ func (a *Agent) sync(ctx context.Context) {
 		if err := a.offline.contact(); err != nil {
 			a.log.Error("could not save the time of contact", "error", err)
 		}
+		a.carryOut(d)
 		a.accept(d, false)
 		if d != nil {
 			generation = d.Generation
@@ -793,8 +819,8 @@ func (a *Agent) pauseFromScreen(paused bool, uid int) error {
 	return err
 }
 
-// problemsEvery is how often DockerProblem or SendProblem coming or going
-// alone may bring a report. Either can come and go with each attempt.
+// problemsEvery is how often DockerProblem, SendProblem, IsolationProblem or
+// AgentProblem coming or going alone may bring a report. Either can come and go with each attempt.
 const problemsEvery = time.Minute
 
 // reportLoop sends the status when it changes, and every five minutes. The
@@ -859,15 +885,37 @@ func (a *Agent) nextReport(ctx context.Context, wait time.Duration, problemsAt *
 // status is the report to send now.
 func (a *Agent) status(machine api.Machine) api.Status {
 	a.mu.Lock()
-	st, docker, isolation := a.last.status, a.last.docker, a.last.isolation
+	st, docker, isolation, act := a.last.status, a.last.docker, a.last.isolation, a.last.activity
 	a.mu.Unlock()
 	st.Machine, st.Time = machine, time.Now().UTC()
 	if st.Components == nil {
 		st.Components = []api.ComponentStatus{}
 	}
 	st.DockerProblem, st.IsolationProblem, st.Settings = docker, isolation, a.settings
+	st.AgentProblem = a.engine.dog.trouble()
+	done := a.store.get().Requests
+	st.Requests = &done
 	st.AuditWaiting, st.LogsWaiting, st.SendProblem = a.sender.state()
+	st.Activity = activityNow(act)
 	return fitStatus(st)
+}
+
+// activityNow is what the machine does, as a report says it. It is nil if
+// that is not known lately.
+func activityNow(act Activity) *api.ActivityNow {
+	if act.State == "" || time.Since(act.at) >= sampleGap {
+		return nil
+	}
+	why := strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) {
+			return -1
+		}
+		return c
+	}, strings.ToValidUTF8(act.Why, ""))
+	if len(why) > api.MaxActivityWhy {
+		why = cut(why, api.MaxActivityWhy-len("...")) + "..."
+	}
+	return &api.ActivityNow{State: act.State, Why: why}
 }
 
 // fitStatus leaves the policy out of a report that would otherwise come near

@@ -20,7 +20,7 @@ The project is under development and has no release yet.
 |---|---|
 | [docs/fleetd.md](docs/fleetd.md) | Running the web service |
 | [docs/zygote.md](docs/zygote.md) | Adding a host, and what it lets the service do |
-| [spark/README.md](spark/README.md) | The release for a DGX Spark |
+| [linux/README.md](linux/README.md) | The Linux execution point, for a DGX Spark or any Linux machine with Docker |
 | [macmini/docs/DESIGN.md](macmini/docs/DESIGN.md) | Lab Macs |
 | [docs/releasing.md](docs/releasing.md) | Making a release |
 

@@ -33,6 +33,11 @@ jobs:
       - run: go mod tidy -diff
       - run: golangci-lint run ./...
       - run: golangci-lint run --build-tags e2e ./e2e/...
+      # sif2oci is a module of its own, which ./... leaves out.
+      - run: go mod tidy -diff
+        working-directory: sif2oci
+      - run: golangci-lint run ./...
+        working-directory: sif2oci
       - run: actionlint
       - run: .github/scripts/shellcheck.sh
 
@@ -58,6 +63,8 @@ jobs:
           check-latest: ${{ matrix.latest || false }}
           go-version-file: ${{ matrix.go-version-file }}
       - run: go test -race -count=1 -timeout 30m ./...
+      - run: go test -race -count=1 -timeout 30m ./...
+        working-directory: sif2oci
 
   web:
     name: Web interface
@@ -209,8 +216,8 @@ jobs:
           ip -4 -brief address
           sudo nft list ruleset || sudo iptables-save
 
-  spark:
-    name: Spark (${{ matrix.label || matrix.arch }})
+  linux:
+    name: Linux execution point (${{ matrix.label || matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -228,12 +235,10 @@ jobs:
         with:
           check-latest: true
           go-version-file: .go-version
-      - run: python3 -m unittest discover -v tests
-        working-directory: spark
       - run: tests/firewall.sh
-        working-directory: spark
+        working-directory: linux
       - run: tests/cache.sh
-        working-directory: spark
+        working-directory: linux
       - name: htc-zygote's isolation rules in the kernel
         run: |
           command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
@@ -250,7 +255,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: .github/scripts/get-ccb.sh "$ARCH" "$RUNNER_TEMP/ccb"
       - run: tests/e2e.sh
-        working-directory: spark
+        working-directory: linux
         env:
           STRICT: '1'
           CCB: ${{ runner.temp }}/ccb
@@ -277,6 +282,7 @@ jobs:
         run: |
           go list -f '{{.Dir}}' ./... | grep -v /macmini/ | xargs golangci-lint run
           golangci-lint run --build-tags e2e ./e2e/mac
+          (cd sif2oci && golangci-lint run ./...)
       - name: Build the Mac app, and run its checks
         working-directory: macmini/app
         run: |
@@ -316,7 +322,7 @@ jobs:
   ok:
     name: OK
     if: always()
-    needs: [lint, test, web, packages, browser, host, spark, mac]
+    needs: [lint, test, web, packages, browser, host, linux, mac]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

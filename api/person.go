@@ -89,6 +89,8 @@ type MachineDetail struct {
 	IsolationProblem string `json:"isolation_problem,omitempty"`
 	// InstallProblem: htc-zygote is not installed as this version needs.
 	InstallProblem string `json:"install_problem,omitempty"`
+	// AgentProblem: htc-zygote's own engine is stuck.
+	AgentProblem string `json:"agent_problem,omitempty"`
 	// ClockOff is how many seconds the machine's clock is off, if far.
 	ClockOff int `json:"clock_off,omitempty"`
 	// SendsLogs is nil until the machine has reported.

@@ -218,10 +218,27 @@ type Desired struct {
 	// that one of its own release keys signed, keeps them, and never lets
 	// them sign an update. A host from before them ignores them.
 	Endorsements []*release.Envelope `json:"endorsements,omitempty"`
+
+	// DumpGoroutines and RestartHTCZygote are staff's requests of
+	// htc-zygote itself, each by an ID; empty for none. The host carries out
+	// each once and says so in Status.Requests. DumpGoroutines has the agent
+	// write the stacks of its goroutines into its log. RestartHTCZygote ends
+	// the htc-zygote program, for systemd or launchd to start it again:
+	// containers keep running, and nothing else on the machine is
+	// restarted. A host from before them ignores them.
+	DumpGoroutines   string `json:"dump_goroutines,omitempty"`
+	RestartHTCZygote string `json:"restart_htc_zygote,omitempty"`
+}
+
+// RequestsDone are the IDs of the last of staff's requests in Desired that a
+// host carried out.
+type RequestsDone struct {
+	DumpGoroutines   string `json:"dump_goroutines,omitempty"`
+	RestartHTCZygote string `json:"restart_htc_zygote,omitempty"`
 }
 
 // Status is a host's report, sent on every change and at least every five
-// minutes. DockerProblem, SendProblem or IsolationProblem coming or going is sent at most once
+// minutes. DockerProblem, SendProblem, IsolationProblem or AgentProblem coming or going is sent at most once
 // a minute; a change of their text, and the counts of what waits to be sent,
 // go with the next report.
 type Status struct {
@@ -247,8 +264,14 @@ type Status struct {
 	// InstallProblem is what is wrong with how htc-zygote is installed. A
 	// host from before it sends it as UpdateError, while it runs the update.
 	InstallProblem string `json:"install_problem,omitempty"`
-	AuditWaiting   int64  `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
-	LogsWaiting    int64  `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
+	// AgentProblem is set while htc-zygote's own engine is stuck. A host from
+	// before it sends none.
+	AgentProblem string `json:"agent_problem,omitempty"`
+	// Requests says which of staff's requests in Desired the host carried
+	// out. A host from before them sends none; every later one sends it.
+	Requests     *RequestsDone `json:"requests,omitempty"`
+	AuditWaiting int64         `json:"audit_waiting,omitempty"` // records of the audit trail that the service lacks
+	LogsWaiting  int64         `json:"logs_waiting,omitempty"`  // lines of logs that wait to be sent
 
 	// Updated is the last package of an update that the host installed
 	// itself. Others send none.
@@ -268,7 +291,24 @@ type Status struct {
 	// host from before them sends none. Some of those run a release with
 	// report and some refuse it; the service sends one to neither.
 	ReleaseFeatures []string `json:"release_features,omitempty"`
+
+	// Activity is what the machine does at the moment, with the reason that
+	// the release gives. A change of it alone brings no report; it goes with
+	// the next one. An older host sends none.
+	Activity *ActivityNow `json:"activity,omitempty"`
 }
+
+// ActivityNow is what a machine does at the moment.
+type ActivityNow struct {
+	State string `json:"state"` // one of ActivityStates
+	// Why is for people, in a line of at most MaxActivityWhy bytes without
+	// control characters. It may say more than ActivityInterval.Why, and
+	// change from one minute to the next.
+	Why string `json:"why,omitempty"`
+}
+
+// MaxActivityWhy is the most bytes of ActivityNow.Why.
+const MaxActivityWhy = 500
 
 // Settings are where a host's settings come from, and what it allows. None of
 // it is secret.

@@ -66,6 +66,9 @@ type collector struct {
 type ownLine struct {
 	at   time.Time
 	text string
+	// done, if set, makes this no line: it is closed once every line before
+	// it is kept.
+	done chan struct{}
 }
 
 type follower struct {
@@ -172,7 +175,7 @@ func (c *collector) close() {
 
 // Write takes one record of this program's own log. It does not wait.
 func (c *collector) Write(p []byte) (int, error) {
-	line := ownLine{time.Now(), string(bytes.TrimRight(p, "\n"))}
+	line := ownLine{at: time.Now(), text: string(bytes.TrimRight(p, "\n"))}
 	select {
 	case c.own <- line:
 	default:
@@ -189,7 +192,7 @@ func (c *collector) keepOwn() {
 	for {
 		select {
 		case line := <-c.own:
-			c.take(agentSource, "", docker.LogLine{Time: line.at, Text: line.text})
+			c.keep(line)
 		case <-tick.C:
 			c.tidy()
 			if lost := c.ownLost.Swap(0); lost > 0 {
@@ -200,12 +203,39 @@ func (c *collector) keepOwn() {
 			for {
 				select {
 				case line := <-c.own:
-					c.take(agentSource, "", docker.LogLine{Time: line.at, Text: line.text})
+					c.keep(line)
 				default:
 					return
 				}
 			}
 		}
+	}
+}
+
+// keep stores one of this program's own lines.
+func (c *collector) keep(line ownLine) {
+	if line.done != nil {
+		close(line.done)
+		return
+	}
+	c.take(agentSource, "", docker.LogLine{Time: line.at, Text: line.text})
+}
+
+// sync waits until the lines that this program wrote so far are kept, or
+// until ctx ends.
+func (c *collector) sync(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case c.own <- ownLine{done: done}:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 

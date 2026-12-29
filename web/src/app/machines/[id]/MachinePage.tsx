@@ -3,12 +3,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { AgentRequests } from '@/components/AgentRequests';
 import { AgentUpdates } from '@/components/AgentUpdates';
 import { AgentUpgrade } from '@/components/AgentUpgrade';
 import { AuditLog } from '@/components/AuditLog';
 import { AutoUpdate } from '@/components/AutoUpdate';
 import { ComponentStatuses, running } from '@/components/ComponentStatuses';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { CopyLine } from '@/components/CopyLine';
 import { DataTable } from '@/components/DataTable';
 import { HostProblems } from '@/components/HostProblems';
 import { HostSettings } from '@/components/HostSettings';
@@ -22,7 +24,8 @@ import { SettingsForm, type Changes as NewValues } from '@/components/SettingsFo
 import { MachineSponsors } from '@/components/Sponsors';
 import { WindowsReports } from '@/components/WindowsReports';
 import { AgentVersion, Ago, ErrorText, Facts, Loaded, Notice, Page, NowBadge, Section, SignedElsewhere, StaffOnly } from '@/components/ui';
-import { api, type Machine } from '@/lib/api';
+import { nowState, sentence } from '@/lib/activity';
+import { api, type ActivityNow, type Machine, type State } from '@/lib/api';
 import { count, dateTime, memory, shortKey } from '@/lib/format';
 import { useChange, useSession } from '@/lib/hooks';
 import type { Column } from '@/lib/table';
@@ -36,10 +39,21 @@ export function MachinePage() {
   return (
     <Page
       title={machine.data?.label ?? 'Machine'}
-      actions={machine.data && <NowBadge now={activity.data?.now} state={machine.data.state} own={!machine.data.staff} />}
+      actions={machine.data && <Now now={activity.data?.now} state={machine.data.state} own={!machine.data.staff} />}
     >
       <Loaded query={machine}>{(m) => <Details machine={m} />}</Loaded>
     </Page>
+  );
+}
+
+// Now is what the machine does now, and why, as the machine itself says.
+function Now({ now, state, own }: { now?: ActivityNow; state: State; own: boolean }) {
+  const reason = nowState(now, state, own) && now?.reason;
+  return (
+    <div className="flex max-w-md flex-col items-start gap-1 sm:items-end sm:text-right">
+      <NowBadge now={now} state={state} own={own} />
+      {reason && <p className="text-[0.8125rem] wrap-anywhere text-muted">{sentence(reason)}</p>}
+    </div>
   );
 }
 
@@ -67,6 +81,11 @@ function Details({ machine: m }: { machine: Machine }) {
       />
       <Notice tone={m.state.tone}>
         <p className="break-words">{m.state.text}</p>
+        {m.zygote_command && (
+          <div className="mt-2">
+            <CopyLine text={m.zygote_command} />
+          </div>
+        )}
         {m.suspended && m.state.key !== 'suspended' && <p>Suspended by staff.</p>}
         {m.paused && m.state.key !== 'paused' && <p>Paused by the owner.</p>}
         {m.clock_off !== 0 && <p>Its clock is off by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get pool tokens until the clock is fixed.</p>}
@@ -88,6 +107,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Running', m.running || 'nothing'],
             ['Held', m.held],
             ['htc-zygote', <AgentVersion key="v" agent={m.agent} />],
+            ['Release needs', m.min_zygote && `htc-zygote ${m.min_zygote} or later`],
             ['Updates', m.agent.text && <AgentUpdates key="updates" machine={m} />],
             ['Update error', m.agent.error],
             ['Last contact', <Ago key="seen" at={m.seen_at} />],
@@ -97,6 +117,7 @@ function Details({ machine: m }: { machine: Machine }) {
         {!revoked && <AgentUpgrade machine={m} />}
         <ComponentStatuses components={m.components} />
         {m.staff && !revoked && !awaiting && <Suspend machine={m} />}
+        {m.staff && !revoked && !awaiting && m.agent_requests && <AgentRequests machine={m} requests={m.agent_requests} />}
       </Section>
 
       {!revoked && (

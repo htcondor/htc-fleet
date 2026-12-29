@@ -294,7 +294,10 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	s.logEvents(r.Context(), q.host, st.Machine.Hostname, happened)
-	if allowChanged || q.host.Machine.Host != st.Machine.Host {
+	if h, err := s.store.Host(r.Context(), q.host.ID); err == nil {
+		s.noteOutdated(h)
+	}
+	if allowChanged || q.host.Machine.Host != st.Machine.Host || requestsDone(q.host, st.Requests) {
 		s.hub.changed(q.host.ID) // what it should run may differ now
 	}
 	if st.UpdateError != "" {
@@ -302,6 +305,13 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	s.advertiseSoon()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// requestsDone says whether a host carried out one of staff's requests that
+// it was sent, which the service now leaves out.
+func requestsDone(h *store.Host, done *api.RequestsDone) bool {
+	return done != nil && (h.Goroutines.ID != "" && done.DumpGoroutines == h.Goroutines.ID ||
+		h.Restart.ID != "" && done.RestartHTCZygote == h.Restart.ID)
 }
 
 // allowOf is the policy that a host reported, and where it is.

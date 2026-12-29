@@ -37,9 +37,13 @@ type Platform interface {
 	Prepare(ctx context.Context, s *wsl.Settings, step func(string)) (vmStale bool, err error)
 	// Link starts the link. It ends when ctx ends.
 	Link(ctx context.Context) (Conn, error)
-	// Restart stops the distribution, or the whole virtual machine when
-	// vm is true, so that it starts again with its new settings.
-	Restart(ctx context.Context, vm bool) error
+	// Restart stops the distribution, and WSL's virtual machine too when vm
+	// is true, so that it starts again with its new settings. It says
+	// whether it knows that the virtual machine stopped.
+	Restart(ctx context.Context, vm bool) (vmStopped bool, err error)
+	// VMCurrent records that WSL's virtual machine has restarted since its
+	// settings changed.
+	VMCurrent() error
 	// Places are where the settings are.
 	Places() wsl.Places
 	// Owner is who uses the PC now.
@@ -70,13 +74,14 @@ type Timing struct {
 	Silent      time.Duration // a link that says nothing for this long is ended
 	DistressAt  time.Duration // how long the link must be down before fleetd hears of it
 	DistressGap time.Duration // the least time between two reports to fleetd
+	Busy        time.Duration // how long a restart waits for Run before saying that it is busy
 }
 
 // DefaultTiming is the service's.
 var DefaultTiming = Timing{
 	Report: 5 * time.Second, Reload: 30 * time.Second,
 	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute, Silent: 5 * time.Minute,
-	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour,
+	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second,
 }
 
 // Service is the htc-wsl service.
@@ -99,6 +104,7 @@ type Service struct {
 	step      string // what the service does while the distribution does not run
 	downSince time.Time
 	heard     time.Time // when a link last said something
+	reported  time.Time // when a link last said whether jobs run
 	reason    string    // why the owner counts as here, as last logged
 	known     bool      // whether reason is known yet
 	gpu       wsl.GPU   // the owner's use of the GPU, as last reported
@@ -108,14 +114,32 @@ type Service struct {
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
 
-	leave   chan leaveRequest // Uninstall, to Run
-	leaving *leaveRequest     // what ended the link; Run's alone
+	leave   chan leaveRequest   // Uninstall, to Run
+	leaving *leaveRequest       // what ended the link; Run's alone
+	restart chan restartRequest // "htc-wsl restart", to Run
 }
 
 // leaveRequest is an Uninstall waiting for Run.
 type leaveRequest struct {
 	line func(string)
 	done chan error
+}
+
+// restartRequest is an "htc-wsl restart" waiting for Run.
+type restartRequest struct {
+	ctx     context.Context // the client's; Run drops the request once it ends
+	vm      bool            // WSL's virtual machine too
+	force   bool            // even while jobs run, or while that is not known
+	by      string          // who asked
+	started chan struct{}   // closed when the restart begins
+	done    chan restartResult
+}
+
+// restartResult is what came of a restartRequest.
+type restartResult struct {
+	err       error // why the distribution was not restarted
+	vmStopped bool  // WSL's virtual machine is known to have stopped
+	failed    error // why the service's last try to run the distribution failed, before the restart
 }
 
 // maxBacklog is how many log lines wait for the link.
@@ -150,7 +174,8 @@ func (c *linkConn) send(r *wsl.Report) error {
 // New makes the service.
 func New(p Platform, logger *log.Logger) *Service {
 	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
-		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest)}
+		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest),
+		restart: make(chan restartRequest)}
 }
 
 // Poke has the service send the owner's and the host's reports now, for
@@ -169,14 +194,30 @@ func (s *Service) logf(format string, args ...any) {
 	s.mu.Lock()
 	c := s.conn
 	if c == nil {
-		s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
-		if len(s.backlog) > maxBacklog {
-			s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
-		}
+		s.keep(line)
 	}
 	s.mu.Unlock()
 	if c != nil {
 		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	}
+}
+
+// logNext logs a line, and passes it on to the distribution's log when the
+// link next starts: the distribution's log goes with a restart, which may
+// come before htc-zygote reads it.
+func (s *Service) logNext(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	s.Log.Print(line)
+	s.mu.Lock()
+	s.keep(line)
+	s.mu.Unlock()
+}
+
+// keep keeps a line for the next link. s.mu is held.
+func (s *Service) keep(line string) {
+	s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
+	if len(s.backlog) > maxBacklog {
+		s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
 	}
 }
 
@@ -226,10 +267,12 @@ func (s *Service) Run(ctx context.Context) {
 			wait = s.Timing.Backoff
 		}
 		s.P.KeepAwake(false)
+		var failed error
 		if !errors.Is(err, errRestarted) {
 			if err == nil {
 				err = errors.New("the link ended")
 			}
+			failed = err
 			var adv advised
 			s.mu.Lock()
 			s.lastErr = err.Error()
@@ -248,15 +291,23 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		s.setStep("trying again at " + time.Now().Add(wait).Format("15:04:05"))
 		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case req := <-s.leave:
-			t.Stop()
-			s.removed(ctx, req)
-			return
-		case <-t.C:
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case req := <-s.leave:
+				t.Stop()
+				s.removed(ctx, req)
+				return
+			case req := <-s.restart:
+				if s.forceRestart(ctx, req, nil, failed) {
+					t.Stop()
+					waiting = false
+				}
+			case <-t.C:
+				waiting = false
+			}
 		}
 		wait = min(wait*2, s.Timing.MaxBackoff)
 	}
@@ -277,10 +328,15 @@ func (s *Service) removed(ctx context.Context, req leaveRequest) {
 			s.logf("the distribution is removed")
 		}
 		req.done <- err
-		select {
-		case <-ctx.Done():
-			return
-		case req = <-s.leave:
+		for again := false; !again; {
+			select {
+			case <-ctx.Done():
+				return
+			case req = <-s.leave:
+				again = true
+			case r := <-s.restart:
+				r.done <- restartResult{err: errors.New("the distribution was removed, for the uninstall")}
+			}
 		}
 	}
 }
@@ -394,7 +450,7 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 	}
 	c := &linkConn{conn: conn}
 	s.mu.Lock()
-	s.conn, s.state = c, linkState{}
+	s.conn, s.state, s.step, s.lastErr, s.advice = c, linkState{}, "", "", ""
 	s.mu.Unlock()
 	defer s.down(c)
 
@@ -462,14 +518,20 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 			return errors.Join(errLeaving, s.end(conn, cancel, readErr, nil))
 		case <-report.C:
 		case <-s.poke:
+		case req := <-s.restart:
+			if s.forceRestart(ctx, req, c, nil) {
+				return errors.Join(errRestarted, s.end(conn, cancel, readErr, nil))
+			}
 		case st := <-states:
-			if s.onState(lctx, settings, st) {
+			if s.onState(lctx, c, settings, st) {
 				// What the link still says is about the distribution that was
 				// stopped.
 				return errors.Join(errRestarted, s.end(conn, cancel, readErr, nil))
 			}
 		case <-reload.C:
+			s.setStep("reading the settings again")
 			ns, nf, err := s.load(ctx)
+			s.setStep("")
 			if err != nil {
 				s.logf("keeping the settings in use: %v", err)
 				continue
@@ -513,9 +575,8 @@ func (s *Service) reports(settings *wsl.Settings) []*wsl.Report {
 // onState acts on the link's state: Windows stays awake while jobs run, and
 // the distribution starts again, once none runs, when its settings changed. It
 // says whether it stopped the distribution.
-func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkState) bool {
+func (s *Service) onState(ctx context.Context, c *linkConn, settings *wsl.Settings, st linkState) bool {
 	s.mu.Lock()
-	s.state = st
 	vmStale := s.vmStale
 	s.mu.Unlock()
 	s.P.KeepAwake(settings.KeepAwake && st.jobs > 0)
@@ -527,14 +588,114 @@ func (s *Service) onState(ctx context.Context, settings *wsl.Settings, st linkSt
 		what = "WSL's virtual machine"
 	}
 	s.logf("restarting %s for its new settings", what)
-	if err := s.P.Restart(ctx, vmStale); err != nil {
+	s.setStep("restarting " + what + " for its new settings")
+	s.detach(c)
+	if _, err := s.P.Restart(ctx, vmStale); err != nil {
+		s.reattach(c)
+		s.setStep("")
 		s.logf("restarting %s: %v", what, err)
 		return false
+	}
+	if vmStale {
+		// WSL stops the idle machine, which the service cannot see.
+		if err := s.P.VMCurrent(); err != nil {
+			s.logf("%v", err)
+		}
 	}
 	s.mu.Lock()
 	s.vmStale = s.vmStale && !vmStale
 	s.mu.Unlock()
 	return true
+}
+
+// forceRestart restarts the distribution, and WSL's virtual machine if
+// asked, for "htc-wsl restart", and says whether it did. c is the running
+// link, if any; failed is why the last link failed, if it did.
+func (s *Service) forceRestart(ctx context.Context, req restartRequest, c *linkConn, failed error) bool {
+	if err := req.ctx.Err(); err != nil {
+		req.done <- restartResult{err: err}
+		return false
+	}
+	// What runs may have changed while the request waited.
+	if refusal := s.jobsRefusal(); refusal != "" && !req.force {
+		req.done <- restartResult{err: errors.New(refusal)}
+		return false
+	}
+	close(req.started)
+	what := "the distribution"
+	if req.vm {
+		what = "the distribution and WSL's virtual machine"
+	}
+	s.setStep("restarting " + what + ", as " + req.by + " asked")
+	// The line waits for the next boot of the distribution, whose log the
+	// restart empties.
+	s.logNext("restarting %s: asked by %s", what, req.by)
+	s.detach(c)
+	vmStopped, err := s.P.Restart(ctx, req.vm)
+	if err != nil {
+		s.reattach(c)
+		s.logf("restarting %s: %v", what, err)
+		req.done <- restartResult{err: fmt.Errorf("restarting %s: %w", what, err)}
+		return false
+	}
+	if vmStopped {
+		if verr := s.P.VMCurrent(); verr != nil {
+			s.logf("%v", verr)
+		}
+		s.mu.Lock()
+		s.vmStale = false
+		s.mu.Unlock()
+	}
+	req.done <- restartResult{vmStopped: vmStopped, failed: failed}
+	return true
+}
+
+// jobsRefusal is why "htc-wsl restart" without -force may not restart the
+// distribution now, or empty.
+func (s *Service) jobsRefusal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.conn != nil && s.state.known && s.state.jobs == 0:
+		return ""
+	case s.conn != nil && s.state.known:
+		return fmt.Sprintf("Jobs are running (%d), and a restart stops them. To restart anyway: htc-wsl restart -force", s.state.jobs)
+	}
+	since := "the service started"
+	if !s.reported.IsZero() {
+		since = s.reported.Format("2006-01-02 15:04:05")
+	}
+	return "Whether jobs are running is not known: the distribution has not said since " + since +
+		". A restart stops any that run. To restart anyway: htc-wsl restart -force"
+}
+
+// detach stops using the link c, if any, whose distribution is stopping:
+// status says that it does not run, and log lines wait for the next link.
+func (s *Service) detach(c *linkConn) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.conn == c {
+		s.conn = nil
+	}
+	s.mu.Unlock()
+}
+
+// reattach uses the link c again, if any, when its distribution did not
+// stop, and sends it the lines that waited.
+func (s *Service) reattach(c *linkConn) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	s.conn = c
+	backlog := s.backlog
+	s.backlog = nil
+	s.mu.Unlock()
+	for _, line := range backlog {
+		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	}
 }
 
 // end closes the link and waits for it.
@@ -592,6 +753,9 @@ func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) 
 			v, ok := r.Get("WslConfCurrent")
 			st.wslConfCurrent = !ok || v == "true"
 			st.problem, _ = r.Get("Problem")
+			s.mu.Lock()
+			s.state, s.reported = st, time.Now()
+			s.mu.Unlock()
 			select {
 			case <-states:
 			default:

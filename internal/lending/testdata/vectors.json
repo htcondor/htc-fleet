@@ -1,5 +1,5 @@
 {
-  "about": "Values of HTC_EP_LENDING_HOURS and what each reader makes of them: the minutes of the week lent, as [start, end) from Monday 00:00, or the error. internal/lending, spark/files/htc_ep.py and web/src/lib/hours.ts are tested against these.",
+  "about": "Values of HTC_EP_LENDING_HOURS and what each reader makes of them: the minutes of the week lent, as [start, end) from Monday 00:00, or the error. internal/lending and web/src/lib/hours.ts are tested against these.",
   "cases": [
     {"text": "", "spans": [[0, 10080]]},
     {"text": "   ", "spans": [[0, 10080]]},

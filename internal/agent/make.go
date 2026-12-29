@@ -39,10 +39,14 @@ type shared struct {
 	ownerMu sync.Mutex // RUN/host/owner
 	paused  bool
 	metered bool
+
+	resolvConfs [2]string // where Docker finds the machine's name servers
+	resolversMu sync.Mutex
+	resolvers   []byte // what RUN/host/resolv.conf was last written with, if it was
 }
 
 func openShared(cfg *Config) (*shared, error) {
-	r := &shared{run: cfg.runDir, state: cfg.stateDir, localtime: "/etc/localtime"}
+	r := &shared{run: cfg.runDir, state: cfg.stateDir, localtime: "/etc/localtime", resolvConfs: resolvConfs}
 	return r, errors.Join(
 		makeDir(r.run, 0o755),
 		makeDir(filepath.Join(r.run, "host"), 0o755),

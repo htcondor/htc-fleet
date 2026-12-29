@@ -2,17 +2,20 @@
 # Makes the seed disk of a VM that joins a fleet: cloud-init's NoCloud data,
 # the boot script and the host key, on an ISO 9660 image labelled cidata.
 #
-#   make-seed.sh -s https://fleet.example.org -k host.key -n fleet-vm-1 -o seed.img
+#   make-seed.sh -s https://fleet.example.org -k host.key -n fleet-vm-1 [-l HOURS] -o seed.img
+#
+# With -l, the VM powers itself off HOURS after it boots.
 #
 # The image holds the host key: keep it as secret as the key.
 set -eu
-usage() { echo "usage: $0 -s SERVICE_URL -k HOST_KEY -n NAME -o SEED_IMAGE" >&2; exit 2; }
-service='' key='' name='' out=''
-while getopts s:k:n:o: opt; do
+usage() { echo "usage: $0 -s SERVICE_URL -k HOST_KEY -n NAME [-l HOURS] -o SEED_IMAGE" >&2; exit 2; }
+service='' key='' name='' out='' hours=''
+while getopts s:k:n:l:o: opt; do
 	case $opt in
 	s) service=$OPTARG ;;
 	k) key=$OPTARG ;;
 	n) name=$OPTARG ;;
+	l) hours=$OPTARG ;;
 	o) out=$OPTARG ;;
 	*) usage ;;
 	esac
@@ -28,6 +31,10 @@ esac
 case $name in
 *[!A-Za-z0-9-]* | -*) echo "$0: the name may have only letters, digits and hyphens" >&2; exit 2 ;;
 esac
+case $hours in
+'') ;;
+0* | *[!0-9]*) echo "$0: the lifetime must be a whole number of hours" >&2; exit 2 ;;
+esac
 [ -r "$key" ] || { echo "$0: cannot read $key" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,7 +43,7 @@ trap 'rm -rf "$dir"' EXIT
 chmod 0700 "$dir"
 printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$dir/meta-data"
 cp "$here/user-data" "$dir/user-data"
-sed "s|@SERVICE@|${service%/}|" "$here/boot.sh.in" >"$dir/boot.sh"
+sed -e "s|@SERVICE@|${service%/}|" -e "s|@HOURS@|$hours|" "$here/boot.sh.in" >"$dir/boot.sh"
 (umask 077 && cp "$key" "$dir/host.key")
 
 umask 077

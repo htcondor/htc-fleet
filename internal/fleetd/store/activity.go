@@ -32,7 +32,23 @@ type ActivityLimits struct {
 	// of, so that what owners read of whole days stays. With none, any
 	// within Keep.
 	Late time.Duration
+	// Outdated keeps the time that the machine says is a problem as
+	// ActivityOutdated: its htc-zygote is too old for the release it runs.
+	Outdated bool
 }
+
+// ActivityOutdated is the state that time a machine says is a problem is
+// kept as while its htc-zygote is too old for the release it runs. Machines
+// do not send it.
+const ActivityOutdated = "outdated"
+
+// activityStates are the states that are kept, in the order in which they
+// win: api.ActivityStates, with ActivityOutdated after the problem that it
+// replaces.
+var activityStates = func() []string {
+	at := slices.Index(api.ActivityStates, api.ActivityProblem) + 1
+	return slices.Insert(slices.Clone(api.ActivityStates), at, ActivityOutdated)
+}()
 
 // intervalBytes is about what an interval takes up.
 const intervalBytes = 120
@@ -73,30 +89,31 @@ const (
 )
 
 // The columns of activity_hourly and activity_daily that add up: the states
-// in the order of api.ActivityStates, then the counts.
+// in the order of activityStates, then the counts.
 var (
 	stateColumns = map[string]string{
 		api.ActivityWorking: "working_ms", api.ActivityPaused: "paused_ms", api.ActivityProblem: "problem_ms",
 		api.ActivityUpdating: "updating_ms", api.ActivityOwner: "owner_ms", api.ActivityReady: "ready_ms",
+		ActivityOutdated: "outdated_ms",
 	}
 	countColumns = []string{"cpu_core_s", "gpu_s", "jobs_done", "jobs_cut", "bytes_in", "bytes_out"}
 	sumColumns   = func() []string {
 		var out []string
-		for _, s := range api.ActivityStates {
+		for _, s := range activityStates {
 			out = append(out, stateColumns[s])
 		}
 		return append(out, countColumns...)
 	}()
 	stateIndex = func() map[string]int {
 		out := map[string]int{}
-		for i, s := range api.ActivityStates {
+		for i, s := range activityStates {
 			out[s] = i
 		}
 		return out
 	}()
 )
 
-const nStates, nCounts = 6, 6
+const nStates, nCounts = 7, 6
 
 // sums are the values of sumColumns.
 type sums [nStates + nCounts]int64
@@ -133,7 +150,7 @@ func CheckActivity(records []api.ActivityRecord, now time.Time) error {
 			return bad(i, "has more than %d jobs", api.MaxActivityJobs)
 		case r.Interval != nil:
 			iv := r.Interval
-			if stateColumns[iv.State] == "" {
+			if !slices.Contains(api.ActivityStates, iv.State) {
 				return bad(i, "%.20q is not a state", iv.State)
 			}
 			if !iv.Start.Before(iv.End) || iv.End.After(late) {
@@ -235,6 +252,9 @@ func (s *Store) takeActivity(ctx context.Context, id, stream string, first int64
 			if r.Interval != nil {
 				iv := *r.Interval
 				iv.Why = clean(iv.Why, maxWhy)
+				if lim.Outdated && iv.State == api.ActivityProblem {
+					iv.State = ActivityOutdated
+				}
 				n, err := a.interval(ctx, iv, from, to)
 				if err != nil {
 					return err

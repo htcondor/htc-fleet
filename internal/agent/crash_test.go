@@ -261,6 +261,7 @@ func TestWhyStopJobs(t *testing.T) {
 		{"success", "exited", "0", "", false},
 		{"", "", "", "htc-zygote stop-jobs was run", true},
 		{"exit-code", "exited", "2", "htc-zygote ended without exiting cleanly (exit-code: exited 2)", true},
+		{"exit-code", "exited", "70", "", false}, // the agent restarts itself
 		{"signal", "killed", "KILL", "htc-zygote ended without exiting cleanly (signal: killed KILL)", true},
 		{"timeout", "", "", "htc-zygote ended without exiting cleanly (timeout)", true},
 		{"oom-kill", "killed", "KILL", "htc-zygote ended without exiting cleanly (oom-kill: killed KILL)", true},
@@ -714,6 +715,50 @@ func TestStartingOnTrialOnAMac(t *testing.T) {
 		start(false) // an end that is not on trial counts
 		if r, err := readRuns(m.cfg); err != nil || len(r.Unclean) != 2 {
 			t.Errorf("%+v, %v", r, err)
+		}
+	})
+}
+
+// A run that is to start again, from where the program moved, returns before
+// it begins anything and leaves the components and their jobs running, as an
+// update does. It does not count as a crash, and the next run adopts them.
+func TestStartAgainLeavesTheComponents(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		w.leave()
+		<-w.gone
+		w.agent.HandOffDocker(time.Second)
+		w.stop()
+		w.docker.mu.Lock()
+		before := len(w.docker.log)
+		w.docker.mu.Unlock()
+
+		w.again = true
+		w.start(0)
+		select {
+		case <-w.gone:
+		case <-time.After(time.Minute):
+			t.Fatal("the run did not return")
+		}
+		if !w.agent.Replaced() {
+			t.Error("not replaced")
+		}
+		w.agent.HandOffDocker(time.Second)
+		w.stop()
+		w.again = false
+		w.docker.mu.Lock()
+		if after := w.docker.log[before:]; len(after) != 0 {
+			t.Errorf("Docker was asked to %v", after)
+		}
+		w.docker.mu.Unlock()
+		w.uncounted()
+
+		w.start(0)
+		time.Sleep(time.Minute)
+		w.uncounted()
+		if !w.runs("ep", "1") {
+			t.Error("the next run did not keep the ep")
 		}
 	})
 }

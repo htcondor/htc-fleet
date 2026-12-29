@@ -4,19 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/htcondor/htc-fleet/internal/nets"
 )
 
 // ReadNetwork lists the IPv4 and IPv6 routes of every table, the
-// interfaces' names and flags, and the far ends of their point-to-point
+// interfaces' names, flags and kinds, and the far ends of their point-to-point
 // addresses, as the kernel has them now, in the network namespace
-// NetNS (zero: the caller's), and works out what the rules need of them. A
+// NetNS (zero: the caller's), with the routes it chooses for the internet,
+// and works out what the rules need of them. A
 // route over a nexthop object (RTA_NH_ID), without nexthop_compat_mode,
-// names no interface: it counts as one through a point-to-point interface,
-// so no gateway of it is a way out and traffic over it is refused.
+// names no interface: it counts as one through a tunnel, so no gateway of
+// it is a way out and traffic over it is refused.
 func ReadNetwork(netns int) (Network, error) {
 	c, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{NetNS: netns})
 	if err != nil {
@@ -84,11 +88,47 @@ func ReadNetwork(netns int) (Network, error) {
 				ends = append(ends, e)
 			}
 		}
+		ways, err := waysOf(c)
+		if err != nil {
+			return Network{}, err
+		}
 		if !interrupted && !linksInterrupted && !addrsInterrupted {
-			return networkOf(routes, found, ends), nil
+			return networkOf(routes, ways, found, ends), nil
 		}
 	}
 	return Network{}, errors.New("the routes kept changing while they were listed")
+}
+
+// waysOf asks for the routes that the kernel chooses, after its policy
+// rules, for nets.Probes4 and nets.Probes6: how traffic leaves for the
+// internet. A probe that no route leads to adds none.
+func waysOf(c *netlink.Conn) ([]route, error) {
+	var ways []route
+	for _, p := range slices.Concat(nets.Probes4, nets.Probes6) {
+		msgs, err := c.Execute(netlink.Message{
+			Header: netlink.Header{Type: unix.RTM_GETROUTE, Flags: netlink.Request},
+			Data:   nets.RouteQuery(p),
+		})
+		if nets.NoRoute(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("asking for the route to %s: %w", p, err)
+		}
+		for _, m := range msgs {
+			if m.Header.Type != unix.RTM_NEWROUTE {
+				continue
+			}
+			r, ok, err := parseRoute(m.Data)
+			if err != nil {
+				return nil, fmt.Errorf("asking for the route to %s: %w", p, err)
+			}
+			if ok {
+				ways = append(ways, r)
+			}
+		}
+	}
+	return ways, nil
 }
 
 // Watcher follows what can change the rules: the kernel's links, IPv4 and
@@ -111,8 +151,10 @@ const (
 	rtmgrpLink      = 0x1
 	rtmgrpIPv4Addr  = 0x10
 	rtmgrpIPv4Route = 0x40
+	rtmgrpIPv4Rule  = 0x80 // the policy rules, which choose the way out
 	rtmgrpIPv6Addr  = 0x100
 	rtmgrpIPv6Route = 0x400
+	rtmgrpIPv6Rule  = 1 << (19 - 1) // RTNLGRP_IPV6_RULE
 	nfnlgrpNFTables = 7
 	nftaTableName   = 1 // every object's message names its table first
 	rcvBuf          = 4 << 20
@@ -124,7 +166,7 @@ const (
 // no change. It stops when ctx ends or Close is called.
 func Watch(ctx context.Context, netns int) (*Watcher, error) {
 	routes, err := netlink.Dial(unix.NETLINK_ROUTE, &netlink.Config{
-		NetNS: netns, Groups: rtmgrpLink | rtmgrpIPv4Addr | rtmgrpIPv4Route | rtmgrpIPv6Addr | rtmgrpIPv6Route,
+		NetNS: netns, Groups: rtmgrpLink | rtmgrpIPv4Addr | rtmgrpIPv4Route | rtmgrpIPv4Rule | rtmgrpIPv6Addr | rtmgrpIPv6Route | rtmgrpIPv6Rule,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("following the routes: %w", err)

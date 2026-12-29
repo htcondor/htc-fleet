@@ -698,7 +698,9 @@ access point, job ID and project, when it started and ended, and whether it
 finished or had to stop. The states are `working` (jobs run),
 `paused` (by the owner or by staff, or outside the machine's lending hours), `problem`, `updating`, `owner` (jobs are
 kept off for the owner) and `ready`. A time that no machine's record covers is
-`off`.
+`off`. The service keeps `problem` as `outdated` while the machine's
+htc-zygote is older than the release it runs needs; what it took before stays
+as it was.
 
 A batch holds at most 2000 records, and an interval is at most a day long.
 A batch that is much work is taken in part, and the machine sends the rest
@@ -734,6 +736,11 @@ moved only by whole days (UTC) that are over: the totals say which days they
 count. Staff see it by the hour, today's too.
 Staff read the hours of any set of machines, summed. Owners read those of
 their own machines, summed, with the updates, rollbacks and drains among them.
+
+A machine's report also says what it does at the moment, with the reason that
+its release gives, such as that somebody is logged in. The machine's page
+shows that reason under what the machine does while the report is at most 6
+minutes old and of the same state. The timeline keeps the state's own reason.
 
 ## Leaderboard
 
@@ -1066,6 +1073,19 @@ v0.1.0-rc.13 report none. Such a machine is
 offered its update of htc-zygote first, and gets the release once the new
 htc-zygote has reported.
 
+A release is also held from a machine whose htc-zygote reports a version older
+than the oldest that runs the release: the later of the release's `min_zygote`
+and what the release uses needs (see
+[Releasing](releasing.md#the-oldest-htc-zygote-a-release-works-with)). A
+version not of a release's form, such as a development build's, is not held.
+The state of a machine held for any of these reasons is `outdated`, "Needs an
+htc-zygote update", and its text says what to do: that the machine updates
+itself, or the command that updates a package of htc-zygote, with apt or dnf
+as the name of its system tells. It comes before `offline`, `refused`,
+`rolled-back` and `failed`. The log has a warning when a machine comes to be
+in it, and the machine's page shows the oldest htc-zygote that its release
+runs with.
+
 A machine's page shows, under Local configuration, where each of htc-zygote's
 own settings comes from, as a file and line, and what its policy lets a release
 do, as the machine reported them. Versions of
@@ -1100,6 +1120,15 @@ The page of a machine that waits for its turn has an Update now button for
 its owner and staff. It offers the machine the update at once and leaves the
 turns of the others as they were; each is in the audit log as
 `fleet.machine.update_now`.
+
+On a machine's page, staff can also ask its `htc-zygote` to write the stacks of
+its goroutines into its log (`agent`), or to restart the `htc-zygote` program.
+A restart leaves containers running and does not restart the machine. The
+machine gets the request with what it should run, even while the configuration
+cannot be used, carries it out once, and says so in its next report. Asking again
+before then changes nothing. The audit log has `fleet.machine.goroutines_asked`,
+`fleet.machine.goroutines_written`, `fleet.machine.htc_zygote_restart_asked` and
+`fleet.machine.htc_zygote_restarted`.
 
 ### Profiles in JSON
 

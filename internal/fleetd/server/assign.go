@@ -54,6 +54,12 @@ type assignment struct {
 	// Lacks are the features of the release that the host did not report that
 	// it knows.
 	Lacks []string
+	// MinZygote is the oldest htc-zygote that runs the release, or empty.
+	// TooOld is set if the host's htc-zygote, Zygote, is older: as for
+	// Lacks, it keeps its previous configuration. A version that is not of a
+	// release's shape is not too old.
+	MinZygote, Zygote string
+	TooOld            bool
 	// Untrusted says why the release cannot be sent to any host: the
 	// endorsement of the key that signed it no longer lets it sign.
 	Untrusted string
@@ -67,7 +73,14 @@ func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0
 
 // ok reports whether the assignment can be sent to the host.
 func (a *assignment) ok() bool {
-	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
+	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && !a.TooOld && len(a.Refusals) == 0
+}
+
+// outdated reports whether the release cannot be sent to the host because
+// its htc-zygote is too old for it, and the release is otherwise one that
+// the host could be sent.
+func (a *assignment) outdated() bool {
+	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && (a.Unreadable || len(a.Lacks) > 0 || a.TooOld)
 }
 
 // why says what is wrong, in one sentence.
@@ -87,7 +100,9 @@ func (a *assignment) why() string {
 
 // refusal says why the host refuses the release, called what: it is no
 // longer trusted, it is for another kind of machine, the host cannot read it,
-// is too old for it, or its settings do not allow it.
+// is too old for it, or its settings do not allow it. A host whose htc-zygote
+// is older than the release's MinZygote would run it, but not well; it is not
+// sent it either.
 func (a *assignment) refusal(what string) string {
 	if a.Untrusted != "" {
 		return what + " is not trusted: " + a.Untrusted
@@ -105,6 +120,9 @@ func (a *assignment) refusal(what string) string {
 	}
 	if len(a.Lacks) > 0 {
 		return "its htc-zygote is too old for " + what
+	}
+	if a.TooOld {
+		return fmt.Sprintf("its htc-zygote (%s) is older than %s needs (%s)", a.Zygote, what, a.MinZygote)
 	}
 	if len(a.Refusals) == 0 {
 		return ""
@@ -185,6 +203,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 	}
 	a.Release = snap.Releases[a.Profile.Release]
 	a.Untrusted = snap.Untrusted(a.Release, now)
+	a.MinZygote, a.Zygote = a.Release.MinZygote, h.Machine.Zygote
 	a.OtherKind = otherKind(a.Release.Release, &h.Machine)
 	maps.Copy(a.Values, a.Profile.Values)
 	for _, name := range slices.Sorted(maps.Keys(own)) {
@@ -221,6 +240,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 		a.Formats = formats(st)
 		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
 		a.Lacks = lacks(a.Release, st)
+		a.TooOld = release.ZygoteOlder(a.Zygote, a.MinZygote)
 		var settings *api.Settings
 		if st != nil {
 			settings = st.Settings
@@ -327,14 +347,15 @@ var errUnavailable = errors.New("no usable configuration")
 // and the commit is "": the one in force did not assign it. But if the
 // release it was last told is no longer trusted, it is told to run nothing.
 // Either way it is sent the endorsements in effect, so that it learns of a
-// revocation.
+// revocation. Without a usable configuration, only staff's requests of its
+// htc-zygote are sent, with what it was told last.
 func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, string, string, error) {
 	snap := s.snapshot()
 	if snap == nil {
-		return nil, "", "", errUnavailable
+		return s.requestsOnly(ctx, h)
 	}
 	if a := assign(snap, h.Profile, h.Values, h); a.ok() {
-		return a.desired(h.Suspended, s.updateFor(h)), snap.Commit, "", nil
+		return withRequests(a.desired(h.Suspended, s.updateFor(h)), h), snap.Commit, "", nil
 	}
 	last, err := s.store.LastDesired(ctx, h.ID)
 	if err != nil {
@@ -363,8 +384,34 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 	}
 	last.Suspended, last.Endorsements = h.Suspended, trust.Current()
 	s.updateFor(h).fill(last)
-	last.Generation = Generation(last)
-	return last, "", stopped, nil // what it was told before keeps its commit
+	return withRequests(last, h), "", stopped, nil // what it was told before keeps its commit
+}
+
+// requestsOnly is what a host was told last, with staff's requests of its
+// htc-zygote that it has yet to carry out, for while there is no usable
+// configuration: a restart may be what it takes. Without such requests, or
+// anything told before, it is errUnavailable.
+func (s *Server) requestsOnly(ctx context.Context, h *store.Host) (*api.Desired, string, string, error) {
+	if h.Goroutines.ID == "" && h.Restart.ID == "" {
+		return nil, "", "", errUnavailable
+	}
+	last, err := s.store.LastDesired(ctx, h.ID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if last == nil {
+		return nil, "", "", errUnavailable
+	}
+	last.Suspended = h.Suspended
+	return withRequests(last, h), "", h.Stopped, nil
+}
+
+// withRequests puts staff's requests of the host's htc-zygote that it has
+// yet to carry out into d, and gives d its generation.
+func withRequests(d *api.Desired, h *store.Host) *api.Desired {
+	d.DumpGoroutines, d.RestartHTCZygote = h.Goroutines.ID, h.Restart.ID
+	d.Generation = Generation(d)
+	return d
 }
 
 // trustWith is the trust of the configuration in force, with endorsements

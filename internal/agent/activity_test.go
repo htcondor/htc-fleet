@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -79,6 +81,62 @@ func TestActivity(t *testing.T) {
 			t.Errorf("%d reports as it stopped", after-before)
 		}
 		w.notRecorded("component.altered")
+	})
+}
+
+// The report says what the machine does, with the release's reason. A new
+// reason alone brings no report; it goes with the next.
+func TestActivityReported(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		g := w.want(reporting())
+		w.start(0)
+		w.until("version 1", 10*time.Minute, func() bool { return w.runs("ep", "1") && w.settled(g) })
+		w.docker.mu.Lock()
+		w.docker.reportOut = "JobsBlockedBy = owner\nJobsReason = \"somebody is logged in\"\n"
+		w.docker.mu.Unlock()
+		w.activity(StateOwner)
+		w.until("the reason in a report", 6*time.Minute, func() bool {
+			a := w.fleet.Status().Activity
+			return a != nil && *a == api.ActivityNow{State: StateOwner, Why: "somebody is logged in"}
+		})
+		before := w.fleet.Reports()
+		w.docker.mu.Lock()
+		w.docker.reportOut = "JobsBlockedBy = owner\nJobsReason = \"unused for 5 minutes\"\n"
+		w.docker.mu.Unlock()
+		w.until("the new reason", time.Minute, func() bool {
+			a := w.agent.overview().Activity
+			return a != nil && a.Why == "unused for 5 minutes"
+		})
+		if n := w.fleet.Reports() - before; n != 0 {
+			t.Errorf("%d reports for a new reason", n)
+		}
+		w.until("the new reason in a report", 6*time.Minute, func() bool {
+			a := w.fleet.Status().Activity
+			return a != nil && a.Why == "unused for 5 minutes"
+		})
+		if n := w.fleet.Reports() - before; n != 1 {
+			t.Errorf("%d reports before the next brought the new reason", n)
+		}
+	})
+}
+
+func TestActivityNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		long := strings.Repeat("é", api.MaxActivityWhy)
+		for _, c := range []struct {
+			name string
+			act  Activity
+			want *api.ActivityNow
+		}{
+			{"nothing known", Activity{at: time.Now()}, nil},
+			{"too old", Activity{State: StateReady, at: time.Now().Add(-sampleGap)}, nil},
+			{"control characters", Activity{State: StateOwner, Why: "a\x1b[31m\u202eb\xff\n", at: time.Now()}, &api.ActivityNow{State: StateOwner, Why: "a[31mb"}},
+			{"too long", Activity{State: StateProblem, Why: long, at: time.Now()}, &api.ActivityNow{State: StateProblem, Why: long[:api.MaxActivityWhy-4] + "..."}},
+		} {
+			if got := activityNow(c.act); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+			}
+		}
 	})
 }
 

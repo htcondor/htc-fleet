@@ -15,6 +15,9 @@ vm_networking = true
 vm_networking_type = user
 # Every run starts from the clean image.
 vm_no_output_vm = true
+# With a seed made with -l, the VM powers itself off before the pool's runtime
+# limit, and the job goes back to the queue instead of leaving it.
+on_exit_remove = false
 should_transfer_files = YES
 when_to_transfer_output = ON_EXIT
 transfer_input_files = fleet-vm.qcow2, seed.img

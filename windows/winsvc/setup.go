@@ -302,6 +302,12 @@ func Control(command string, out io.Writer) (int, error) {
 // ControlContext is Control, which hangs up when ctx ends; the command then
 // stops in the service.
 func ControlContext(ctx context.Context, command string, out io.Writer) (int, error) {
+	return ControlReport(ctx, wsl.NewReport(service.KindControl).Set("Command", command), out)
+}
+
+// ControlReport is ControlContext with the command's report, for a command
+// with arguments.
+func ControlReport(ctx context.Context, r *wsl.Report, out io.Writer) (int, error) {
 	f, err := DialPipe()
 	if err != nil {
 		return 1, err
@@ -309,7 +315,7 @@ func ControlContext(ctx context.Context, command string, out io.Writer) (int, er
 	defer func() { _ = f.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
 	defer stop()
-	if err := wsl.NewReport(service.KindControl).Set("Command", command).Encode(f); err != nil {
+	if err := r.Encode(f); err != nil {
 		return 1, err
 	}
 	dec := wsl.NewDecoder(f)

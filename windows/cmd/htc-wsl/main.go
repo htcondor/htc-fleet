@@ -22,6 +22,11 @@ const usage = `usage: htc-wsl COMMAND
   connect [-window] wait for the distribution, then connect the PC to its fleet;
                     with -window, in a window rather than text (the setup program runs it)
 
+  restart [-vm] [-force]
+                    stop the distribution and start it again, which restarts htc-zygote
+                    and stops its containers; -vm also restarts WSL's virtual machine;
+                    -force even while jobs run or may (administrators)
+
   prepare [-service URL] [-log FILE] [-ui LEVEL]
                     check Windows and install WSL (the setup program runs it)
 

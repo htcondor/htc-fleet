@@ -2,7 +2,8 @@
 
 GO      ?= go
 NPM     ?= npm
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# --match: not the module tags, such as sif2oci/v1.2.3.
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 MODULE  := $(shell $(GO) list -m)
 LDFLAGS := -s -w -X $(MODULE)/version.Version=$(VERSION) -X $(MODULE)/version.Commit=$(COMMIT)
@@ -56,6 +57,7 @@ build:
 
 tools:
 	$(HOSTGO) $(GOBUILD) -o bin/tools/htc-release ./cmd/htc-release
+	$(HOSTGO) $(GOBUILD) -o bin/tools/htc-ep-release ./linux/cmd/htc-ep-release
 
 zygote:
 	@mkdir -p $(ZYGOTE_DIR)
@@ -100,11 +102,14 @@ fleetd: stage-web stage-zygote
 fleetd-files: stage-web check-installers
 	$(FLEETD_BUILD) -tags "embed_frontend package_files" -o dist/files/$(GOOS)-$(GOARCH)/htc-fleetd ./cmd/htc-fleetd
 
+# sif2oci is a module of its own.
 test:
 	$(HOSTGO) $(GO) test ./...
+	cd sif2oci && $(HOSTGO) $(GO) test ./...
 
 race:
 	$(HOSTGO) $(GO) test -race ./...
+	cd sif2oci && $(HOSTGO) $(GO) test -race ./...
 
 e2e:
 	$(HOSTGO) $(GO) test -tags e2e -count=1 -timeout 60m -v ./e2e

@@ -2,6 +2,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	_ "embed" // for the units
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/agent"
+	"github.com/htcondor/htc-fleet/internal/selinux"
 	"github.com/htcondor/htc-fleet/version"
 )
 
@@ -38,6 +40,13 @@ const (
 	localReceipt = localDir + "/installed"
 	localCommand = "/usr/local/sbin/htc-zygote" // a link to localBinary
 	localUnits   = "/etc/systemd/system"
+
+	// legacyDir is where earlier versions of the installer put the program
+	// on Linux. SELinux labels files there as libraries, and the agent ran
+	// as init_t.
+	legacyDir     = "/usr/local/lib/htc-zygote"
+	legacyBinary  = legacyDir + "/htc-zygote"
+	legacyReceipt = legacyDir + "/installed"
 
 	// PackagedBinary is where a package puts the program.
 	PackagedBinary = "/usr/sbin/htc-zygote"
@@ -77,6 +86,16 @@ type host struct {
 	owned     func(ctx context.Context, path string) bool
 	format    func(ctx context.Context, path string) string // the kind of package that owns a file, or ""
 	systemctl func(ctx context.Context, args ...string) error
+	// relabel gives files the labels of the machine's SELinux policy, if
+	// SELinux is on.
+	relabel func(ctx context.Context, paths ...string) error
+	// write puts a file in place in one step, and makes sure it is on disk.
+	write func(path string, data []byte, mode fs.FileMode) error
+	// try runs a program to see that it can run here.
+	try func(ctx context.Context, path string) error
+	// execStart is what systemd, with the units it has loaded, runs to start
+	// a unit.
+	execStart func(ctx context.Context, unit string) (string, error)
 
 	// On a Mac launchd runs the agent, and only root may be able to change
 	// the program.
@@ -86,11 +105,28 @@ type host struct {
 }
 
 var machine = &host{self: os.Executable, owned: ownedByPackage, format: packageFormatOf, systemctl: systemctl,
+	relabel: restorecon, write: replace, try: tryProgram, execStart: loadedExecStart,
 	mac: onMac, launchctl: launchctl, rootOnly: agent.CheckOwnedByRoot}
 
 func (h *host) path(p string) string { return filepath.Join(h.root, p) }
 
 func (h *host) exists(p string) bool { return exists(h.path(p)) }
+
+// legacy reports whether an earlier version of the installer left files in
+// legacyDir. The link that installLocally leaves there does not count.
+func (h *host) legacy() bool {
+	if h.mac {
+		return false
+	}
+	entries, err := os.ReadDir(h.path(legacyDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(legacyBinary) || entries[0].Type()&fs.ModeSymlink == 0
+}
+
+// inLegacy reports whether a program is in legacyDir.
+func inLegacy(path string) bool { return strings.HasPrefix(path, legacyDir+"/") }
 
 // Packaged reports whether a package looks after this installation.
 func Packaged(ctx context.Context) bool { return machine.packaged(ctx) }
@@ -110,7 +146,7 @@ func (h *host) local() bool {
 	if h.mac { // the package's program is at localBinary too
 		return h.exists(localReceipt)
 	}
-	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit))
+	return h.exists(localReceipt) || h.exists(localBinary) || h.exists(filepath.Join(localUnits, serviceUnit)) || h.legacy()
 }
 
 // SelfUpdate says whether this program may replace itself. On a Mac only a
@@ -130,7 +166,7 @@ func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 	}
 	self, err := os.Executable()
 	// Only an installation by Install has the guard, and only systemd runs it.
-	if err != nil || self != localBinary || !exists(localReceipt) || os.Getenv("NOTIFY_SOCKET") == "" {
+	if err != nil || !machine.byInstaller(self) || os.Getenv("NOTIFY_SOCKET") == "" {
 		return api.SelfUpdateOff
 	}
 	if cfg.SelfUpdate != nil && !*cfg.SelfUpdate {
@@ -139,11 +175,20 @@ func SelfUpdate(ctx context.Context, cfg *agent.Config) string {
 	return api.SelfUpdateOn
 }
 
+// byInstaller reports whether a program is that of an installation by
+// Install, now or by an earlier version, beside the guard.
+func (h *host) byInstaller(self string) bool {
+	return self == localBinary && h.exists(localReceipt) || !h.mac && self == legacyBinary && h.exists(legacyReceipt)
+}
+
 // Stale says what to do if an update of the program needs files around it that
 // it did not bring along. It is empty if nothing needs to be done.
 func Stale() string { return machine.stale() }
 
 func (h *host) stale() string {
+	if h.legacy() {
+		return fmt.Sprintf("%s is from an earlier version: the program belongs in %s; run the installer again", legacyDir, localDir)
+	}
 	if !h.exists(localReceipt) {
 		return ""
 	}
@@ -157,39 +202,133 @@ func (h *host) stale() string {
 
 // Refresh rewrites the unit, slice and guard of an installation by the
 // installer as this version has them, and has systemd read them again. The
-// program stays as it is. A package's files are left to the package manager.
+// program stays as it is, unless it is in legacyDir: then it moves to
+// localDir, running or not, and legacyDir goes. A package's files are left to
+// the package manager.
 func Refresh(ctx context.Context) error { return machine.refresh(ctx) }
 
 func (h *host) refresh(ctx context.Context) error {
 	switch {
 	case h.mac:
 		return errors.New("on a Mac the package puts the files in place")
-	case !h.exists(localReceipt):
+	case !h.exists(localReceipt) && !h.exists(legacyReceipt):
 		return errors.New("htc-zygote was not put in place by the installer")
 	case h.packaged(ctx):
 		return errors.New("a package looks after this installation")
 	}
-	for path, text := range localFiles(false) {
-		if err := replace(h.path(path), []byte(text), 0o644); err != nil {
+	self, err := h.self()
+	if err != nil {
+		return err
+	}
+	// From legacyDir the program moves, even if a move that was cut short
+	// left the receipt.
+	if !h.exists(localReceipt) || inLegacy(self) {
+		if err := h.moveProgram(ctx, self); err != nil {
+			return err
+		}
+		// Before the units: without the receipt, the program in localDir
+		// would not update itself.
+		if err := errors.Join(h.receipt(), h.link()); err != nil {
 			return err
 		}
 	}
-	return h.systemctl(ctx, "daemon-reload")
+	if err := h.writeLocalFiles(false); err != nil {
+		return err
+	}
+	// The unit names localDir from here on, and nothing runs from
+	// legacyDir once the agent starts again. Until systemd has read it,
+	// legacyDir stays.
+	if err := h.systemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	return h.removeLegacy()
+}
+
+// moveProgram copies the program, which runs from legacyDir, to localDir, with
+// what is known of an update that did not work, and labels them. The copy runs
+// once before it takes its place; if it does not run, localBinary is left as
+// it was.
+func (h *host) moveProgram(ctx context.Context, self string) error {
+	if !inLegacy(self) {
+		return fmt.Errorf("%s is not the program in %s", self, legacyDir)
+	}
+	trial := filepath.Join(localDir, ".moving")
+	if err := h.copy(self, trial, 0o755); err != nil {
+		return err
+	}
+	h.label(ctx)
+	if err := h.try(ctx, h.path(trial)); err != nil {
+		return errors.Join(fmt.Errorf("the program does not run from %s: %w", localDir, err), os.Remove(h.path(trial)))
+	}
+	if err := os.Rename(h.path(trial), h.path(localBinary)); err != nil {
+		return err
+	}
+	if err := syncDir(h.path(localDir)); err != nil {
+		return err
+	}
+	for _, name := range []string{"failed", "progress"} {
+		err := h.copy(filepath.Join(legacyDir, "update", name), filepath.Join(localDir, "update", name), 0o600)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// label gives localHome the labels of the SELinux policy. Files take the
+// label of the directory they are made in, usr_t below /opt, from which
+// systemd starts the agent in its domain as well; the policy has bin_t for
+// localDir. Those made later take localDir's.
+func (h *host) label(ctx context.Context) {
+	if h.mac {
+		return
+	}
+	if err := h.relabel(ctx, h.path(localHome)); err != nil {
+		fmt.Fprintf(os.Stderr, "htc-zygote: warning: could not give %s the labels of SELinux's policy: %v\n", localHome, err)
+	}
+}
+
+// removeLegacy deletes what earlier versions of the installer left.
+func (h *host) removeLegacy() error {
+	if h.mac {
+		return nil
+	}
+	return os.RemoveAll(h.path(legacyDir))
+}
+
+// copy copies a file in one step.
+func (h *host) copy(from, to string, mode fs.FileMode) error {
+	data, err := os.ReadFile(h.path(from))
+	if err != nil {
+		return err
+	}
+	return h.write(h.path(to), data, mode)
+}
+
+// tryProgram runs a program just to see that it can run.
+func tryProgram(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput() //nolint:gosec // a copy of this program
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // RefreshLimit is how long RefreshOutside waits.
 const RefreshLimit = 2 * time.Minute
 
-// RefreshOutside has systemd run Refresh, from localBinary, outside the
-// agent's service, which may not write the units. The start of a oneshot
-// service ends with it, so this waits for it. With --wait or --pipe,
+// RefreshOutside has systemd run Refresh, from program, which is the agent's,
+// outside the agent's service, which may not write the units. The start of a
+// oneshot service ends with it, so this waits for it. With --wait or --pipe,
 // systemd-run would talk to systemd through D-Bus, which a machine may not
 // have; as root without them, it uses systemd's own socket.
-func RefreshOutside(ctx context.Context) error {
+func RefreshOutside(ctx context.Context, program string) error {
 	ctx, cancel := context.WithTimeout(ctx, RefreshLimit)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", //nolint:gosec // fixed arguments
-		"--service-type=oneshot", "--description=Rewrites the units of htc-zygote", localBinary, "refresh-install").CombinedOutput()
+	out, err := exec.CommandContext(ctx, "systemd-run", "--quiet", "--collect", //nolint:gosec // fixed arguments and our own program
+		"--service-type=oneshot", "--description=Rewrites the units of htc-zygote", program, "refresh-install").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -221,16 +360,54 @@ func localFiles(mac bool) map[string]string {
 	return files
 }
 
-// replace writes a file in one step.
+// localPaths are the paths of localFiles in the order they are written: the
+// service, last, names the others.
+func localPaths(mac bool) []string {
+	if mac {
+		return []string{daemonPlist}
+	}
+	return []string{localGuard, filepath.Join(localUnits, sliceUnit), filepath.Join(localUnits, serviceUnit)}
+}
+
+// writeLocalFiles writes localFiles in order.
+func (h *host) writeLocalFiles(mac bool) error {
+	files := localFiles(mac)
+	for _, path := range localPaths(mac) {
+		if err := h.write(h.path(path), []byte(files[path]), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// replace writes a file in one step, and makes sure that it, and its new name,
+// are on disk.
 func replace(path string, data []byte, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // system directories
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // system directories
 		return err
 	}
 	tmp := path + ".new"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil { //nolint:gosec // our own paths, or the directory that package-files is given
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // our own paths, or the directory that package-files is given
+	if err != nil {
 		return err
 	}
-	return errors.Join(os.Chmod(tmp, mode), os.Rename(tmp, path))
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path) //nolint:gosec // our own directory
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // PackageFiles writes below root the files that a package owns, apart from
@@ -256,7 +433,7 @@ func (h *host) command() string {
 }
 
 // installLocally puts this program and what belongs to it in place.
-func (h *host) installLocally() error {
+func (h *host) installLocally(ctx context.Context) error {
 	self, err := h.self()
 	if err != nil {
 		return err
@@ -266,19 +443,22 @@ func (h *host) installLocally() error {
 		return err
 	}
 	if self != localBinary {
-		data, err := os.ReadFile(h.path(self)) //nolint:gosec // ourselves
-		if err != nil {
-			return err
-		}
-		if err := replace(h.path(localBinary), data, 0o755); err != nil {
+		if err := h.copy(self, localBinary, 0o755); err != nil {
 			return err
 		}
 	}
-	for path, text := range localFiles(h.mac) {
-		if err := replace(h.path(path), []byte(text), 0o644); err != nil {
-			return err
-		}
+	h.label(ctx)
+	if err := errors.Join(h.receipt(), h.link()); err != nil {
+		return err
 	}
+	if err := h.writeLocalFiles(h.mac); err != nil {
+		return err
+	}
+	return h.retireLegacy()
+}
+
+// link makes the command that people type a link to localBinary.
+func (h *host) link() error {
 	command := h.path(h.command())
 	if err := os.MkdirAll(filepath.Dir(command), 0o755); err != nil { //nolint:gosec // a system directory
 		return err
@@ -289,7 +469,61 @@ func (h *host) installLocally() error {
 	if err := os.Rename(command+".new", command); err != nil {
 		return err
 	}
-	return replace(h.path(localReceipt), []byte(version.Version+"\n"), 0o644)
+	return syncDir(filepath.Dir(command))
+}
+
+// receipt notes that the installer put this version in place.
+func (h *host) receipt() error {
+	return h.write(h.path(localReceipt), []byte(version.Version+"\n"), 0o644)
+}
+
+// retireLegacy deletes what an earlier version of the installer left. If its
+// program was there, a link to localBinary takes its place: the agent that
+// runs from there starts the program anew when it is reloaded, and this
+// program then has systemd start it again from localDir.
+func (h *host) retireLegacy() error {
+	if h.mac {
+		return nil
+	}
+	info, err := os.Lstat(h.path(legacyBinary))
+	running := err == nil && info.Mode().IsRegular()
+	if err := h.removeLegacy(); err != nil || !running {
+		return err
+	}
+	if err := os.MkdirAll(h.path(legacyDir), 0o755); err != nil { //nolint:gosec // a system directory
+		return err
+	}
+	return os.Symlink(localBinary, h.path(legacyBinary))
+}
+
+// Moved reports whether this program runs from legacyDir, or was started from
+// there, while systemd, as it has the unit loaded, now starts it from
+// localDir. It must then be started again, which takes it out of init_t under
+// SELinux. A unit on disk that systemd has not read does not count: systemd
+// would start the program from legacyDir again.
+func Moved(ctx context.Context, self, argv0 string) (bool, error) {
+	return machine.moved(ctx, self, argv0)
+}
+
+func (h *host) moved(ctx context.Context, self, argv0 string) (bool, error) {
+	if h.mac || !inLegacy(self) && !inLegacy(argv0) || !h.exists(localBinary) {
+		return false, nil
+	}
+	start, err := h.execStart(ctx, serviceUnit)
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(start, "path="+localBinary+" ;"), nil
+}
+
+// loadedExecStart asks systemd what it runs to start a unit. The answer is
+// like "ExecStart={ path=/usr/sbin/htc-zygote ; argv[]=... }".
+func loadedExecStart(ctx context.Context, unit string) (string, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ExecStart", unit).CombinedOutput() //nolint:gosec // fixed arguments
+	if err != nil {
+		return "", fmt.Errorf("systemctl show %s: %w: %s", unit, err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
 }
 
 // removeLocal deletes the installer's kind of installation: the program, its
@@ -299,7 +533,7 @@ func (h *host) removeLocal() error {
 	for path := range localFiles(h.mac) {
 		errs = append(errs, os.RemoveAll(h.path(path)))
 	}
-	return errors.Join(append(errs, os.RemoveAll(h.path(h.command())), os.RemoveAll(h.path(localDir)))...)
+	return errors.Join(append(errs, os.RemoveAll(h.path(h.command())), os.RemoveAll(h.path(localHome)), h.removeLegacy())...)
 }
 
 // plan is what Install does with the programs.
@@ -322,7 +556,7 @@ func (h *host) plan(ctx context.Context) (plan, error) {
 		return planReplaceLocal, nil
 	case err == nil && h.owned(ctx, self):
 		return planPackaged, nil
-	case err == nil && strings.HasPrefix(self, localDir+"/") && h.exists(PackagedBinary) && h.owned(ctx, PackagedBinary):
+	case err == nil && (strings.HasPrefix(self, localDir+"/") || inLegacy(self)) && h.exists(PackagedBinary) && h.owned(ctx, PackagedBinary):
 		return 0, fmt.Errorf("htc-zygote is also installed as a package. Run the same command as sudo %s install: "+
 			"it replaces this installation with the package's, and keeps the machine's enrollment", PackagedBinary)
 	}
@@ -336,7 +570,7 @@ func (h *host) apply(ctx context.Context, p plan) error {
 	}
 	switch p {
 	case planLocal:
-		if err := h.installLocally(); err != nil {
+		if err := h.installLocally(ctx); err != nil {
 			return err
 		}
 	case planReplaceLocal:
@@ -483,4 +717,46 @@ func systemctl(ctx context.Context, args ...string) error {
 		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// restorecon gives files, and what is below them, the labels of the machine's
+// SELinux policy, as a relabelling would. Without SELinux it does nothing.
+func restorecon(ctx context.Context, paths ...string) error {
+	if !selinux.Enabled() {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "restorecon", append([]string{"-R"}, paths...)...).CombinedOutput() //nolint:gosec // our own paths
+	if err != nil {
+		return fmt.Errorf("restorecon: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// SELinuxProblem says why the agent, which is the program self, cannot work
+// if SELinux confines it to init_t, and how to fix it. It is empty otherwise.
+// systemd leaves a program in init_t unless it is labelled bin_t or usr_t:
+// lib_t, below /usr/local/lib, is not.
+func SELinuxProblem(self, service string) string {
+	if !selinux.Enforcing() || selinux.Domain() != "init_t" {
+		return ""
+	}
+	return selinuxProblem(self, selinux.FileType(self), service)
+}
+
+func selinuxProblem(self, label, service string) string {
+	relabel := "sudo restorecon -v " + self
+	if self == localBinary {
+		relabel = "sudo restorecon -Rv " + localDir
+	}
+	fix := relabel + " && sudo systemctl restart " + serviceUnit
+	switch {
+	case label == "bin_t" || label == "usr_t":
+		fix = "sudo systemctl restart " + serviceUnit
+	case inLegacy(self) && service != "":
+		fix = "run the installer again: curl -fsSL " + strings.TrimRight(service, "/") + "/install.sh | sh"
+	case inLegacy(self):
+		fix = "run the installer again"
+	}
+	return fmt.Sprintf("SELinux is enforcing and htc-zygote runs as init_t, which cannot reach Docker or the service, as %s is labelled %s. To fix it, %s",
+		self, cmp.Or(label, "nothing"), fix)
 }

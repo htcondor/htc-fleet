@@ -26,7 +26,7 @@ Three settings. A new installation runs no jobs until somebody is on the list.
 | Setting | Default | Meaning |
 |---|---|---|
 | `HTC_MAC_ALLOWED_USERS` | none | Whose jobs may run, as `name@domain`, separated by commas or spaces. `*` alone is everybody. |
-| `HTC_MAC_WHILE_LOGGED_IN` | `False` | With `False`, jobs run only while nobody is logged in. With `True`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
+| `HTC_MAC_WHILE_LOGGED_IN` | `True` | With `True`, jobs run while somebody is logged in and has not used the Mac for 15 minutes. With `False`, they run only while nobody is logged in. |
 | `HTC_MAC_PROXY_PORT` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
 
 The settings are HTCondor configuration. `htc-mac` reads `/opt/htc-mac/etc/htc-mac.conf`, which belongs to the package and describes every setting, and then each `*.conf` of `/opt/htc-mac/etc/config.d` in name order. A setting in a later file wins. The package makes `config.d/50-site.conf` if it is not there, and an upgrade does not change it.
@@ -186,7 +186,7 @@ Packet filter rules by account are a second layer, and also cover HTCondor's own
 
 `make mac-pkg HTCONDOR=DIR` (through `package/build`) makes one package: `htc-mac`, HTCondor, `htc-ccb`, htc-zygote and its LaunchDaemon, the HTC Fleet menu bar app, and scripts that create the accounts, the volume and the configuration. It contains no secret. The package must be signed and notarized; `package/make-pkg` does both when it is given the identities and the notarytool key. `package/background.mobileconfig` keeps users from switching the daemons off. `package/remove` takes everything away again, and Jamf can run it as a policy. After an install the HTC Fleet app opens for the user at the screen; on a Mac that is connected, or whose fleet a file in `/etc/htc-zygote/config.d` names, it opens in the menu bar alone, and an install with the `installer` command opens it only to restart a copy that ran before.
 
-The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `spark/tools/release --mac` writes:
+The guard and HTCondor are the two process components of `chtc-mac`, the release for `darwin/arm64` that `htc-ep-release render --mac` writes:
 
 ```
 {"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},
@@ -198,7 +198,7 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
  "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
 ```
 
-`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, the pool's collector not taking the Mac's ads, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
+`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, the pool's collector not taking the Mac's ads, wrong settings, or nobody in `HTC_MAC_ALLOWED_USERS`), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
 
 The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
 

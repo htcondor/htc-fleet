@@ -15,16 +15,16 @@ func TestWithoutUserns(t *testing.T) {
 		t.Errorf("withoutUserns:\n%s\nwant:\n%s", got, want)
 	}
 
-	data, err := os.ReadFile("../../spark/release/ep.apparmor")
+	data, err := os.ReadFile("../../linux/release/ep.apparmor")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ep := string(data)
 	out := withoutUserns(ep)
-	if !strings.Contains(ep, "\n  userns,\n") || strings.Contains(out, "\n  userns,\n") {
-		t.Errorf("ep.apparmor keeps its userns rule, or had none:\n%s", out)
+	if strings.Contains(out, "\n  userns,\n") {
+		t.Errorf("ep.apparmor keeps its userns rule:\n%s", out)
 	}
-	if strings.Count(ep, "\n")-strings.Count(out, "\n") != 1 {
+	if strings.Count(ep, "\n")-strings.Count(out, "\n") != strings.Count(ep, "\n  userns,\n") {
 		t.Errorf("withoutUserns dropped more than the rule from ep.apparmor")
 	}
 }

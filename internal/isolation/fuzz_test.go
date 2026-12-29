@@ -71,8 +71,8 @@ func FuzzParseRoute(f *testing.F) {
 				t.Fatalf("route to %v has gateway %v", r.dst, h.addr)
 			}
 		}
-		links := map[int32]link{1: {"lo", iffLoopback}, 2: {"lan0", 0}, 3: {"eth1", 0}, 4: {"tun0", iffPtP}}
-		n := networkOf([]route{r}, links, []farEnd{{4, addr("10.8.0.1")}, {4, addr("fe80::8")}})
+		links := map[int32]link{1: {"lo", iffLoopback, ""}, 2: {"lan0", 0, ""}, 3: {"eth1", 0, "bridge"}, 4: {"tun0", iffPtP, "tun"}, 5: {"tap0", 0x1002, "tun"}}
+		n := networkChosen([]route{r}, links, []farEnd{{4, addr("10.8.0.1")}, {4, addr("fe80::8")}})
 		checkNetwork(t, n)
 	})
 }
@@ -303,7 +303,7 @@ func parseSpecText(text string) *Spec {
 				readReach(x, key, words)
 			}
 		case "block":
-			s.BlockNets = nets(words)
+			s.BlockNets = prefixes(words)
 		case "blockports":
 			s.BlockPorts = ports(words)
 		case "resolvers":
@@ -325,15 +325,15 @@ func parseSpecText(text string) *Spec {
 		case "refused":
 			s.Network.Refused = nilIfEmpty(addrs(words))
 		case "tunnelled":
-			s.Network.Tunnelled = nilIfEmpty(nets(words))
+			s.Network.Tunnelled = nilIfEmpty(prefixes(words))
 		case "multipath":
-			s.Network.Multipath = nilIfEmpty(nets(words))
+			s.Network.Multipath = nilIfEmpty(prefixes(words))
 		case "onlink":
-			s.Network.OnLink = nets(words)
+			s.Network.OnLink = prefixes(words)
 		case "baredefault":
 			s.Network.BareDefault = rest == "true"
 		case "open":
-			s.OpenNets = nets(words)
+			s.OpenNets = prefixes(words)
 		case "supersede":
 			s.Supersede = append(s.Supersede, rest)
 		}
@@ -371,7 +371,7 @@ func readReach(x *Reach, key string, words []string) {
 	case "addrs":
 		x.Addrs = addrs(words)
 	case "nets":
-		x.Nets = nets(words)
+		x.Nets = prefixes(words)
 	case "ports":
 		x.Ports = ports(words)
 	}
@@ -386,7 +386,7 @@ func addrs(words []string) []netip.Addr {
 	return out
 }
 
-func nets(words []string) []netip.Prefix {
+func prefixes(words []string) []netip.Prefix {
 	out := []netip.Prefix{}
 	for _, w := range words {
 		p, _ := netip.ParsePrefix(w)
