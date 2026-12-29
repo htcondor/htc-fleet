@@ -39,6 +39,7 @@ func TestReport(t *testing.T) {
 		seen      guardSeen
 		free      int64
 		whileIn   bool
+		nobody    bool // HTC_MAC_ALLOWED_USERS is empty
 		blockedBy []string
 		reason    string
 		cpus      int64
@@ -86,10 +87,19 @@ func TestReport(t *testing.T) {
 			blockedBy: []string{"fault"}, reason: "the pool's collector refuses"},
 		{name: "the collector refuses a running job's ads", ads: []map[string]any{busySlot("Busy")}, relay: "the pool's collector refuses", seen: away, free: 50000,
 			blockedBy: []string{"fault"}, reason: "the pool's collector refuses", cpus: 12, gpus: 1},
+		{name: "nobody allowed", ads: []map[string]any{idleSlot()}, seen: away, free: 50000, nobody: true,
+			blockedBy: []string{"fault"}, reason: "no user's jobs may run here until HTC_MAC_ALLOWED_USERS lists somebody"},
+		{name: "nobody allowed, logged in", ads: []map[string]any{idleSlot()}, seen: guardSeen{fresh: true, back: true, loggedIn: true}, nobody: true,
+			blockedBy: []string{"fault"}, reason: "no user's jobs may run here until HTC_MAC_ALLOWED_USERS lists somebody"},
+		{name: "nobody allowed, broken slot", ads: []map[string]any{brokenSlot()}, seen: away, nobody: true,
+			blockedBy: []string{"fault"}, reason: "HTCondor cannot use this Mac: Execute directory /private/var/htc-mac/execute is invalid"},
 		{name: "a broken slot before the collector", ads: []map[string]any{brokenSlot()}, relay: "the pool's collector refuses", seen: away,
 			blockedBy: []string{"fault"}, reason: "HTCondor cannot use this Mac: Execute directory /private/var/htc-mac/execute is invalid"},
 	} {
-		c := &config{IdleSeconds: 900, FreeDiskMB: 10000, WhileLoggedIn: tc.whileIn}
+		c := &config{IdleSeconds: 900, FreeDiskMB: 10000, WhileLoggedIn: tc.whileIn, AllowedUsers: []string{"*"}}
+		if tc.nobody {
+			c.AllowedUsers = nil
+		}
 		text := judgeReport(c, tc.ads, tc.err, tc.relay, tc.seen, tc.free).String()
 		got, err := release.ParseReport(text)
 		if err != nil {
