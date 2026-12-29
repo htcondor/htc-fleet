@@ -33,7 +33,10 @@
 // JobsBlockedBy and JobsReason say why no job may start: what owner-probe
 // says, of the categories that decide the machine's state; that owner-probe
 // has yet to run; that the startd has yet to start or does not answer; or
-// that what the VPN waits for could not be read.
+// that what the VPN waits for could not be read. When the central manager's
+// name, CONDOR_HOST, has not resolved in this container in two reports in a
+// row, they say that first, as a fault, with the name servers that this
+// container asks and those that the guard lets it reach.
 package report
 
 import (
@@ -321,8 +324,36 @@ func vpnWaitingBy(deadline time.Time) (string, bool) {
 	}
 }
 
-// report is the values of the report, from wherever they are known.
+// report is the values of the report, from wherever they are known. The
+// central manager is looked up meanwhile; a lookup that has not ended by the
+// deadline, or could not be made, changes nothing.
 func report(deadline time.Time) []field {
+	type checked struct {
+		why string
+		ok  bool
+	}
+	l := lookup{command, readFile, lookupHost, fresh}
+	found := make(chan checked, 1)
+	go func() {
+		why, ok := l.names(deadline)
+		found <- checked{why, ok}
+	}()
+	out := known(deadline)
+	ctx, cancel := timeout(deadline)
+	defer cancel()
+	var c checked
+	select {
+	case c = <-found:
+	case <-ctx.Done():
+	}
+	if why := tally(c.why, c.ok); why != "" {
+		out = withNames(out, why)
+	}
+	return out
+}
+
+// known is the values of the report, but for whether names resolve.
+func known(deadline time.Time) []field {
 	done, cut, jobs := historyOf()
 	out := []field{{"JobsDone", done}, {"JobsCut", cut}, {"Jobs", jobs}}
 	bytes := func(daemon []classAd) {
@@ -367,14 +398,16 @@ func compact(v any) string {
 }
 
 // printable is a string as the report says it: on one line, without double
-// quotes, and cut to at most release.MaxReason bytes, which is as much of
-// JobsReason as htc-zygote keeps. With the numbers, which are at most 16
-// digits, that leaves room for some of the jobs.
+// quotes or backslashes, and cut to at most release.MaxReason bytes, which is
+// as much of JobsReason as htc-zygote keeps. With the numbers, which are at
+// most 16 digits, that leaves room for some of the jobs.
 func printable(s string) string {
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case r == '"':
 			return '\''
+		case r == '\\':
+			return '/'
 		case unicode.IsControl(r):
 			return ' '
 		}

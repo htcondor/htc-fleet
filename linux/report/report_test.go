@@ -50,9 +50,13 @@ type startdAnswers struct {
 func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 	t.Helper()
 	wasRead, wasVPN, wasCommand, wasHistory, wasMoved := readFile, vpnWaiting, command, historyOf, movedPath
+	wasLookup, wasMissed := lookupHost, missedPath
 	t.Cleanup(func() {
 		readFile, vpnWaiting, command, historyOf, movedPath = wasRead, wasVPN, wasCommand, wasHistory, wasMoved
+		lookupHost, missedPath = wasLookup, wasMissed
 	})
+	missedPath = filepath.Join(t.TempDir(), "names-missed")
+	lookupHost = func(context.Context, string) ([]string, error) { return []string{"192.0.2.9"}, nil }
 	readFile = func(path string) ([]byte, error) {
 		switch path {
 		case filepath.Join(htcep.Local, "detected.conf"):
@@ -62,12 +66,17 @@ func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 			return []byte(*detected), nil
 		case "/run/address":
 			return []byte("<10.0.0.1:9618?addrs=x>\nCONDOR\n"), nil
+		case resolvConf, htcep.Guard: // not this machine's
+			return nil, os.ErrNotExist
 		}
 		return os.ReadFile(path) //nolint:gosec // a test's file
 	}
 	vpnWaiting = func() string { return waiting }
 	command = func(_ context.Context, name string, args ...string) (string, bool) {
 		if name == "condor_config_val" {
+			if slices.Contains(args, "CONDOR_HOST") {
+				return "cm.example.org\n", true
+			}
 			return "/run/address\n", true
 		}
 		if a.slots == nil {
