@@ -19,7 +19,8 @@
 // sandbox, image and command come from the starter, and an option not
 // expected here is refused. Images are downloaded from inside this
 // container, behind the guard's rules, because the Docker daemon could be
-// redirected to the owner's network.
+// redirected to the owner's network. A .sif image is converted to a Docker
+// image when its container is created; see sif.go.
 package dockerwrap
 
 import (
@@ -28,14 +29,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 const (
@@ -77,8 +81,11 @@ func (f failure) Error() string { return string(f) }
 // wrapper is what decides a command: the settings, and how it sees this
 // container.
 type wrapper struct {
-	setting     map[string]string
-	read        func(path string) (string, bool)
+	setting map[string]string
+	read    func(path string) (string, bool)
+	// jobAd is the ad that the starter wrote in a job's directory; nil is
+	// readJobAd.
+	jobAd       func(ctx context.Context, j job) (string, bool)
 	exists      func(path string) bool
 	gpuShared   func() bool // whether HTC_EP_SHARE_GPU shares the GPU that Windows lends
 	cacheSocket string
@@ -86,6 +93,22 @@ type wrapper struct {
 	// HTC_EP_JOB_NETWORK.
 	fault func(ctx context.Context, network string) string
 	sleep func(ctx context.Context, d time.Duration) bool
+	// converter makes the image of a .sif job; nil is convert.
+	converter func(ctx context.Context, j job) error
+	// mark records that the job of a GlobalJobId waits to be evicted, as
+	// markLeaving does; nil is markLeaving.
+	mark func(id string, need int64) func(keep bool)
+	// leaveWait, faultCheck and roomCheck are, if not 0, the waits of
+	// those names.
+	leaveWait, faultCheck, roomCheck time.Duration
+}
+
+// or is a wait, or its default if it is 0.
+func or(d, otherwise time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return otherwise
 }
 
 // Main runs a docker command for HTCondor, or refuses it.
@@ -149,28 +172,101 @@ func run(args []string) int {
 func (w wrapper) create(args []string) int {
 	ctx, stop := dieWithParent()
 	defer stop()
-	out, err := w.createCommand(args)
+	out, j, err := w.createCommand(ctx, args)
 	if err != nil {
 		return report(err)
 	}
-	// The startd evicts the job over the same fault, and then it runs
-	// elsewhere. Failing at once would put it on hold.
-	var fault string
-	for range 90 {
-		if fault = w.fault(ctx, w.setting["JOB_NETWORK"]); fault == "" || !w.sleep(ctx, time.Second) {
-			break
+	var converting error
+	if sifimage.IsConverted(j.image) {
+		convert := w.converter
+		if convert == nil {
+			convert = w.convert
+		}
+		for try := 1; ; try++ {
+			converting = convert(ctx, j)
+			if ctx.Err() != nil {
+				return 1
+			}
+			if _, ok := errors.AsType[refusal](converting); ok {
+				return report(converting)
+			}
+			full, ok := errors.AsType[tooFull](converting)
+			if !ok {
+				break
+			}
+			if total := totalSpace(j.workdir); total > 0 && full.need > total {
+				return report(refusef("the .sif image needs %d MiB free to be converted, with the image, and the disk here holds "+
+					"%d MiB in all", inMiB(full.need), total>>20))
+			}
+			if !w.leave(ctx, j, full, try < mostTries) {
+				if ctx.Err() != nil {
+					return 1
+				}
+				return report(full)
+			}
 		}
 	}
+	// A conversion that failed, not for its image, waits for a fault as
+	// well.
+	fault := w.waitOutFault(ctx, j)
 	if ctx.Err() != nil {
 		return 1
 	}
 	if fault != "" {
 		return report(refusal(fault))
 	}
+	if converting != nil {
+		return report(converting)
+	}
 	if code := w.redownload(ctx, args); code != 0 {
 		return code
 	}
 	return run(out[1:])
+}
+
+// mostTries is how many times a job converts its image while room comes
+// and goes.
+const mostTries = 3
+
+// leave records that the disk is too full for a job's conversion, and waits
+// for the startd to evict the job, as owner-probe then tells it to; the job
+// then runs elsewhere. It reports whether the disk had room for the
+// conversion first, if told to look: the conversion is then tried again.
+func (w wrapper) leave(ctx context.Context, j job, full tooFull, look bool) bool {
+	done := w.leaveFor(ctx, j, max(full.need, 1))
+	step := or(w.roomCheck, roomCheck)
+	for waited := time.Duration(0); waited < or(w.leaveWait, leaveWait); waited += step {
+		if !w.sleep(ctx, step) {
+			break
+		}
+		if free := freeSpace(j.workdir); look && full.need > 0 && free >= full.need {
+			done(false)
+			return true
+		}
+	}
+	done(true)
+	return false
+}
+
+// waitOutFault waits, while the machine has a fault, for the startd to
+// evict the job over it, as it does every job, and is the fault that is
+// left, or "". Failing at once would put the job on hold.
+func (w wrapper) waitOutFault(ctx context.Context, j job) string {
+	network := w.setting["JOB_NETWORK"]
+	fault := w.fault(ctx, network)
+	if fault == "" {
+		return ""
+	}
+	done := w.leaveFor(ctx, j, 0)
+	defer done(false)
+	step := or(w.faultCheck, faultCheck)
+	for waited := time.Duration(0); fault != "" && waited < or(w.leaveWait, leaveWait); waited += step {
+		if !w.sleep(ctx, step) {
+			break
+		}
+		fault = w.fault(ctx, network)
+	}
+	return fault
 }
 
 // redownload downloads a job's image again, as pull does, if it is gone:
@@ -335,65 +431,86 @@ func userOf(found map[string][]string) (string, string, error) {
 	return uid, gid, nil
 }
 
-// createCommand is the docker command for a job's container.
-func (w wrapper) createCommand(args []string) ([]string, error) {
+// job is what a job's container is made of.
+type job struct {
+	name                              string // of the container
+	image, sandbox, workdir, uid, gid string
+	cpuset, shares                    string // as the starter gave them, if it did
+	memory                            int64  // bytes; 0 for no limit
+}
+
+// createCommand is the docker command for a job's container, and what the
+// container is made of.
+func (w wrapper) createCommand(ctx context.Context, args []string) ([]string, job, error) {
 	found, image, command, err := parseCreate(args)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	network := htcep.Networks[w.setting["JOB_NETWORK"]].Name
 	if asked, ok := found["--network"]; !ok || len(asked) != 1 || asked[0] != network {
-		return nil, refusef("a job asked for network %q", asked)
+		return nil, job{}, refusef("a job asked for network %q", asked)
 	}
 	sandbox, err := sandboxOf(found["--volume"])
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	uid, gid, err := userOf(found)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	workdir, err := one(found, "--workdir", absolute)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	if !sandboxes.MatchString(workdir) || !strings.HasPrefix(workdir, sandbox) {
-		return nil, refusef("docker create --workdir %s is not allowed", workdir)
+		return nil, job{}, refusef("docker create --workdir %s is not allowed", workdir)
 	}
-	memory, err := one(found, "--memory", megs)
+	memory, mib, err := memoryLimit(found)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
 	name, err := one(found, "--name", container)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
+	}
+
+	j := job{name: name, image: image, sandbox: sandbox, workdir: workdir, uid: uid, gid: gid, memory: mib << 20}
+	target, inside, err := w.placement(ctx, j)
+	if err != nil {
+		return nil, job{}, err
 	}
 
 	// The starter passes the NVIDIA driver's devices to a job that has the GPU.
 	assigned := slices.Contains(found["--device"], "/dev/nvidiactl")
-	out := append([]string{docker, "create"}, w.confinement(image == w.setting["IMAGE"], assigned)...)
+	out := append([]string{docker, "create"}, w.confinement(assigned)...)
 	out = append(out, "--name="+name, "--network="+network, "--memory="+memory, "--memory-swap="+memory,
-		"--volume="+sandbox+":"+sandbox, "--workdir="+workdir, "--user="+uid+":"+gid)
+		"--volume="+sandbox+":"+sandbox, "--workdir="+inside, "--user="+uid+":"+gid)
+	if target != "" {
+		out = append(out, "--volume="+sandbox+":"+target)
+	}
 	if network == "chtc-vpn" {
 		out = append(out, "--dns=10.77.0.1")
 	}
 	for _, o := range []struct {
 		name    string
 		pattern *regexp.Regexp
-	}{{"--cpu-shares", shares}, {"--cpuset-cpus", cpus}, {"--hostname", hostname}} {
+		keep    *string
+	}{{"--cpu-shares", shares, &j.shares}, {"--cpuset-cpus", cpus, &j.cpuset}, {"--hostname", hostname, nil}} {
 		if _, ok := found[o.name]; ok {
 			value, err := one(found, o.name, o.pattern)
 			if err != nil {
-				return nil, err
+				return nil, job{}, err
 			}
 			out = append(out, o.name+"="+value)
+			if o.keep != nil {
+				*o.keep = value
+			}
 		}
 	}
-	for _, variable := range found["-e"] {
-		// The NVIDIA runtime takes orders from these.
-		if strings.Contains(variable, "=") && !strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
-			out = append(out, "--env="+variable)
-		}
+	converted := sifimage.IsConverted(image)
+	out = append(out, environment(found["-e"], converted, sandbox, target, inside)...)
+	if converted {
+		out = append(out, apptainerEnvironment(image, workdir)...)
 	}
 	if folder := filepath.Dir(w.cacheSocket); network != "none" && w.exists(w.cacheSocket) {
 		// For a client that takes the value as PELICAN_CLIENT_PREFERREDCACHES
@@ -403,15 +520,94 @@ func (w wrapper) createCommand(args []string) ([]string, error) {
 	if _, ok := found["--entrypoint"]; ok {
 		entrypoint, err := one(found, "--entrypoint", anything)
 		if err != nil {
-			return nil, err
+			return nil, job{}, err
 		}
-		out = append(out, "--entrypoint="+entrypoint)
+		if converted {
+			// As "apptainer exec": the image's entrypoint, which runs
+			// Apptainer's action, runs the command.
+			command = append([]string{entrypoint}, command...)
+		} else {
+			out = append(out, "--entrypoint="+entrypoint)
+		}
 	}
 	local, err := w.jobsImage(image)
 	if err != nil {
-		return nil, err
+		return nil, job{}, err
 	}
-	return append(append(out, local), command...), nil
+	if target != "" && len(command) > 0 {
+		command = append([]string{retarget(command[0], sandbox, target)}, command[1:]...)
+	}
+	return append(append(out, local), command...), j, nil
+}
+
+// memoryLimit is the job's memory, as the starter gives it and in MiB.
+func memoryLimit(found map[string][]string) (string, int64, error) {
+	memory, err := one(found, "--memory", megs)
+	if err != nil {
+		return "", 0, err
+	}
+	mib, err := strconv.ParseInt(strings.TrimSuffix(memory, "m"), 10, 64)
+	if err != nil || mib <= 0 || mib > 1<<30 {
+		return "", 0, refusef("docker create --memory %s is not allowed", memory)
+	}
+	return memory, mib, nil
+}
+
+// apptainerEnvironment is what Apptainer says of the image in a container:
+// its file, in the job's directory, and the file's name.
+func apptainerEnvironment(image, workdir string) []string {
+	n, ok := sifimage.Parse(image)
+	file := n.File
+	if n.Path != "" {
+		file = path.Base(n.Path)
+	}
+	if !ok || file == "" {
+		return nil
+	}
+	var out []string
+	for _, prefix := range []string{"APPTAINER_", "SINGULARITY_"} {
+		out = append(out, "--env="+prefix+"CONTAINER="+workdir+"/"+file, "--env="+prefix+"NAME="+file)
+	}
+	return out
+}
+
+// placement is where a job's directory also goes in its container, from
+// its container_target_dir, or "", and where the job starts.
+func (w wrapper) placement(ctx context.Context, j job) (target, inside string, err error) {
+	if !sifimage.IsConverted(j.image) {
+		return "", j.workdir, nil
+	}
+	if target, err = w.targetDir(ctx, j); err != nil || target == "" {
+		return "", j.workdir, err
+	}
+	return target, target + strings.TrimPrefix(j.workdir, j.sandbox), nil
+}
+
+// environment is the options for the job's environment variables, as the
+// starter gives them, with the job's directory at target if there is one.
+// A .sif job without a HOME of its own gets the directory it starts in.
+func environment(variables []string, converted bool, sandbox, target, inside string) []string {
+	var out []string
+	home := false
+	for _, variable := range variables {
+		// The NVIDIA runtime takes orders from these.
+		if !strings.Contains(variable, "=") || strings.HasPrefix(strings.ToUpper(variable), "NVIDIA_") {
+			continue
+		}
+		if target != "" {
+			if scratch, ok := strings.CutPrefix(variable, "_CONDOR_SCRATCH_DIR="); ok {
+				out = append(out, "--env=_CONDOR_SCRATCH_DIR_OUTSIDE_CONTAINER="+scratch)
+			}
+			variable = retarget(variable, sandbox, target)
+		}
+		out = append(out, "--env="+variable)
+		home = home || strings.HasPrefix(variable, "HOME=")
+	}
+	if converted && !home {
+		// As Apptainer gave it, with -H
+		out = append(out, "--env=HOME="+inside)
+	}
+	return out
 }
 
 // slotUser is whether a number, in decimal, is that of a slot user or more.
@@ -420,35 +616,13 @@ func slotUser(n string) bool {
 	return len(n) > len(firstUID) || len(n) == len(firstUID) && n >= firstUID
 }
 
-// apparmor is the option for the AppArmor profile this container runs
-// under, which also lets Apptainer work. On a host without AppArmor,
-// /proc/self/attr/current has the label of another module, such as
-// SELinux's system_u:system_r:spc_t:s0, which names no profile.
-func (w wrapper) apparmor() []string {
-	text, _ := w.read("/proc/self/attr/apparmor/current")
-	if text == "" {
-		text, _ = w.read("/proc/self/attr/current")
-	}
-	m := profile.FindStringSubmatch(strings.Trim(text, "\x00\n"))
-	if m == nil || m[1] == "unconfined" || m[1] == "docker-default" {
-		return nil
-	}
-	return []string{"--security-opt", "apparmor=" + m[1]}
-}
-
-var profile = regexp.MustCompile(`^(\S+) \((?:enforce|complain|kill|unconfined|prompt)\)$`)
-
 // confinement are the options that hold every job's container; assigned:
 // HTCondor gave the job the GPU.
-func (w wrapper) confinement(forApptainer, assigned bool) []string {
+func (w wrapper) confinement(assigned bool) []string {
 	parent, _ := w.read(htcep.Local + "/cgroup-parent")
 	out := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--log-driver=none",
 		"--label=org.htcondorproject=True", "--label=" + label, "--pull=never", "--restart=no", "--ipc=private",
 		"--pids-limit=8192", "--shm-size=8g", "--oom-score-adj=1000", "--cgroup-parent=" + strings.TrimSpace(parent)}
-	if forApptainer {
-		out = append(out, "--security-opt", "seccomp="+htcep.Lib+"/seccomp.json", "--device=/dev/fuse")
-		out = append(out, w.apparmor()...)
-	}
 	return append(out, w.gpuArgs(assigned)...)
 }
 
@@ -467,6 +641,12 @@ func (w wrapper) gpuArgs(assigned bool) []string {
 func (w wrapper) local(image string) (string, error) {
 	if image == w.setting["IMAGE"] {
 		return image, nil
+	}
+	if sifimage.IsConverted(image) {
+		if _, ok := sifimage.Parse(image); !ok {
+			return "", refusef("%.200q is not the name of a converted image", image)
+		}
+		return ours + image, nil
 	}
 	if rest, ok := strings.CutPrefix(image, annotated); ok {
 		user, rest, _ := strings.Cut(rest, "/")

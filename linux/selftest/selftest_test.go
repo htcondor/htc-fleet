@@ -15,6 +15,7 @@
 package selftest
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,9 +24,10 @@ import (
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/sif2oci"
 )
 
-var works = map[string]string{"SIF": "fuse", "GPU": "yes"}
+var works = map[string]string{"GPU": "yes"}
 
 // outcome is a trial's: what works, or why it failed.
 type outcome struct {
@@ -41,11 +43,17 @@ type ran struct {
 	calls    []bool
 }
 
+// conversion is how the test's conversion of a .sif image ends.
+var conversion error
+
 // runWith runs the test with each trial giving the next of outcomes.
 func runWith(t *testing.T, outcomes []outcome, gpu, wsl bool) ran {
 	t.Helper()
-	wasTrial, wasArgs, wasWSL, wasBroken := trial, gpuArgs, wslGPU, gpuBroken
-	defer func() { trial, gpuArgs, wslGPU, gpuBroken = wasTrial, wasArgs, wasWSL, wasBroken }()
+	wasTrial, wasConvert, wasArgs, wasWSL, wasBroken := trial, convert, gpuArgs, wslGPU, gpuBroken
+	defer func() {
+		trial, convert, gpuArgs, wslGPU, gpuBroken = wasTrial, wasConvert, wasArgs, wasWSL, wasBroken
+	}()
+	convert = func() error { return conversion }
 	gpuBroken = filepath.Join(t.TempDir(), "gpu-broken")
 	if err := os.WriteFile(gpuBroken, []byte("from an earlier run\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -71,13 +79,13 @@ func runWith(t *testing.T, outcomes []outcome, gpu, wsl bool) ran {
 
 func TestAGPUThatWorks(t *testing.T) {
 	r := runWith(t, []outcome{{works, nil}}, true, true)
-	if r.out != "HasSIF = True\nSifMethod = \"fuse\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{true}) {
+	if r.out != "HasSIF = True\nSifMethod = \"oci\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{true}) {
 		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
 	}
 }
 
 func TestWSLDropsAGPUTheJobDoesNotSee(t *testing.T) {
-	r := runWith(t, []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}}, true, true)
+	r := runWith(t, []outcome{{map[string]string{"GPU": "no"}, nil}}, true, true)
 	if r.err != nil || !slices.Equal(r.calls, []bool{true}) || !strings.HasSuffix(r.out, "\nHTC_EP_GPU_BROKEN = true\n") ||
 		r.why != "a job's container does not see the GPU\n" {
 		t.Errorf("%q %q %v %v", r.out, r.why, r.err, r.calls)
@@ -102,7 +110,7 @@ func TestWhatIsNotTheGPUStillFails(t *testing.T) {
 }
 
 func TestASparkFails(t *testing.T) {
-	for _, o := range []outcome{{map[string]string{"SIF": "fuse", "GPU": "no"}, nil}, {nil, errors.New("a job's container did not run")}} {
+	for _, o := range []outcome{{map[string]string{"GPU": "no"}, nil}, {nil, errors.New("a job's container did not run")}} {
 		r := runWith(t, []outcome{o}, true, false)
 		if r.err == nil || !strings.HasPrefix(r.err.Error(), "a job's container") || r.out != "" || r.why != "" ||
 			!slices.Equal(r.calls, []bool{true}) {
@@ -112,10 +120,54 @@ func TestASparkFails(t *testing.T) {
 }
 
 func TestWithoutAGPU(t *testing.T) {
+	defer func() { conversion = nil }()
+	conversion = errors.New("no room")
 	for _, wsl := range []bool{true, false} {
-		r := runWith(t, []outcome{{map[string]string{"SIF": "no", "GPU": "no"}, nil}}, false, wsl)
-		if r.out != "HasSIF = False\nSifMethod = \"no\"\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
+		r := runWith(t, []outcome{{map[string]string{"GPU": "no"}, nil}}, false, wsl)
+		if r.out != "HasSIF = False\n" || r.why != "" || r.err != nil || !slices.Equal(r.calls, []bool{false}) {
 			t.Errorf("wsl %v: %q %q %v %v", wsl, r.out, r.why, r.err, r.calls)
 		}
+	}
+}
+
+// In WSL nvidia-smi may be only where Windows put it.
+func TestTheJobFindsWSLsNvidiaSMI(t *testing.T) {
+	was := wslNvidiaSMI
+	defer func() { wslNvidiaSMI = was }()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	wslNvidiaSMI = filepath.Join(dir, "none")
+	if gpu, err := seesGPU(); gpu || err != nil {
+		t.Errorf("without nvidia-smi: %v %v", gpu, err)
+	}
+	wslNvidiaSMI = filepath.Join(dir, "wsl-nvidia-smi")
+	if err := os.WriteFile(wslNvidiaSMI, []byte("#!/bin/sh\necho 'GPU 0: NVIDIA RTX A2000 (UUID: GPU-1)'\n"), 0o700); err != nil { //nolint:gosec // a test's script
+		t.Fatal(err)
+	}
+	if gpu, err := seesGPU(); !gpu || err != nil {
+		t.Errorf("with WSL's: %v %v", gpu, err)
+	}
+}
+
+// TestSIFConfig: HasSIF is advertised only if the conversion worked.
+func TestSIFConfig(t *testing.T) {
+	if got := sifConfig(nil); got != "HasSIF = True\nSifMethod = \"oci\"\n" {
+		t.Errorf("%q", got)
+	}
+	if got := sifConfig(errors.New("no")); got != "HasSIF = False\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestImage: the embedded image is one that converts, with Apptainer's
+// action.
+func TestImage(t *testing.T) {
+	info, err := sif2oci.Inspect(bytes.NewReader(image), int64(len(image)))
+	if err != nil || info.Inodes == 0 {
+		t.Fatalf("%+v %v", info, err)
+	}
+	var out bytes.Buffer
+	if _, err := sif2oci.Write(&out, bytes.NewReader(image), int64(len(image)), sif2oci.Image{Tags: []string{"x/y:z"}}, sif2oci.Options{}); err != nil {
+		t.Fatal(err)
 	}
 }

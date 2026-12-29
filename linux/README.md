@@ -188,8 +188,9 @@ and the query part of URLs.
 The pool token needs the identity `EP@POOL` and only the `ADVERTISE_STARTD`
 authorization.
 
-The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, `SifMethod`
-(`fuse` or `unpacked`), `JobNetwork`, `JobsReason`, which says why it takes
+The machine advertises `IsDesktop`, `BackfillSlot`, `HasSIF`, which is
+`True` if self-test converted a `.sif` image, `SifMethod` (`oci`: `.sif`
+images run as Docker images), `JobNetwork`, `JobsReason`, which says why it takes
 jobs or does not, and `JobsBlockedBy`, the same as categories: `owner`,
 `unseen`, `memory`, `disk`, `load`, `schedule`, `fault`, `vpn` and `draining`, and
 `JobsBlockedReason`, the reasons of those categories that come first: a
@@ -215,7 +216,21 @@ the same path. Objects that need a token, and those larger than a quarter of the
 cache, are downloaded without it. The machine's owner can read what is cached.
 
 Plain, `docker` and `container` universe jobs work, the last with `docker://`
-and `.sif` images. These do not work: images in private registries, images in
+and `.sif` images. A `.sif` image must be SquashFS, compressed with gzip,
+zstd, xz or lz4, not encrypted, and of at most 4M files and directories.
+Converting it takes 256 MiB of memory and 1 KiB for each file and directory;
+`request_memory` must cover the 1 KiB for each. An
+`osdf://` one whose MD5 the cache gives is downloaded only if the machine has
+not converted it before; neither the download nor the converted image counts
+against the job's disk. Its job gets an entry in
+`/etc/passwd` and `/etc/group`, `APPTAINER_CONTAINER` and `APPTAINER_NAME`,
+as with Apptainer; `docker_override_entrypoint` runs the executable through
+Apptainer's action, as `apptainer exec` does. `container_target_dir` works
+with `.sif` images, as with Apptainer. A `.sif` job goes back to the queue if
+the machine's disk is too full to convert its image. While the disk has less
+free than that job needed, for up to 5 minutes, no `.sif` job starts: the slot
+has `SIFDiskFull = True`. A `.sif` job is held if converting its image needs more
+than the whole disk. These do not work: images in private registries, images in
 registries on private networks, `container_service_names`,
 `condor_ssh_to_job`, `condor_chirp`, jobs' own transfer plugins, and
 pre- and post-commands.
@@ -288,6 +303,6 @@ release.
 |---|---|
 | `ZYGOTE=DIR` | The htc-zygote module. Default: the parent directory if it holds one, otherwise `~/projects/htc-fleet`. |
 | `CCB=DIR` | Where `htc-ccb` and `htc-ccb-vpn` for Linux are. Without them the VPN is tested only with a driver that fails. |
-| `STRICT=1` | Fail instead of skipping a check, such as those that need FUSE or AppArmor |
+| `STRICT=1` | Fail instead of skipping a check, such as those that need AppArmor |
 | `MAY_SKIP=TEXT` | With `STRICT`, still skip a check whose reason contains TEXT |
 | `KEEP=1` | Leave everything running at the end |

@@ -83,18 +83,3 @@ func TestDiff(t *testing.T) {
 		t.Errorf("%d", code)
 	}
 }
-
-// TestSeccomp: the profile in the image's files is what seccomp writes.
-func TestSeccomp(t *testing.T) {
-	var stdout bytes.Buffer
-	if code := run([]string{"seccomp", "../../tools/docker-seccomp.json"}, &stdout, &bytes.Buffer{}); code != 0 {
-		t.Fatal(code)
-	}
-	want, err := os.ReadFile("../../files/seccomp.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(stdout.Bytes(), want) {
-		t.Error("not linux/files/seccomp.json")
-	}
-}

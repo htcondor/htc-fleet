@@ -21,6 +21,12 @@
 // machine's state for htc-zygote: a problem first, then draining, then the
 // lending hours, then the owner.
 //
+// SIFDiskFull says that the disk is too full for a .sif image that a job
+// could not convert in the last few minutes, and LeavingJobs the
+// GlobalJobIds of the jobs whose containers the docker wrapper waits to
+// create until the startd evicts them: the policy starts no .sif job while
+// the disk is full, and kills the starters of those jobs at once.
+//
 // JobsDecidedAt says when, so that the policy can count an answer that is
 // not renewed as none. A report that is missing or old makes its values
 // unknown, which counts as the owner being here. A network that is not known
@@ -90,11 +96,16 @@ func Main([]string) (code int) {
 	_, err = os.Stat(filepath.Join(htcep.Local, "draining"))
 	vpn, _ := htcep.Read(filepath.Join(htcep.Local, "vpn"))
 	broken, _ := htcep.Read(htcep.GPUBroken)
+	var room sifRoom
+	if free, err := freeMB(htcep.Execute); err == nil {
+		room.full, room.jobs = dockerwrap.Leaving(free<<20, time.Now())
+	}
 	in := inputs{
 		gpu:      htcep.WSLGPU() && htcep.GPUShared(),
 		broken:   strings.TrimSpace(broken),
 		seen:     seenByWatch(text, ok && htcep.Fresh(text, 30)),
 		disk:     disk,
+		room:     room,
 		draining: err == nil,
 		env:      environ(),
 		fault: func(network string) string {
@@ -134,10 +145,18 @@ func decidedAt(now float64) int64 {
 	return int64(math.Floor(now))
 }
 
+// sifRoom is whether the disk is too full for .sif images, and the
+// GlobalJobIds of the jobs that wait to leave.
+type sifRoom struct {
+	full bool
+	jobs []string
+}
+
 // inputs are what the probe decides from.
 type inputs struct {
 	seen     map[string]value
 	disk     int64
+	room     sifRoom
 	draining bool
 	env      map[string]string           // the limits, from STARTD_CRON_OWNER_ENV, and JOB_NETWORK
 	fault    func(network string) string // why no job may start at the moment
@@ -165,7 +184,7 @@ func answer(in inputs) (string, decision, error) {
 	if err != nil {
 		return "", d, err
 	}
-	out := output(in.seen, in.disk, d, leave, wait, in.now)
+	out := output(in.seen, in.disk, in.room, d, leave, wait, in.now)
 	if in.gpu {
 		gpuStart, gpuLeave, gpuWhy := gpuJobs(in.seen, in.env, in.broken)
 		out += fmt.Sprintf("GpuJobsMayStart = %s\nGpuJobsMustLeave = %s\nGpuJobsReason = \"%s\"\n",
@@ -231,7 +250,7 @@ func environ() map[string]string {
 
 // output is what the startd reads: the watcher's values, and the answer and
 // why and when.
-func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.Reason, now float64) string {
+func output(seen map[string]value, disk int64, room sifRoom, d decision, leave, wait []htcep.Reason, now float64) string {
 	var b strings.Builder
 	for _, name := range fromWatch {
 		fmt.Fprintf(&b, "%s = %s\n", name, seen[name])
@@ -240,15 +259,34 @@ func output(seen map[string]value, disk int64, d decision, leave, wait []htcep.R
 	for _, r := range htcep.FirstBlocked(append(append([]htcep.Reason{}, leave...), wait...)) {
 		texts = append(texts, r.Text)
 	}
-	fmt.Fprintf(&b, "HostDiskFreeMb = %d\nJobsMayStart = %s\nJobsMustLeave = %s\nOwnerBack = %s\n"+
+	fmt.Fprintf(&b, "HostDiskFreeMb = %d\nSIFDiskFull = %s\nLeavingJobs = \"%s\"\n", disk, title(room.full),
+		classAdString(joinWithin(room.jobs, mostText)))
+	fmt.Fprintf(&b, "JobsMayStart = %s\nJobsMustLeave = %s\nOwnerBack = %s\n"+
 		"JobsMustDie = %s\nJobsReason = \"%s\"\nJobsBlockedBy = \"%s\"\nJobsBlockedReason = \"%s\"\nJobsDecidedAt = %d\n",
-		disk, title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), classAdString(d.why),
+		title(d.mayStart), title(d.mustLeave), title(ownerBack(leave)), title(d.mustDie), classAdString(d.why),
 		classAdString(strings.Join(blockedBy(leave, wait), ", ")), classAdString(strings.Join(texts, "; ")), decidedAt(now))
 	return b.String()
 }
 
 // mostText is the most bytes of text in one of the probe's strings.
 const mostText = 1000
+
+// joinWithin is words with spaces between, as many whole words as fit in
+// most bytes.
+func joinWithin(words []string, most int) string {
+	var b strings.Builder
+	for _, w := range words {
+		sep := min(b.Len(), 1)
+		if b.Len()+sep+len(w) > most {
+			break
+		}
+		if sep > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(w)
+	}
+	return b.String()
+}
 
 // classAdString is text that can go between the quotes of a ClassAd string,
 // in the old syntax that the startd reads its cron jobs' output in as well as

@@ -19,6 +19,10 @@
 // If the cache does not have an object and cannot get it, the plugin goes on
 // to the federation's caches. What fails all the same is downloaded again
 // without the cache.
+//
+// The job's .sif image is not downloaded if the cache gives its checksum:
+// the docker wrapper makes the Docker image from the object, and downloads
+// it only if no image of that object is on this machine.
 package pelicanplugin
 
 import (
@@ -327,6 +331,16 @@ func sameKeys(a, b ordered) bool {
 	return true
 }
 
+// throughCache runs HTCondor's plugin with the cache in front, and downloads
+// once more what failed.
+func throughCache(args, environ []string) (int, error) {
+	code, err := run(args, append(environ[:len(environ):len(environ)], "PELICAN_CLIENT_PREFERREDCACHES=unix://"+cacheSocket+",+"))
+	if err == nil && code != 0 {
+		code, err = again(args, environ)
+	}
+	return code, err
+}
+
 // Main runs HTCondor's plugin with these arguments, through the cache if the
 // downloads may come from it.
 func Main(args []string) int {
@@ -336,10 +350,7 @@ func Main(args []string) int {
 		fmt.Fprintf(os.Stderr, "pelican_plugin: %v\n", err)
 		return 1
 	}
-	code, err := run(args, append(environ[:len(environ):len(environ)], "PELICAN_CLIENT_PREFERREDCACHES=unix://"+cacheSocket+",+"))
-	if err == nil && code != 0 {
-		code, err = again(args, environ)
-	}
+	code, err := withoutImage(args, environ, os.Getenv("_CONDOR_JOB_AD"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pelican_plugin: %v\n", err)
 		return 1

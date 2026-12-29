@@ -25,6 +25,22 @@ linters:
     - dupl
     - bodyclose
     - noctx
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # sif2oci stands alone: the standard library, its own packages and
+        # the compression libraries. sif2oci/boundary_test.go checks the same.
+        sif2oci:
+          list-mode: strict
+          files:
+            - "${base-path}/sif2oci/**"
+          allow:
+            - $gostd
+            - github.com/htcondor/htc-fleet/sif2oci
+            - github.com/klauspost/compress
+            - github.com/pierrec/lz4/v4
+            - github.com/ulikunitz/xz
   exclusions:
     rules:
       # It reads and writes the files that its user names.

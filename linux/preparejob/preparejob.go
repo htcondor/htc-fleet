@@ -19,6 +19,14 @@
 // Everything printed is a constant, except the name of the image, which must
 // first match the pattern for one. Whatever the job says about networks,
 // ports or mounts is replaced.
+//
+// A .sif image becomes a Docker image that the docker wrapper makes from it:
+// the hook names it by the SHA-256 of the file in the job's directory, or,
+// for an osdf:// or pelican:// image that HTCondor's plugin left to the
+// wrapper, by the object's path and the checksum that Pelican's cache
+// reports for it. Whether the disk has room to convert the image is the
+// docker wrapper's to find, as only it can ask Docker whether the image is
+// here already.
 package preparejob
 
 import (
@@ -26,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -33,11 +42,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/htcondor/htc-fleet/internal/nets"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 // How the starter reads HookStatusCode
@@ -67,11 +78,21 @@ type hook struct {
 	blocked  func() ([]netip.Prefix, bool)
 	wayOut   func() bool
 	lookup   func(host string, port int) ([]netip.Addr, error)
+	// iwd is the job's directory, as the starter gives it, which must match
+	// sandbox.
+	iwd     func() string
+	sandbox *regexp.Regexp
+	// object is what Pelican's cache says of an object.
+	object func(path string) (sifimage.Object, bool)
 }
 
 // Main reads a job's ad and prints what changes in it.
 func Main([]string) int {
-	h := hook{settings: htcep.Settings, blocked: htcep.BlockedNetworks, wayOut: htcep.WayOut, lookup: lookup}
+	h := hook{settings: htcep.Settings, blocked: htcep.BlockedNetworks, wayOut: htcep.WayOut, lookup: lookup,
+		iwd: func() string { return os.Getenv("_CONDOR_JOB_IWD") }, sandbox: sandboxes,
+		object: func(path string) (sifimage.Object, bool) {
+			return sifimage.Lookup(context.Background(), htcep.CacheSocket, path)
+		}}
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "prepare-job: %v\n", err)
@@ -148,7 +169,7 @@ func imageOf(ad map[string]string) (string, error) {
 			if m == nil {
 				return "", refusal{hold, "the container image is not the name of an image in a registry"}
 			}
-			if _, ok := htcep.ParseImage(m[1]); !ok {
+			if _, ok := htcep.ParseImage(m[1]); !ok || sifimage.IsConverted(m[1]) {
 				return "", refusal{hold, "the container image is not the name of an image in a registry"}
 			}
 			// HTCondor's name for an image that a user's job ran in here
@@ -342,9 +363,9 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 	}
 	switch {
 	case sif:
-		image = setting["IMAGE"]
-		out = append(out, attribute{"Cmd", `"` + htcep.Lib + `/run-sif"`}, // which reads the job's own command from its ad
-			attribute{"TransferExecutable", "False"})
+		if image, err = h.sifImage(ad); err != nil {
+			return nil, err
+		}
 	case docker:
 		if image, err = imageOf(ad); err != nil {
 			return nil, err
@@ -371,4 +392,66 @@ func (h hook) decide(ad map[string]string) ([]attribute, error) {
 		}
 	}
 	return append(out, attribute{"DockerImage", `"` + image + `"`}), nil
+}
+
+var (
+	escaped   = regexp.MustCompile(`\\(.)`)
+	quoted    = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"$`)
+	sandboxes = regexp.MustCompile(`^` + regexp.QuoteMeta(htcep.Execute) + `/dir_[0-9]+(/scratch)?$`)
+)
+
+// sifImage names the Docker image of a job's .sif image.
+func (h hook) sifImage(ad map[string]string) (string, error) {
+	m := quoted.FindStringSubmatch(ad["containerimage"])
+	if m == nil {
+		return "", refusal{hold, "the job names no .sif image"}
+	}
+	container := escaped.ReplaceAllString(m[1], "$1")
+	file := imageFile(container)
+	iwd := h.iwd()
+	if !h.sandbox.MatchString(iwd) {
+		return "", errors.New("_CONDOR_JOB_IWD is not a job's directory")
+	}
+	f, err := os.OpenFile(iwd+"/"+file, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // in the job's own directory, as its user
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// condor_submit keeps a URL here and the file's name in ContainerImage.
+		if m := quoted.FindStringSubmatch(ad["containerimagefullpath"]); m != nil {
+			container = escaped.ReplaceAllString(m[1], "$1")
+		}
+		return h.objectImage(container)
+	case err != nil:
+		return "", refusal{hold, "the .sif image cannot be read"}
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return "", refusal{hold, "the .sif image is not a file; images that are directories do not work here"}
+	}
+	sums, err := sifimage.Hash(f)
+	if err != nil {
+		return "", err
+	}
+	name, ok := sifimage.FileName(file, sums.SHA256)
+	if !ok {
+		return "", refusal{hold, "the .sif image's file name is longer than 96 characters, or has characters other than letters, digits and ._~+-"}
+	}
+	return name, nil
+}
+
+// objectImage names the image of an object that HTCondor's plugin did not
+// download into iwd, because the cache gave its checksum.
+func (h hook) objectImage(container string) (string, error) {
+	path, ok := sifimage.ObjectPath(container, htcep.Federation())
+	if !ok {
+		return "", refusal{hold, "the .sif image is not in the job's directory"}
+	}
+	o, ok := h.object(path)
+	if !ok {
+		return "", refusal{requeue, "the .sif image was not downloaded, and the cache no longer gives its checksum"}
+	}
+	name, ok := sifimage.URLName(path, o.Checksum)
+	if !ok {
+		return "", refusal{hold, "the .sif image's path cannot be named"}
+	}
+	return name, nil
 }

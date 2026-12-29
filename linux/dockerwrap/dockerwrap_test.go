@@ -16,12 +16,16 @@ package dockerwrap
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/htcondor/htc-fleet/linux/htcep"
+	"github.com/htcondor/htc-fleet/linux/sifimage"
 )
 
 var (
@@ -44,11 +48,19 @@ func reading(files map[string]string) func(string) (string, bool) {
 	}
 }
 
+// adReading reads a job's ad from files, as .job.ad in the job's directory.
+func adReading(files map[string]string) func(context.Context, job) (string, bool) {
+	return func(_ context.Context, j job) (string, bool) {
+		text, ok := files[j.workdir+"/.job.ad"]
+		return text, ok
+	}
+}
+
 func testWrapper(setting map[string]string, files map[string]string) wrapper {
 	if files == nil {
 		files = cgroupOnly
 	}
-	return wrapper{setting: setting, read: reading(files), exists: func(string) bool { return false },
+	return wrapper{setting: setting, read: reading(files), jobAd: adReading(files), exists: func(string) bool { return false },
 		gpuShared: func() bool { return false }, cacheSocket: htcep.CacheSocket}
 }
 
@@ -56,7 +68,7 @@ func with(args ...[]string) []string { return slices.Concat(args...) }
 
 func create(t *testing.T, args []string, files map[string]string) []string {
 	t.Helper()
-	out, err := testWrapper(settings, files).createCommand(args)
+	out, _, err := testWrapper(settings, files).createCommand(t.Context(), args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}
@@ -65,7 +77,7 @@ func create(t *testing.T, args []string, files map[string]string) []string {
 
 func refused(t *testing.T, args []string) string {
 	t.Helper()
-	out, err := testWrapper(settings, nil).createCommand(args)
+	out, _, err := testWrapper(settings, nil).createCommand(t.Context(), args)
 	if err == nil {
 		t.Fatalf("not refused %q: %q", args, out)
 	}
@@ -115,7 +127,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 	}
 	w := testWrapper(settings, nil)
 	w.cacheSocket, w.exists = d+"/pelican.sock", exists
-	options, err := w.createCommand(with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
+	options, _, err := w.createCommand(t.Context(), with(starter, []string{"-e", "HTC_EP_PELICAN_CACHE=x", "alpine"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +136,7 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 		alone = append(alone, strings.ReplaceAll(o, "--network=chtc-jobs", "--network=none"))
 	}
 	w.setting = map[string]string{"JOB_NETWORK": "none", "IMAGE": own}
-	without, err := w.createCommand(append(alone, "alpine"))
+	without, _, err := w.createCommand(t.Context(), append(alone, "alpine"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,41 +162,113 @@ func TestTheCacheIfThereIsOne(t *testing.T) {
 	}
 }
 
-func apparmorOptions(out []string) []string {
-	var found []string
-	for _, o := range out {
-		if strings.Contains(o, "apparmor") {
-			found = append(found, o)
-		}
-	}
-	return found
-}
-
-func TestOnlyApptainerGetsTheLooserProfiles(t *testing.T) {
+// TestEveryJobIsHeldAlike: the release's own image and a converted .sif
+// image get the options every job gets: no profile of their own, no FUSE.
+func TestEveryJobIsHeldAlike(t *testing.T) {
 	files := map[string]string{htcep.Local + "/cgroup-parent": "x", "/proc/self/attr/apparmor/current": "htc-ep (enforce)\n"}
-	out := create(t, with(starter, []string{own, "run-sif"}), files)
-	if !slices.Contains(out, "seccomp="+htcep.Lib+"/seccomp.json") || !slices.Contains(out, "apparmor=htc-ep") {
-		t.Errorf("for Apptainer: %q", out)
-	}
-	if slices.Contains(create(t, with(starter, []string{"alpine"}), files), "apparmor=htc-ep") {
-		t.Error("another image got the profile")
+	sif, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	want := slices.DeleteFunc(create(t, with(starter, []string{"alpine"}), files), func(o string) bool { return !strings.HasPrefix(o, "-") })
+	for _, image := range []string{own, sif} {
+		got := slices.DeleteFunc(create(t, with(starter, []string{image, "x"}), files), func(o string) bool {
+			return !strings.HasPrefix(o, "-") || strings.HasPrefix(o, "--env=HOME=") ||
+				strings.HasPrefix(o, "--env=APPTAINER_") || strings.HasPrefix(o, "--env=SINGULARITY_")
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, not %q", image, got, want)
+		}
+		for _, o := range got {
+			if strings.Contains(o, "seccomp") || strings.Contains(o, "apparmor") || strings.Contains(o, "fuse") {
+				t.Errorf("%s: %q", image, o)
+			}
+		}
 	}
 }
 
-func TestApparmorOnlyFromAnApparmorLabel(t *testing.T) {
-	for _, c := range []struct {
-		files map[string]string
-		want  []string
-	}{
-		{map[string]string{"/proc/self/attr/current": "htc-ep (enforce)\n"}, []string{"apparmor=htc-ep"}},
-		{map[string]string{"/proc/self/attr/current": "system_u:system_r:spc_t:s0\x00"}, nil},
-		{map[string]string{"/proc/self/attr/current": "unconfined\n"}, nil},
-		{map[string]string{}, nil},
+// TestSIFImages: a converted image is named on this machine as the job
+// names it, gets the job's directory as HOME as Apptainer gave it, and is
+// never downloaded.
+func TestSIFImages(t *testing.T) {
+	sum := strings.Repeat("c", 64)
+	file, _ := sifimage.FileName("a.sif", sum)
+	object, _ := sifimage.URLName("/ospool/a.sif", "md5-"+strings.Repeat("01020304", 4))
+	w := testWrapper(settings, nil)
+	for image, want := range map[string]string{
+		file:                          "chtc-job/" + file,
+		object:                        "chtc-job/" + object,
+		sifimage.LocalName(sum):       "chtc-job/" + sifimage.LocalName(sum),
+		"htcondor.org/u_at_x/" + file: "htcondor.org/u_at_x/" + file,
 	} {
-		c.files[htcep.Local+"/cgroup-parent"] = "x"
-		if got := apparmorOptions(create(t, with(starter, []string{own, "run-sif"}), c.files)); !slices.Equal(got, c.want) {
-			t.Errorf("%q: %q, not %q", c.files, got, c.want)
+		if got, err := w.local(image); err != nil || got != want {
+			t.Errorf("%s: %q %v", image, got, err)
 		}
+	}
+	for _, bad := range []string{sifimage.Host + "/sif:latest", sifimage.Host + "/file/x:sha256-" + sum[:10], "HTC-EP.INVALID/sif"} {
+		if got, err := w.local(bad); err == nil {
+			t.Errorf("%s: %q", bad, got)
+		}
+	}
+	out, j, err := w.createCommand(t.Context(), with(starter, []string{file, "./run"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(out, "--env=HOME="+sandbox+"/scratch") || !slices.Contains(out, "chtc-job/"+file) {
+		t.Errorf("%q", out)
+	}
+	if j.image != file || j.sandbox != sandbox || j.workdir != sandbox+"/scratch" || j.uid != "1900000001" {
+		t.Errorf("%+v", j)
+	}
+	out = create(t, with(starter, []string{"-e", "HOME=/elsewhere", file, "./run"}), nil)
+	if slices.Contains(out, "--env=HOME="+sandbox+"/scratch") {
+		t.Errorf("the job's own HOME was replaced: %q", out)
+	}
+	if slices.ContainsFunc(create(t, with(starter, []string{"alpine"}), nil), func(o string) bool { return strings.HasPrefix(o, "--env=HOME") }) {
+		t.Error("a registry image's job got a HOME")
+	}
+	if code := w.pull(t.Context(), file); code != 0 {
+		t.Errorf("pull: %d", code)
+	}
+}
+
+// TestSIFEnvironment: Apptainer's variables name the image's file in the
+// job's directory, for a file or an object; a registry image gets none.
+func TestSIFEnvironment(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	object, _ := sifimage.URLName("/ospool/u/py.sif", "md5-"+strings.Repeat("01020304", 4))
+	for image, name := range map[string]string{file: "a.sif", object: "py.sif"} {
+		out := create(t, with(starter, []string{image, "./run"}), nil)
+		for _, want := range []string{"--env=APPTAINER_CONTAINER=" + sandbox + "/scratch/" + name, "--env=APPTAINER_NAME=" + name,
+			"--env=SINGULARITY_CONTAINER=" + sandbox + "/scratch/" + name, "--env=SINGULARITY_NAME=" + name} {
+			if !slices.Contains(out, want) {
+				t.Errorf("%s: no %s in %q", image, want, out)
+			}
+		}
+	}
+	if slices.ContainsFunc(create(t, with(starter, []string{"alpine"}), nil), func(o string) bool { return strings.Contains(o, "APPTAINER") }) {
+		t.Error("a registry image's job got Apptainer's variables")
+	}
+}
+
+// TestSIFEntrypointOverride: with docker_override_entrypoint, a converted
+// image keeps its entrypoint, which runs Apptainer's action, and the
+// executable comes first in the command, as with "apptainer exec"; a
+// registry image's entrypoint is replaced.
+func TestSIFEntrypointOverride(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	out := create(t, with(starter, []string{"--entrypoint", "/usr/bin/python3", file, "-c", "print(1)"}), nil)
+	at := slices.Index(out, "chtc-job/"+file)
+	if at < 0 || !slices.Equal(out[at+1:], []string{"/usr/bin/python3", "-c", "print(1)"}) ||
+		slices.ContainsFunc(out, func(o string) bool { return strings.HasPrefix(o, "--entrypoint") }) {
+		t.Errorf("%q", out)
+	}
+	out = create(t, with(starter, []string{"--entrypoint", "/usr/bin/python3", "alpine", "-c", "print(1)"}), nil)
+	if !slices.Contains(out, "--entrypoint=/usr/bin/python3") || !slices.Equal(out[len(out)-3:], []string{"chtc-job/alpine:latest", "-c", "print(1)"}) {
+		t.Errorf("%q", out)
+	}
+	// With container_target_dir, the executable is named there.
+	files := map[string]string{htcep.Local + "/cgroup-parent": "x", sandbox + "/scratch/.job.ad": "ContainerTargetDir = \"/srv\"\n"}
+	out = create(t, with(starter, []string{"--entrypoint", sandbox + "/scratch/run.sh", file, "a"}), files)
+	if !slices.Equal(out[len(out)-2:], []string{"/srv/scratch/run.sh", "a"}) {
+		t.Errorf("%q", out[len(out)-3:])
 	}
 }
 
@@ -198,7 +282,7 @@ func TestTheVPNIsTheOnlyNetworkAndResolver(t *testing.T) {
 	}
 	vpn := map[string]string{"JOB_NETWORK": "vpn", "IMAGE": own}
 	for _, image := range []string{"alpine", own} {
-		out, err := testWrapper(vpn, nil).createCommand(append(slices.Clone(args), image))
+		out, _, err := testWrapper(vpn, nil).createCommand(t.Context(), append(slices.Clone(args), image))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -300,6 +384,16 @@ func TestAJobCannotNameAUsersNameForAnImage(t *testing.T) {
 	}
 }
 
+// TestAUsersTagOfAConvertedImageIsNotAJobsImage: the name HTCondor gives a
+// converted image for a user is not one a job may run from.
+func TestAUsersTagOfAConvertedImageIsNotAJobsImage(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	image := "htcondor.org/a_at_x/" + file
+	if why := refused(t, with(starter, []string{image, "./run"})); !strings.Contains(why, "may not name") {
+		t.Errorf("%s: %s", image, why)
+	}
+}
+
 func TestRefusalsSayWhatWasAsked(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -336,7 +430,7 @@ func gpuOptions(device bool) []string {
 	w.read = func(string) (string, bool) {
 		return "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n", true
 	}
-	return w.confinement(false, false)
+	return w.confinement(false)
 }
 
 func TestAJobGetsTheGPUOfItsExecutionPoint(t *testing.T) {
@@ -359,7 +453,7 @@ func wslCreate(t *testing.T, args []string, dxg, shared bool) []string {
 		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
 	w.exists = func(p string) bool { return dxg && p == "/dev/dxg" }
 	w.gpuShared = func() bool { return shared }
-	out, err := w.createCommand(args)
+	out, _, err := w.createCommand(t.Context(), args)
 	if err != nil {
 		t.Fatalf("refused %q: %v", args, err)
 	}
@@ -394,6 +488,51 @@ func TestInWSLOnlyAJobWithTheGPUGetsIt(t *testing.T) {
 	}
 }
 
+// In WSL a converted .sif image's job gets the GPU as any other job does,
+// where run-sif gave Apptainer --nv. The wrapper sets no LD_LIBRARY_PATH: the
+// image's own, from its /.singularity.d/env, comes before the libraries that
+// NVIDIA's hook adds from /usr/lib/wsl/lib, and a job's own stays. The
+// conversion never gets the GPU.
+func TestInWSLASIFJobWithTheGPUGetsIt(t *testing.T) {
+	file, _ := sifimage.FileName("a.sif", strings.Repeat("c", 64))
+	var without []string
+	for i := 0; i < len(starter); i++ {
+		if starter[i] == "--device" {
+			i++
+			continue
+		}
+		without = append(without, starter[i])
+	}
+	jobs := []string{"-e", "LD_LIBRARY_PATH=/opt/lib"}
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{{starter, true}, {without, false}} {
+		got := wslCreate(t, with(c.args, jobs, []string{file, "./run"}), true, true)
+		if slices.Contains(got, "--gpus") != c.want || !slices.Contains(got, "chtc-job/"+file) {
+			t.Errorf("assigned %v: %q", c.want, got)
+		}
+		var paths []string
+		for _, o := range got {
+			if strings.Contains(o, "LD_LIBRARY_PATH") {
+				paths = append(paths, o)
+			}
+		}
+		if !slices.Equal(paths, []string{"--env=LD_LIBRARY_PATH=/opt/lib"}) {
+			t.Errorf("assigned %v: library paths %q", c.want, paths)
+		}
+	}
+	w := testWrapper(settings, map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		htcep.Lib + "/gpu-args": "--gpus all\n--env NVIDIA_DRIVER_CAPABILITIES=compute,utility\n"})
+	w.gpuShared = func() bool { return true }
+	for _, device := range []string{"/dev/dxg", "/dev/nvidiactl"} {
+		w.exists = func(p string) bool { return p == device }
+		if got := w.confinementWithoutGPU(); slices.Contains(got, "--gpus") {
+			t.Errorf("%s: the conversion has the GPU: %q", device, got)
+		}
+	}
+}
+
 func TestHowAContainerEnded(t *testing.T) {
 	s := state{StartedAt: "2026-12-16T17:53:31.5Z", FinishedAt: "2026-12-16T17:54:33.1Z", ExitCode: 3}
 	oom, running, stopped := s, s, s
@@ -416,5 +555,100 @@ func TestHowAContainerEnded(t *testing.T) {
 		"FinishedAt": "2026-12-16T17:54:33.1Z", "ExitCode": 3, "OOMKilled": false, "Error": ""}, "chtc-job/alpine:latest"]`)
 	if want := "job 27.0 slot1_1: exit code 3 after 62 s; image chtc-job/alpine:latest"; !ok || line != want {
 		t.Errorf("%q", line)
+	}
+}
+
+// TestContainerTargetDir: a .sif job's container_target_dir, from the ad in
+// its directory, puts the directory there as well, and the job starts there,
+// with HOME, its command and its environment pointing there, as HTCondor's
+// Singularity support gives it.
+func TestContainerTargetDir(t *testing.T) {
+	sum := strings.Repeat("c", 64)
+	file, _ := sifimage.FileName("a.sif", sum)
+	files := map[string]string{htcep.Local + "/cgroup-parent": "htc-jobs.slice\n",
+		sandbox + "/scratch/.job.ad": "Cmd = \"run\"\ncontainertargetdir = \"/srv/job\"\nOwner = \"u\"\n"}
+	env := []string{"-e", "_CONDOR_SCRATCH_DIR=" + sandbox + "/scratch", "-e", "PATH_LIST=/bin:" + sandbox + "/scratch/bin",
+		"-e", "OTHER=" + sandbox + "2/x"}
+	out := create(t, with(starter, env, []string{file, sandbox + "/scratch/run", sandbox + "/scratch/arg"}), files)
+	for _, want := range []string{"--volume=" + sandbox + ":" + sandbox, "--volume=" + sandbox + ":/srv/job", "--workdir=/srv/job/scratch",
+		"--env=HOME=/srv/job/scratch", "--env=_CONDOR_SCRATCH_DIR=/srv/job/scratch",
+		"--env=_CONDOR_SCRATCH_DIR_OUTSIDE_CONTAINER=" + sandbox + "/scratch", "--env=PATH_LIST=/bin:/srv/job/scratch/bin",
+		"--env=OTHER=" + sandbox + "2/x"} {
+		if !slices.Contains(out, want) {
+			t.Errorf("no %s in %q", want, out)
+		}
+	}
+	if got := out[len(out)-2:]; !slices.Equal(got, []string{"/srv/job/scratch/run", sandbox + "/scratch/arg"}) {
+		t.Errorf("command %q", got)
+	}
+
+	// A registry image's job, or a .sif job without one, keeps its directory where it is.
+	registry := create(t, with(starter, []string{"alpine", "./run"}), files)
+	plain := create(t, with(starter, []string{file, "./run"}), nil)
+	for _, o := range append(registry, plain...) {
+		if strings.Contains(o, "/srv/job") {
+			t.Errorf("option %q", o)
+		}
+	}
+	for _, value := range []string{`undefined`, `UNDEFINED`} {
+		files[sandbox+"/scratch/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		create(t, with(starter, []string{file, "./run"}), files)
+	}
+
+	for _, value := range []string{`"relative"`, `"/"`, `"/a/../etc"`, `"/a/./b"`, `"/proc"`, `"/sys/fs"`, `"/dev/shm"`,
+		`"/a b"`, `"/a:b"`, `"/a,b"`, `strcat("/a", "b")`, `"` + sandbox + `"`, `"` + sandbox + `/scratch"`,
+		`"` + htcep.Execute + `"`, `"/var"`, `"` + filepath.Dir(htcep.CacheSocket) + `"`, `"/` + strings.Repeat("a", 300) + `"`} {
+		files[sandbox+"/scratch/.job.ad"] = "ContainerTargetDir = " + value + "\n"
+		w := testWrapper(settings, files)
+		if out, _, err := w.createCommand(t.Context(), with(starter, []string{file, "./run"})); err == nil {
+			t.Errorf("%s: not refused: %q", value, out)
+		}
+	}
+}
+
+// TestReadJobAd: the job's ad, which only the job's user can read, is read
+// by sif-image as that user, in a small container that has the job's
+// directory alone, read-only; an ad that is not a regular file of at most maxJobAd bytes is not read.
+func TestReadJobAd(t *testing.T) {
+	f := newFake(t)
+	j := f.j
+	j.workdir = filepath.Join(j.sandbox, "scratch")
+	if err := os.Mkdir(j.workdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(j.workdir+"/.job.ad", []byte("A = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := conversionWrapper("")
+	if text, ok := w.readJobAd(t.Context(), j); !ok || text != "A = 1\n" {
+		t.Errorf("%q %v", text, ok)
+	}
+	runs := f.runs()
+	if len(runs) != 1 {
+		t.Fatalf("runs %q", runs)
+	}
+	for _, want := range []string{"--network=none ", "--user=1900000001:1900000001 ", fmt.Sprintf("--memory=%d ", inspectMemory),
+		"--volume=" + j.workdir + ":" + j.workdir + ":ro ", "--workdir=" + j.workdir + " ", "--read -- .job.ad "} {
+		if !strings.Contains(runs[0]+" ", want) {
+			t.Errorf("no %q in %q", want, runs[0])
+		}
+	}
+	if strings.Contains(runs[0], "--volume="+j.sandbox+":") {
+		t.Errorf("the container has the sandbox: %q", runs[0])
+	}
+	for name, mk := range map[string]func(string) error{
+		"link": func(p string) error { return os.Symlink("elsewhere", p) },
+		"dir":  func(p string) error { return os.Mkdir(p, 0o700) },
+		"fifo": func(p string) error { return syscall.Mkfifo(p, 0o600) },
+		"big":  func(p string) error { return os.WriteFile(p, make([]byte, maxJobAd+1), 0o600) },
+		"gone": func(string) error { return nil },
+	} {
+		_ = os.RemoveAll(j.workdir + "/.job.ad")
+		if err := mk(j.workdir + "/.job.ad"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := w.readJobAd(t.Context(), j); ok {
+			t.Errorf("%s was read", name)
+		}
 	}
 }

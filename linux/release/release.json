@@ -199,12 +199,7 @@
             "path": "/run/htc-ep-cache"
           }
         ],
-        "devices": [
-          "/dev/fuse"
-        ],
         "gpus": true,
-        "seccomp": "@seccomp.json",
-        "apparmor": true,
         "env": [
           "NVIDIA_DRIVER_CAPABILITIES=compute,utility"
         ],

@@ -58,16 +58,123 @@ then loaded into Docker. The Docker daemon itself uses the host's network and
 follows redirects. Jobs' images are named `chtc-job/...` on the machine, so
 they neither replace nor remove the owner's.
 
-**`.sif` images** run in a container of the release's own image, which starts
-Apptainer on the file. That container gets `/dev/fuse` and profiles that allow
-user namespaces and mounts. Where FUSE does not work, the image is unpacked
-first. `self-test` finds out which when `ep` starts, with a container made the
-way a job's is, and also that such a container can be killed.
+**`.sif` images** become Docker images, and their jobs run as any other job's:
+no FUSE, user namespaces or mounts. `sif-image` reads the image's SquashFS
+partition, compressed with gzip, zstd, xz or lz4, and writes a `docker load`
+archive of one layer, with the job's directory as `HOME`, as Apptainer gives
+it. Device nodes are left out, and setuid and setgid bits cleared. An image
+with `/.singularity.d/actions/exec` and a shell starts through
+`/.singularity.d/sif2oci/start`, which adds the job's user and group to
+`/etc/passwd` and `/etc/group`, named by the job's `Owner`, and then runs the
+action; the layer makes those two files writable by any user. The job gets
+`APPTAINER_CONTAINER`, `APPTAINER_NAME` and their `SINGULARITY_` equivalents.
+With `docker_override_entrypoint`, the image keeps its entrypoint and the
+executable comes first in the command, as with `apptainer exec`.
+The conversion is the top-level `sif2oci` directory, which uses nothing else
+of the repository and builds a standalone `sif2oci` command;
+`linux/sifimage` adds the image names, the cache and `sif-image`.
+
+The image is converted when the starter creates the job's container, and
+named by its content, so a later job with the same image starts from it.
+`sif-image` runs in a container of the release's image, as the slot user,
+without a network, within the job's CPU set or CPU shares, or two CPUs if
+the starter gives neither, and with memory for the number of inodes in the
+image's superblock: 256 MiB and 1 KiB for each, `GOMEMLIMIT` just below it.
+The 256 MiB is the machine's, as the starter's memory is; the 1 KiB for each
+inode may be no more than the job's memory: an image that needs more is
+refused, and the message says how much it needs. An image of more than 4M
+inodes is refused. A file system may have at most 8 MiB in one directory
+listing and 256 MiB of paths; names in a directory must be sorted and listed
+once, no two directories may share any part of a listing, and files may
+share whole blocks but not parts of blocks. It may list no more inodes than
+its superblock gives, no inode under more names than it has links, and no
+more blocks than one for every 64 bytes of the file system, or a million.
+
+- A file in the job's directory is converted there, after a smaller container
+  reads its superblock. The image is named by the file's name and SHA-256,
+  and by its SHA-256 alone; a job with the same image in a file of another
+  name only names it again.
+- An `osdf://` or `pelican://osg-htc.org/` image is not downloaded by
+  `pelican_plugin` if the cache gives its MD5. The image is named by the
+  object's path and that MD5. If no image of that name is on the machine,
+  `docker` downloads the object through the cache in `ep`, or with HTCondor's
+  plugin with an environment of its own, into a directory of its own in
+  `/var/lib/htc-ep/execute/.sif-downloads`, which only `docker` can reach and
+  which counts against no job's disk; it checks the MD5, and the crc32c if
+  the cache gives one, and converts the object there, in a container that has
+  that directory alone. With an image of the same SHA-256 it only names it
+  again. Blocks already in the layer are freed from the downloaded file as
+  the conversion goes, on a file system that can. A download is removed when
+  its conversion ends, and one left by a conversion that was killed is removed
+  by the next download once it is older than a conversion may take. An
+  object of which the cache gives only a crc32c is downloaded by
+  `pelican_plugin` and converted as a file.
+- A converted image, which every job with the same image shares, counts
+  against no job's disk, as a downloaded registry image does not.
+- The starter sees, counts against `DOCKER_IMAGE_CACHE_SIZE` and removes a
+  converted image by the name its job gave it, as it does a registry image.
+  The name by the SHA-256 alone is not shown to the starter, and goes with
+  the image's last other name.
+
+`docker` checks for room only when Docker has no image of the name. A file
+is converted if the file system of the job's directory, which also holds
+Docker's and the downloads, has twice the image's SquashFS data and a GiB
+free, as `sif-image` checks. An object is downloaded if it has the object's
+size and twice three times that size and a GiB free, three times being what
+a gzip- or zstd-compressed image takes uncompressed. When there is not, the job waits
+to be evicted, and runs elsewhere; it looks for room every 5 seconds, and
+converts its image after all if room comes, up to three times. A job that
+needs more free than the whole file system holds is held at once.
+
+A job whose container `docker` cannot create yet, because the disk is too
+full or the machine has a fault, would be held if `docker create` failed:
+the starter holds a job for that. So `docker` waits for the startd to evict
+it, and records the job, by its `GlobalJobId`, in
+`/var/lib/htc-ep/execute/.leaving`, with a lock on the record while it
+waits. `owner-probe` publishes the jobs whose records are locked in
+`LeavingJobs`, and `SIFDiskFull = True` while a record of the disk from the
+last 5 minutes needs more free than there is: long enough that the evicted
+job matches elsewhere. The policy starts no `.sif` job while the disk is
+full, and evicts a job in `LeavingJobs` at once, with `KILL` true,
+`WANT_VACATE` false and no retirement time: the starter cannot stop a `docker create`
+that is still running, so the job ends only when the startd kills the
+starter's process family. That takes up to 10 seconds for `owner-probe`, 5
+for the startd's `POLLING_INTERVAL` and 30 for `KILLING_TIMEOUT`; `docker`
+waits 2 minutes, then fails, and the job is held. A running job evicted over
+a fault keeps its minute to vacate. The startd empties the directory when it
+starts.
+
+A bad image, one of more than 4M inodes and one compressed with lzo or lzma
+is refused, and the job held. A conversion that runs out of memory,
+fails in Docker or takes more than an hour fails as well, unless the machine
+has a fault: then the job waits, as above, for the startd to evict it.
+A `docker load` that stops reading the archive is a failure in Docker,
+whatever `sif-image` then says; `sif-image` exits with a status of its own
+when its output cannot be written.
+A conversion's container is removed however the conversion ends, and the
+images of one that failed after `docker load` took its archive.
+
+`docker` runs as HTCondor's user, which can neither read nor write the job's
+directory. It reads the job's ad there, for its `container_target_dir` and
+its `GlobalJobId`, with `sif-image`, as the slot user, in a small container
+that has the directory alone, read-only. A job's `container_target_dir`
+mounts the directory there as well; the job starts there,
+and `HOME`, its command and the environment variables that name the directory
+name it there instead, as HTCondor's Singularity support does.
+
+`self-test` checks, when `ep` starts, that a container made the way a job's is
+starts and can be killed. It converts a small image as a job's `.sif` image is
+converted, without loading it, and `HasSIF` is `True` only if that works.
 
 **The GPU** goes to the job through `--gpus all`, so that it gets the driver's
 libraries as well as the devices. On a machine without a GPU, the containers
 start without one, nobody counts as using it, and the machine takes
-interruptible jobs that request no GPU.
+interruptible jobs that request no GPU. In WSL, a job gets the GPU that
+Windows lends only if HTCondor assigned it and `HTC_EP_SHARE_GPU` shares it;
+NVIDIA's hook adds `/dev/dxg` and the libraries from `/usr/lib/wsl/lib`. The
+wrapper sets no `LD_LIBRARY_PATH`, so an image's own, a converted `.sif`
+image's from its `/.singularity.d/env`, comes first. `self-test`'s container
+also looks for `nvidia-smi` in `/usr/lib/wsl/lib`.
 
 ## The owner's activity
 

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
 )
@@ -237,7 +238,7 @@ func wrapperHas(t *testing.T, text string) bool {
 func TestWhatJobsContainersMayHave(t *testing.T) {
 	gpuArgs := strings.Fields(readFile(t, "../files/gpu-args"))
 	for _, flags := range variants {
-		out, rel := write(t, testImages[0], flags...)
+		_, rel := write(t, testImages[0], flags...)
 		ep := component(rel, "ep")
 		jobs := obj(ep["docker_jobs"])
 		for _, text := range []string{`"` + ep["job_label"].(string) + `"`, strconv.Itoa(int(jobs["min_uid"].(float64))), `"chtc-job/"`, `"htcondor.org/"`} { //nolint:forcetypeassert // as the release has them
@@ -266,13 +267,10 @@ func TestWhatJobsContainersMayHave(t *testing.T) {
 		if !sources["/run/htc-ep-cache"] {
 			t.Errorf("%v: the cache's directory is writable", flags)
 		}
-		eq(t, jobs["devices"], []string{"/dev/fuse"}, flags)
-		if !truth(jobs["apparmor"]) {
-			t.Errorf("%v: no AppArmor for jobs", flags)
-		}
-		eq(t, jobs["seccomp"], "@seccomp.json", flags)
-		if readFile(t, filepath.Join(out, "seccomp.json")) != readFile(t, "../files/seccomp.json") {
-			t.Errorf("%v: not the profile that the wrapper names", flags)
+		for _, k := range []string{"devices", "apparmor", "seccomp"} {
+			if _, ok := jobs[k]; ok {
+				t.Errorf("%v: jobs have %s", flags, k)
+			}
 		}
 		if !truth(jobs["gpus"]) || !truth(ep["gpus"]) {
 			t.Errorf("%v: no GPUs", flags)
@@ -551,6 +549,130 @@ func TestADrainEndsBeforeTheEPIsStopped(t *testing.T) {
 	}
 	if !strings.Contains(policy, "$(DrainRetirement)") {
 		t.Error("the policy does not use DrainRetirement")
+	}
+}
+
+// policyExprs are the settings of ep.policy.conf, with the macros it sets
+// and DrainRetirement put in, as the startd reads them.
+func policyExprs(t *testing.T) func(name string) *classad.Expr {
+	t.Helper()
+	text := regexp.MustCompile(`\\\n\s*`).ReplaceAllString(readFile(t, "../release/ep.policy.conf"), " ")
+	settings := map[string]string{"DrainRetirement": "3600"}
+	for _, line := range strings.Split(text, "\n") {
+		if name, value, ok := strings.Cut(line, " = "); ok && !strings.HasPrefix(line, "#") {
+			settings[name] = value
+		}
+	}
+	macro := regexp.MustCompile(`\$\(([A-Za-z_]+)\)`)
+	var expand func(name string, depth int) string
+	expand = func(name string, depth int) string {
+		value, ok := settings[name]
+		if !ok || depth > 10 {
+			t.Fatalf("the policy sets no %s", name)
+		}
+		return macro.ReplaceAllStringFunc(value, func(m string) string {
+			return "(" + expand(macro.FindStringSubmatch(m)[1], depth+1) + ")"
+		})
+	}
+	return func(name string) *classad.Expr {
+		text := expand(name, 0)
+		expr, err := classad.ParseExpr(text)
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		return expr
+	}
+}
+
+func parseAd(t *testing.T, text string) *classad.ClassAd {
+	t.Helper()
+	a, err := classad.Parse(text)
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+	return a
+}
+
+func TestSIFJobsAndAFullDisk(t *testing.T) {
+	room := policyExprs(t)("SIFRoom")
+	if !strings.Contains(readFile(t, "../release/ep.release.conf"), "$(SIFRoom)") {
+		t.Error("START leaves out the disk")
+	}
+	sif, other := "[WantSIF = true]", "[]"
+	for _, c := range []struct {
+		machine, job string
+		room         bool
+	}{
+		{"[]", sif, true},
+		{"[SIFDiskFull = false]", sif, true},
+		{"[SIFDiskFull = true]", sif, false},
+		{"[SIFDiskFull = true]", other, true},
+		{"[SIFDiskFull = true]", "[WantSIF = false]", true},
+	} {
+		b, err := parseAd(t, c.machine).EvaluateExprWithTarget(room, parseAd(t, c.job)).BoolValue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, b, c.room, c.machine, c.job)
+	}
+}
+
+// TestLeavingJobsAreKilledAtOnce: a job whose GlobalJobId is in LeavingJobs
+// is evicted and killed at once, with no time to retire or vacate, whether
+// or not the machine has a fault; a running job evicted over a fault may
+// vacate, and retire while the machine drains. Only the whole GlobalJobId
+// matches.
+func TestLeavingJobsAreKilledAtOnce(t *testing.T) {
+	policy := policyExprs(t)
+	exprs := map[string]*classad.Expr{}
+	for _, name := range []string{"PREEMPT", "WANT_VACATE", "KILL", "MaxJobRetirementTime"} {
+		exprs[name] = policy(name)
+	}
+	const id = "ap1.example.org#4.0#1766340000"
+	now := time.Now().Unix()
+	job := parseAd(t, `[GlobalJobId = "`+id+`"; JobUniverse = 5]`)
+	type want struct {
+		preempt, vacate, kill bool
+		retire                bool
+	}
+	for _, c := range []struct {
+		name    string
+		machine string
+		want    want
+	}{
+		{"running", ``, want{false, true, false, false}},
+		{"running, with a fault", `JobsMustLeave = true`, want{true, true, false, false}},
+		{"running, draining", `Draining = true`, want{false, true, false, true}},
+		{"running, the owner back", `JobsMustLeave = true; JobsMustDie = true`, want{true, false, true, false}},
+		{"leaving", `LeavingJobs = "ap2#1.0#1 ` + id + `"`, want{true, false, true, false}},
+		{"leaving, with a fault", `JobsMustLeave = true; LeavingJobs = "` + id + `"`, want{true, false, true, false}},
+		{"leaving, draining", `Draining = true; LeavingJobs = "` + id + `"`, want{true, false, true, false}},
+		{"others leaving", `LeavingJobs = "ap1.example.org#4.0#17663400001 xap1.example.org#4.0#1766340000 ap1.example.org#4.0#176634000 ` +
+			`ap1.example.org#4.0#1766340000x ap1.example.org#4.00#1766340000"`, want{false, true, false, false}},
+		{"nobody leaving", `LeavingJobs = ""`, want{false, true, false, false}},
+	} {
+		machine := fmt.Sprintf(`[GlobalJobId = "%s"; JobsMustLeave = false; JobsMustDie = false; JobsDecidedAt = %d; `+
+			`LastDrainStartTime = %d; JobStart = %d; %s]`, id, now, now-60, now-30, c.machine)
+		ad := parseAd(t, strings.Replace(machine, "; ]", "]", 1))
+		boolOf := func(name string) bool {
+			b, err := ad.EvaluateExprWithTarget(exprs[name], job).BoolValue()
+			if err != nil {
+				t.Fatalf("%s: %s: %v", c.name, name, err)
+			}
+			return b
+		}
+		retirement, err := ad.EvaluateExprWithTarget(exprs["MaxJobRetirementTime"], job).IntValue()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := (want{boolOf("PREEMPT"), boolOf("WANT_VACATE"), boolOf("KILL"), retirement > 0}); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	// A slot without a job is not leaving.
+	ad := parseAd(t, fmt.Sprintf(`[JobsMustLeave = false; JobsMustDie = false; JobsDecidedAt = %d; LeavingJobs = "%s"]`, now, id))
+	if b, err := ad.EvaluateExprWithTarget(exprs["KILL"], job).BoolValue(); err != nil || b {
+		t.Errorf("KILL is %v, %v", b, err)
 	}
 }
 
