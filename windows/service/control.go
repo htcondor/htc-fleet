@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"regexp"
@@ -35,9 +36,13 @@ type Client struct {
 // goes, from the service.
 const Uninstall = "uninstall"
 
+// Restart is the administrators' command that stops the distribution and
+// starts it again.
+const Restart = "restart"
+
 // Controls are the commands that people may give, and whether only
 // administrators may.
-var Controls = []string{"status", "pause", "resume", "enroll", "key", "logs"}
+var Controls = []string{"status", "pause", "resume", "enroll", "key", "logs", Restart}
 
 // Allowed says whether a client may give a command.
 func Allowed(command string, c Client, s *wsl.Settings) bool {
@@ -46,7 +51,7 @@ func Allowed(command string, c Client, s *wsl.Settings) bool {
 		return true
 	case "pause", "resume":
 		return c.Admin || s != nil && s.UsersMayPause
-	case "enroll", "key", "logs":
+	case "enroll", "key", "logs", Restart:
 		return c.Admin
 	case Uninstall:
 		return c.System
@@ -92,14 +97,13 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 			}
 			s.P.Input(c.Session, in)
 		case KindControl:
-			name, _ := r.Get("Command")
 			if !busy.CompareAndSwap(false, true) {
 				_ = send(wsl.NewReport(wsl.KindResult).Set("Line", "one command at a time").Set("Exit", "2"))
 				continue
 			}
 			running.Go(func() {
 				line := func(l string) { _ = send(wsl.NewReport(wsl.KindResult).Set("Line", l)) }
-				code := s.control(ctx, name, c, line)
+				code := s.control(ctx, r, c, line)
 				busy.Store(false)
 				_ = send(wsl.NewReport(wsl.KindResult).Set("Exit", strconv.Itoa(code)))
 			})
@@ -110,7 +114,8 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter, c Client) error {
 }
 
 // control carries out one command.
-func (s *Service) control(ctx context.Context, name string, c Client, line func(string)) int {
+func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line func(string)) int {
+	name, _ := r.Get("Command")
 	s.mu.Lock()
 	settings := s.settings
 	s.mu.Unlock()
@@ -120,9 +125,12 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 			line(fmt.Sprintf("only LocalSystem may do that; this client is %s, in session %d", who(c), c.Session))
 			return 2
 		}
-		if name == "pause" || name == "resume" {
+		switch name {
+		case "pause", "resume":
 			line("only administrators may " + name + " lending on this PC")
-		} else {
+		case Restart:
+			line("only administrators may restart the distribution: run htc-wsl restart in a terminal started with Run as administrator")
+		default:
 			line(fmt.Sprintf("%q: only administrators may do that, or there is no such command", name))
 		}
 		return 2
@@ -131,6 +139,10 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 	case Uninstall:
 		s.logf("%s asked to remove the distribution, to uninstall", who(c))
 		return s.uninstall(ctx, line)
+	case Restart:
+		vm, _ := r.Get("VM")
+		force, _ := r.Get("Force")
+		return s.restartCommand(ctx, c, settings, vm == "true", force == "true", line)
 	case "logs":
 		lines, err := s.P.Logs()
 		for _, l := range lines {
@@ -169,6 +181,116 @@ func (s *Service) control(ctx context.Context, name string, c Client, line func(
 		return 1
 	}
 	return code
+}
+
+// RestartHelp is the help of "htc-wsl restart".
+const RestartHelp = `usage: htc-wsl restart [-vm] [-force]
+
+Stops the htc-fleet distribution and starts it again, for a PC whose
+htc-zygote is stuck; Windows keeps running. htc-zygote restarts with the
+distribution, and the containers that run in it stop. Only administrators
+may, in a terminal started with Run as administrator.
+
+  -vm     also restart WSL's virtual machine, which only htc-fleet uses;
+          this waits for WSL to stop the idle machine
+  -force  restart even though jobs run, or may, which stops them
+`
+
+// RestartRequest is what "htc-wsl restart" sends the service, from its
+// arguments. Its errors, and the help, go to out.
+func RestartRequest(args []string, out io.Writer) (*wsl.Report, error) {
+	fs := flag.NewFlagSet("htc-wsl restart", flag.ContinueOnError)
+	fs.SetOutput(out)
+	fs.Usage = func() { _, _ = fmt.Fprint(out, RestartHelp) }
+	vm := fs.Bool("vm", false, "")
+	force := fs.Bool("force", false, "")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if fs.NArg() > 0 {
+		err := fmt.Errorf("%q: restart takes no arguments but -vm and -force", fs.Arg(0))
+		_, _ = fmt.Fprintln(out, err)
+		fs.Usage()
+		return nil, err
+	}
+	return wsl.NewReport(KindControl).Set("Command", Restart).
+		Set("VM", strconv.FormatBool(*vm)).Set("Force", strconv.FormatBool(*force)), nil
+}
+
+// restartCommand has Run restart the distribution, and with vm WSL's
+// virtual machine, and waits for it. Without force it refuses while jobs
+// run, or while that is not known. Hanging up drops a request that Run has
+// not begun; a restart that has begun goes on.
+func (s *Service) restartCommand(ctx context.Context, c Client, settings *wsl.Settings, vm, force bool, line func(string)) int {
+	what := "the distribution"
+	if vm {
+		if settings == nil {
+			line("the settings have not been read yet, so WSL's virtual machine cannot be restarted; htc-wsl restart without -vm restarts the distribution")
+			return 1
+		}
+		what = "the distribution and WSL's virtual machine"
+	}
+	if refusal := s.jobsRefusal(); refusal != "" && !force {
+		line(refusal)
+		return 1
+	}
+	if vm && settings.VMIdleTimeout >= 0 {
+		line(fmt.Sprintf("WSL stops its virtual machine once it has been idle for %v (%s), and this waits for that",
+			time.Duration(settings.VMIdleTimeout)*time.Millisecond, wsl.KnobVMIdleTimeout))
+	}
+	req := restartRequest{ctx: ctx, vm: vm, force: force, by: who(c), started: make(chan struct{}),
+		done: make(chan restartResult, 1)}
+	busy := time.NewTimer(s.Timing.Busy)
+	defer busy.Stop()
+	for sent := false; !sent; {
+		select {
+		case s.restart <- req:
+			sent = true
+		case <-busy.C:
+			s.mu.Lock()
+			step := s.step
+			s.mu.Unlock()
+			if step != "" {
+				step = " (" + step + ")"
+			}
+			line("the service is busy" + step + ", and restarts " + what + " once it is done")
+		case <-ctx.Done():
+			return 1
+		}
+	}
+	var res restartResult
+	for started, got := req.started, false; !got; {
+		select {
+		case <-started:
+			line("restarting " + what)
+			started = nil
+		case res = <-req.done:
+			got = true
+			select {
+			case <-started:
+				line("restarting " + what)
+			default:
+			}
+		case <-ctx.Done():
+			return 1
+		}
+	}
+	if res.err != nil {
+		line(res.err.Error())
+		return 1
+	}
+	done := "Stopped " + what
+	if vm && !res.vmStopped {
+		done = "Stopped the distribution, and waited for WSL to stop its idle virtual machine; whether it did cannot be seen from here, and one that started with a longer " +
+			wsl.KnobVMIdleTimeout + ", or -1, still runs"
+	}
+	if res.failed != nil {
+		line(done + ".")
+		line(fmt.Sprintf("Before that, the service could not run the distribution: %v. It tries again now; htc-wsl status says how that goes.", res.failed))
+		return 1
+	}
+	line(done + "; the service starts it again, and htc-zygote with it. htc-wsl status says when it runs.")
+	return 0
 }
 
 func who(c Client) string {
