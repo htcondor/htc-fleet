@@ -53,12 +53,20 @@ func Load(path string) (map[string]any, error) {
 	if _, ok := r["payload"]; !ok {
 		return r, nil
 	}
-	var signed release.Envelope
+	var signed release.SignedFile
 	if err := json.Unmarshal(data, &signed); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if r, err = parse(signed.Payload); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	// The oldest htc-zygote that runs the release is signed beside it.
+	if signed.Requirements != nil {
+		var q release.Requirements
+		if err := json.Unmarshal(signed.Requirements.Payload, &q); err != nil {
+			return nil, fmt.Errorf("%s: requirements: %w", path, err)
+		}
+		r["min_zygote"] = q.MinZygote
 	}
 	return r, nil
 }
@@ -77,7 +85,8 @@ func parse(data []byte) (map[string]any, error) {
 	return r, nil
 }
 
-// loadDir is the release in a release directory as htc-release sign signs it.
+// loadDir is the release in a release directory as htc-release sign signs it,
+// with the oldest htc-zygote that runs it, which is signed beside it.
 func loadDir(dir string) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -88,7 +97,7 @@ func loadDir(dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := decode(data)
+	r, minZygote, err := decode(data)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +108,7 @@ func loadDir(dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(r)
+	return json.Marshal(written{r, minZygote})
 }
 
 // text is a JSON value as the difference shows it.

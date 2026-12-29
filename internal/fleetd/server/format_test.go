@@ -68,7 +68,7 @@ func TestFormatConfGoesToHostsThatReadIt(t *testing.T) {
 	}
 	const why = "its htc-zygote reads release format 1 only, and it is format 2"
 	if m := stan.machine(old.Token.HostID); m.Held != "k 1 because "+why || len(m.Rendered) != 0 ||
-		m.State.Text != "It keeps its previous configuration: its htc-zygote reads release format 1 only, and k 1 is format 2." {
+		m.State.Key != stateOutdated || !strings.HasPrefix(m.State.Text, "Its htc-zygote reads release format 1 only, and k 1 is format 2. It updates itself") {
 		t.Errorf("machine = %+v, held %q", m.State, m.Held)
 	}
 	if m := stan.machine(silent.Token.HostID); m.Held != "k 1 because its htc-zygote reads release format 1 and 3 only, and it is format 2" {

@@ -1,6 +1,6 @@
 // Package fleetrepo reads releases and profiles from a git repository.
 //
-//	releases/*.json      signed release.Envelope files
+//	releases/*.json      signed release.SignedFile files
 //	endorsements/*.json  signed release.Endorsement files: keys that may
 //	                     sign releases besides the service's own
 //	profiles/*.conf      profiles in HTCondor's configuration language (conf.go);
@@ -141,6 +141,10 @@ type Release struct {
 	Envelope *release.Envelope
 	Digest   string
 	File     string
+	// MinZygote is the oldest htc-zygote that runs the release: the later
+	// of what its signed requirements say and what it uses needs. It is
+	// empty if neither says.
+	MinZygote string
 	// Endorsed is the endorsement of the key that signed it, or nil if one
 	// of the service's own keys did. It may have expired, or be a
 	// revocation: see Snapshot.Untrusted.
@@ -295,12 +299,18 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		if !strings.HasPrefix(file, releaseDir) {
 			continue
 		}
-		var e release.Envelope
-		if err := strict(files[file], &e); err != nil {
+		var f release.SignedFile
+		if err := strict(files[file], &f); err != nil {
 			bad(file, err)
 			continue
 		}
+		e := f.Envelope
 		r, d, _, err := s.Trust.Check(&e)
+		if err != nil {
+			bad(file, err)
+			continue
+		}
+		q, err := s.Trust.Requirements(&f)
 		if err != nil {
 			bad(file, err)
 			continue
@@ -310,7 +320,11 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 			bad(file, fmt.Errorf("release %s is also in %s", key, other.File))
 			continue
 		}
-		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, Endorsed: d}
+		minZygote, _ := r.ZygoteNeeded()
+		if q != nil {
+			minZygote = release.LaterZygote(q.MinZygote, minZygote)
+		}
+		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, MinZygote: minZygote, Endorsed: d}
 	}
 	forms := map[string]string{} // the file of each profile
 	confs := readConfProfiles(files)

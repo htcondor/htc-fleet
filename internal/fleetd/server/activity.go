@@ -65,7 +65,11 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, q *request)
 		apiError(w, http.StatusBadRequest, errInvalidRequest, "a batch has at most "+strconv.Itoa(api.MaxActivityRecords)+" records")
 		return
 	}
-	next, err := s.store.TakeActivity(r.Context(), q.host.ID, b.StreamID, b.First, b.Records, s.activityLimits(), cleanText)
+	lim := s.activityLimits()
+	// What a machine whose htc-zygote is too old for its release says is a
+	// problem is kept as that.
+	lim.Outdated = s.runsTooOld(q.host)
+	next, err := s.store.TakeActivity(r.Context(), q.host.ID, b.StreamID, b.First, b.Records, lim, cleanText)
 	switch {
 	case errors.Is(err, store.ErrRevoked):
 		revoked(w)

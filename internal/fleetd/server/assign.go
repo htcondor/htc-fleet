@@ -54,6 +54,12 @@ type assignment struct {
 	// Lacks are the features of the release that the host did not report that
 	// it knows.
 	Lacks []string
+	// MinZygote is the oldest htc-zygote that runs the release, or empty.
+	// TooOld is set if the host's htc-zygote, Zygote, is older: as for
+	// Lacks, it keeps its previous configuration. A version that is not of a
+	// release's shape is not too old.
+	MinZygote, Zygote string
+	TooOld            bool
 	// Untrusted says why the release cannot be sent to any host: the
 	// endorsement of the key that signed it no longer lets it sign.
 	Untrusted string
@@ -67,7 +73,14 @@ func (a *assignment) fits() bool { return !a.ProfileGone && len(a.Problems) == 0
 
 // ok reports whether the assignment can be sent to the host.
 func (a *assignment) ok() bool {
-	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && len(a.Refusals) == 0
+	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && !a.Unreadable && len(a.Lacks) == 0 && !a.TooOld && len(a.Refusals) == 0
+}
+
+// outdated reports whether the release cannot be sent to the host because
+// its htc-zygote is too old for it, and the release is otherwise one that
+// the host could be sent.
+func (a *assignment) outdated() bool {
+	return a.fits() && a.Untrusted == "" && a.OtherKind == "" && (a.Unreadable || len(a.Lacks) > 0 || a.TooOld)
 }
 
 // why says what is wrong, in one sentence.
@@ -87,7 +100,9 @@ func (a *assignment) why() string {
 
 // refusal says why the host refuses the release, called what: it is no
 // longer trusted, it is for another kind of machine, the host cannot read it,
-// is too old for it, or its settings do not allow it.
+// is too old for it, or its settings do not allow it. A host whose htc-zygote
+// is older than the release's MinZygote would run it, but not well; it is not
+// sent it either.
 func (a *assignment) refusal(what string) string {
 	if a.Untrusted != "" {
 		return what + " is not trusted: " + a.Untrusted
@@ -105,6 +120,9 @@ func (a *assignment) refusal(what string) string {
 	}
 	if len(a.Lacks) > 0 {
 		return "its htc-zygote is too old for " + what
+	}
+	if a.TooOld {
+		return fmt.Sprintf("its htc-zygote (%s) is older than %s needs (%s)", a.Zygote, what, a.MinZygote)
 	}
 	if len(a.Refusals) == 0 {
 		return ""
@@ -185,6 +203,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 	}
 	a.Release = snap.Releases[a.Profile.Release]
 	a.Untrusted = snap.Untrusted(a.Release, now)
+	a.MinZygote, a.Zygote = a.Release.MinZygote, h.Machine.Zygote
 	a.OtherKind = otherKind(a.Release.Release, &h.Machine)
 	maps.Copy(a.Values, a.Profile.Values)
 	for _, name := range slices.Sorted(maps.Keys(own)) {
@@ -221,6 +240,7 @@ func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value
 		a.Formats = formats(st)
 		a.Unreadable = !slices.Contains(a.Formats, a.Release.Format)
 		a.Lacks = lacks(a.Release, st)
+		a.TooOld = release.ZygoteOlder(a.Zygote, a.MinZygote)
 		var settings *api.Settings
 		if st != nil {
 			settings = st.Settings

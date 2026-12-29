@@ -105,10 +105,18 @@
         }
         $wsl = Get-WslVersion
         if (-not $wsl) {
-            Say "Installing WSL."
-            & $wslExe --install --no-distribution | Out-Host
-            if ($LASTEXITCODE -ne 0) { Fail "wsl --install failed with $LASTEXITCODE" }
-            if (Test-RestartPending) { return "WSL is installed." }
+            # Windows' own wsl.exe installs WSL from a console, but without
+            # one it says that WSL is not installed and fails.
+            $restart = $false
+            try {
+                $restart = Install-WslForAll
+            } catch {
+                Warn "WSL's installer from GitHub failed: $($_.Exception.Message)"
+                Say "Installing WSL with wsl --install."
+                & $wslExe --install --no-distribution | Out-Host
+                if ($LASTEXITCODE -ne 0) { Fail "wsl --install failed with $LASTEXITCODE" }
+            }
+            if ($restart -or (Test-RestartPending)) { return "WSL is installed." }
             $wsl = Get-WslVersion
             if (-not $wsl) { Fail "WSL was installed but does not answer; restart Windows and run this again" }
         }

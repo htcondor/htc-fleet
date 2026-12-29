@@ -156,6 +156,8 @@ func TestNothingIsLeftToFillIn(t *testing.T) {
 	for _, flags := range variants {
 		out, rel := write(t, testImages[0], flags...)
 		eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3}, flags)
+		// The ep's AppArmor profile has userns, and the ep has docker_jobs.
+		eq(t, rel["min_zygote"], "v0.1.0", flags)
 		images := map[any]bool{}
 		for _, c := range components(rel) {
 			images[c["image"]] = true
@@ -630,6 +632,7 @@ func TestTheMacRelease(t *testing.T) {
 	out, rel := write(t, "", "--mac")
 	eq(t, []any{rel["name"], rel["platform"], rel["format"]}, []any{"chtc-mac", "darwin/arm64", 2})
 	eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3})
+	eq(t, rel["min_zygote"], "v0.1.0-rc.14")
 	if _, ok := rel["networks"]; ok {
 		t.Error("chtc-mac has networks")
 	}
@@ -751,12 +754,19 @@ func TestTheDifference(t *testing.T) {
 			}
 		}
 	}
+	// The oldest htc-zygote that runs it is signed beside it.
+	requirements, err := json.Marshal(m{"format": 1, "release": "sha256:" + strings.Repeat("0", 64), "min_zygote": rel["min_zygote"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(rel, "min_zygote")
 	payload, err := json.Marshal(rel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	signed := filepath.Join(t.TempDir(), "signed")
-	envelope, err := json.Marshal(m{"key_id": "k", "payload": base64.StdEncoding.EncodeToString(payload)})
+	envelope, err := json.Marshal(m{"key_id": "k", "payload": base64.StdEncoding.EncodeToString(payload),
+		"requirements": m{"key_id": "k", "payload": base64.StdEncoding.EncodeToString(requirements)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,6 +783,9 @@ func TestTheDifference(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: no %q in\n%s", was, want, text)
 			}
+		}
+		if strings.Contains(text, "min_zygote") {
+			t.Errorf("%s: min_zygote differs:\n%s", was, text)
 		}
 	}
 	if text := showDiff(t, "none", newDir); !strings.Contains(text, "| Image | none |") {

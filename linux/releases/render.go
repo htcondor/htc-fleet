@@ -87,7 +87,10 @@ func (o *Options) Check() error {
 // it that it names as "@name".
 type Release struct {
 	Release *release.Release
-	Files   map[string]string
+	// MinZygote is the oldest htc-zygote that runs the release, which
+	// htc-release sign signs beside it rather than in it.
+	MinZygote string
+	Files     map[string]string
 }
 
 // Name is the release's name.
@@ -111,7 +114,7 @@ func Build(o Options) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := decode([]byte(data))
+	r, minZygote, err := decode([]byte(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
@@ -149,19 +152,25 @@ func Build(o Options) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Release{Release: r, Files: files}, nil
+	return &Release{Release: r, MinZygote: minZygote, Files: files}, nil
 }
 
-// decode reads a release, refusing fields that the release package does not
-// know.
-func decode(data []byte) (*release.Release, error) {
+// written is release.json: the release, and the oldest htc-zygote that runs
+// it.
+type written struct {
+	*release.Release
+	MinZygote string `json:"min_zygote,omitempty"`
+}
+
+// decode reads release.json, refusing fields that htc-release does not know.
+func decode(data []byte) (*release.Release, string, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var r release.Release
-	if err := dec.Decode(&r); err != nil {
-		return nil, err
+	w := written{Release: &release.Release{}}
+	if err := dec.Decode(&w); err != nil {
+		return nil, "", err
 	}
-	return &r, nil
+	return w.Release, w.MinZygote, nil
 }
 
 // inline replaces each "@name" that the release's components give for a
@@ -195,7 +204,7 @@ func (r *Release) Bytes() []byte {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(r.Release); err != nil {
+	if err := enc.Encode(written{r.Release, r.MinZygote}); err != nil {
 		panic(err) // a release.Release always encodes
 	}
 	return b.Bytes()
@@ -204,7 +213,7 @@ func (r *Release) Bytes() []byte {
 // Typed is the release as the release package reads it, with the content of
 // its files in place of their names.
 func (r *Release) Typed() (*release.Release, error) {
-	t, err := decode(r.Bytes())
+	t, _, err := decode(r.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +230,7 @@ func (r *Release) Validate() error {
 	if err := t.Validate(); err != nil {
 		return fmt.Errorf("the release is not well formed: %w", err)
 	}
-	return nil
+	return release.CheckMinZygote(t, r.MinZygote)
 }
 
 // Write makes the directory dir, which must not exist yet, and writes the

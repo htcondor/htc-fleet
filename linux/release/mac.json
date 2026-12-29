@@ -3,6 +3,7 @@
   "name": "chtc-mac",
   "version": "@VERSION@",
   "epoch": 0,
+  "min_zygote": "v0.1.0-rc.14",
   "platform": "darwin/arm64",
   "components": [
     {
