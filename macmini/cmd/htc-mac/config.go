@@ -64,7 +64,7 @@ type config struct {
 var (
 	knobUsers = condorconfig.DefineList("HTC_MAC_ALLOWED_USERS", nil, condorconfig.Startup,
 		"Whose jobs may run, as name@domain; * alone for everybody's.")
-	knobLoggedIn = condorconfig.DefineBool("HTC_MAC_WHILE_LOGGED_IN", false, condorconfig.Startup,
+	knobLoggedIn = condorconfig.DefineBool("HTC_MAC_WHILE_LOGGED_IN", true, condorconfig.Startup,
 		"Jobs may run while somebody is logged in but idle.")
 	knobProxy = condorconfig.DefineInt("HTC_MAC_PROXY_PORT", 0, condorconfig.Startup,
 		"The local port of the proxy that leads to the network; 0 for no network.")

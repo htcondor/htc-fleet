@@ -143,10 +143,6 @@ sleep 6; is 1; check "it stays there while the owner is at the machine" $?
 
 echo "The owner goes away, but stays logged in"
 echo "1000 login" > "$work/run/idle"
-sleep 6; is 1; check "the job still waits" $?
-
-echo "The owner logs out"
-echo 1000 > "$work/run/idle"
 wait_for 60 is 2; check "the job runs again" $?
 gone() { [ -z "$(status)" ]; }
 wait_for 400 gone; check "and finishes" $?

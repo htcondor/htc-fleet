@@ -26,7 +26,7 @@ Three settings. A new installation runs no jobs until somebody is on the list.
 | Setting | Default | Meaning |
 |---|---|---|
 | `HTC_MAC_ALLOWED_USERS` | none | Whose jobs may run, as `name@domain`, separated by commas or spaces. `*` alone is everybody. |
-| `HTC_MAC_WHILE_LOGGED_IN` | `False` | With `False`, jobs run only while nobody is logged in. With `True`, they also run while somebody is logged in and has not used the Mac for 15 minutes. |
+| `HTC_MAC_WHILE_LOGGED_IN` | `True` | With `True`, jobs run while somebody is logged in and has not used the Mac for 15 minutes. With `False`, they run only while nobody is logged in. |
 | `HTC_MAC_PROXY_PORT` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
 
 The settings are HTCondor configuration. `htc-mac` reads `/opt/htc-mac/etc/htc-mac.conf`, which belongs to the package and describes every setting, and then each `*.conf` of `/opt/htc-mac/etc/config.d` in name order. A setting in a later file wins. The package makes `config.d/50-site.conf` if it is not there, and an upgrade does not change it.

@@ -62,7 +62,7 @@ func shipped(t *testing.T) config {
 		t.Fatal(err)
 	}
 	const v = "/private/var/htc-mac"
-	return config{Execute: v + "/execute/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
+	return config{WhileLoggedIn: true, Execute: v + "/execute/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
 		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000, CollectorRelay: true}
 }
 
@@ -95,7 +95,7 @@ func TestSettings(t *testing.T) {
 		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":  func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
 		"HTC_MAC_ALLOWED_USERS = a@x.edu, \\\n  b@y,":                      func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
 		"LAB = a@x.edu\nhtc_mac_allowed_users = $(LAB), b@y":               func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
-		"HTC_MAC_ALLOWED_USERS = *\nHTC_MAC_WHILE_LOGGED_IN = true":        func(c *config) { c.AllowedUsers, c.WhileLoggedIn = []string{"*"}, true },
+		"HTC_MAC_ALLOWED_USERS = *\nHTC_MAC_WHILE_LOGGED_IN = false":       func(c *config) { c.AllowedUsers, c.WhileLoggedIn = []string{"*"}, false },
 		"HTC_MAC_ALLOWED_USERS = *\nHTC_MAC_ALLOWED_USERS =":               func(*config) {},
 		"HTC_MAC_PROXY_PORT = 3128\nHTC_MAC_JOB_PORT = 8000":               func(c *config) { c.Proxy, c.Port = 3128, 8000 },
 		"HTC_MAC_IDLE_SECONDS = 2 * $(MINUTE)\nHTC_MAC_LEAVE_SECONDS = 20": func(c *config) { c.IdleSeconds, c.LeaveSeconds = 120, 20 },
