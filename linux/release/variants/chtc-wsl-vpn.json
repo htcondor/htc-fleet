@@ -1,0 +1,5 @@
+{
+  "$comment": "chtc-wsl with the changes of chtc-spark-vpn.",
+  "base": "chtc-wsl",
+  "include": ["chtc-spark-vpn"]
+}

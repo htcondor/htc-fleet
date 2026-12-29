@@ -12,20 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package releases writes the releases of the execution point from their one
+// Package releases writes the releases of the execution point from their
 // source, linux/release, and shows what changes between two releases.
 //
-// Four releases come from the one source. chtc-spark offers the job networks
-// nat and none. With VPN it is chtc-spark-vpn, which offers vpn and none, and
-// adds the vpn component, the network it drives and a broker in the
-// execution point, and puts the cache on that network. With WSL it is
-// chtc-wsl, or chtc-wsl-vpn, for the htc-fleet distribution on Windows: the
-// owner and Windows' networks come from htc-wsl, through /run/htc-wsl. The
-// NVIDIA GPU that Windows may lend to WSL goes to jobs only where
-// HTC_EP_SHARE_GPU is true, and the machine runs jobs that ask for no GPU too.
-//
-// With Mac it is chtc-mac, from release/mac.json, for Apple-silicon Macs with
-// the htc-mac package: two processes of the package, and no image.
+// Each release is a variant: a file such as linux/release/variants/NAME.json
+// that names a base, release.json, mac.json or another variant, and the
+// changes that make the release NAME of it. release.json is for Linux
+// machines with Docker, and mac.json for Apple-silicon Macs with the htc-mac
+// package: two processes of the package, and no image.
 //
 // The release's settings are declared in release/variables.info, or
 // release/mac.variables.info, in the format of HTCondor's param_info.in.
@@ -40,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/htcondor/htc-fleet/release"
@@ -47,12 +42,14 @@ import (
 
 // Options say which release to write, and where its sources are.
 type Options struct {
-	Image   string // the published image, with its digest; not for Mac
+	// Image is the published image, with its digest, for a release that
+	// names it; a release that does not, such as chtc-mac, ignores it.
+	Image   string
 	Version string
 	Epoch   int64
-	VPN     bool
-	WSL     bool
-	Mac     bool
+	// Variant is the variant file, or the name of one of Source's variants;
+	// chtc-spark if empty.
+	Variant string
 	// Source is the release's source, linux/release. Files is the image's
 	// files, linux/files, of which a release may name one too.
 	Source, Files string
@@ -71,11 +68,7 @@ var (
 // Check reports whether the options name a release.
 func (o *Options) Check() error {
 	switch {
-	case o.Mac && (o.Image != "" || o.VPN || o.WSL):
-		return &UsageError{"--mac takes no --image, --vpn or --wsl"}
-	case !o.Mac && o.Image == "":
-		return &UsageError{"--image is required"}
-	case !o.Mac && !imageRE.MatchString(o.Image):
+	case o.Image != "" && !imageRE.MatchString(o.Image):
 		return &UsageError{"--image must be NAME@sha256:DIGEST, with no tag"}
 	case !versionRE.MatchString(o.Version) || o.Epoch < 0:
 		return &UsageError{"bad --version or --epoch"}
@@ -101,47 +94,37 @@ func Build(o Options) (*Release, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
 	}
-	fill := strings.NewReplacer("@IMAGE@", o.Image, "@VERSION@", o.Version).Replace
-	read := func(dir, name string) (string, error) {
-		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // the release's own sources
-		return fill(string(data)), err
+	for _, d := range []*string{&o.Source, &o.Files} {
+		if *d != "" {
+			*d = filepath.Clean(*d)
+		}
 	}
-	source, info := "release.json", "variables.info"
-	if o.Mac {
-		source, info = "mac.json", "mac.variables.info"
-	}
-	data, err := read(o.Source, source)
+	path, err := variantPath(o.Variant, o.Source)
 	if err != nil {
 		return nil, err
 	}
-	r, minZygote, err := decode([]byte(data))
+	b := &builder{o: o, visiting: map[string]bool{}}
+	doc, err := b.variant(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", source, err)
-	}
-	if data, err = read(o.Source, info); err != nil {
 		return nil, err
 	}
-	if r.Variables, err = Variables(data); err != nil {
-		return nil, fmt.Errorf("%s: %w", info, err)
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
 	}
+	r, minZygote, err := decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	r.Name = VariantName(path)
 	r.Epoch = int(o.Epoch)
-	if o.WSL {
-		if err := addWSL(r); err != nil {
-			return nil, err
-		}
-	}
-	if o.VPN {
-		if err := addVPN(r); err != nil {
-			return nil, err
-		}
-	}
 	files := map[string]string{}
 	err = inline(r, func(name string) (string, error) {
 		if _, ok := files[name]; !ok {
-			content, err := read(o.Source, name)
-			if errors.Is(err, fs.ErrNotExist) {
-				content, err = read(o.Files, name)
+			if name == "." || name == ".." || filepath.Base(name) != name {
+				return "", fmt.Errorf("@%s: not a file's name", name)
 			}
+			content, err := b.file(name)
 			if err != nil {
 				return "", err
 			}
@@ -152,7 +135,32 @@ func Build(o Options) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
+	if b.usesImage && o.Image == "" {
+		return nil, &UsageError{r.Name + " names the image: --image is required"}
+	}
 	return &Release{Release: r, MinZygote: minZygote, Files: files}, nil
+}
+
+// file is the content of the release's file name, from the first of the
+// variants' and release file's directories, the source and the image's files
+// that has it.
+func (b *builder) file(name string) (string, error) {
+	dirs := slices.Clone(b.dirs)
+	for _, dir := range []string{b.o.Source, b.o.Files} {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, dir := range dirs {
+		data, err := b.read(filepath.Join(dir, name))
+		if err == nil {
+			return string(data), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("@%s: in none of %s", name, strings.Join(dirs, ", "))
 }
 
 // written is release.json: the release, and the oldest htc-zygote that runs

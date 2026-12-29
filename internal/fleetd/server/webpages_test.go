@@ -67,7 +67,7 @@ func TestMachinePages(t *testing.T) {
 			machine: func(m *api.Machine) {
 				m.Platform, m.Arch, m.Product, m.OS, m.GPU, m.GPUs = "linux/arm64", "arm64", "NVIDIA DGX Spark", "Ubuntu 24.04.3 LTS", "NVIDIA GB10", 1
 			}},
-		{name: "mac", release: chtcRelease(t, "--mac", "--version", "test", "--epoch", "0"), profile: "mac",
+		{name: "mac", release: chtcRelease(t, "--variant", "chtc-mac", "--version", "test", "--epoch", "0"), profile: "mac",
 			machine: func(m *api.Machine) {
 				m.Platform, m.Arch, m.Product, m.OS, m.Serial, m.GPU = "darwin/arm64", "arm64", "Mac mini", "macOS 26.2", "C02TEST0001", "Apple M4"
 			},
@@ -79,7 +79,7 @@ func TestMachinePages(t *testing.T) {
 					}
 				}
 			}},
-		{name: "wsl", release: chtcRelease(t, "--wsl", "--image", image, "--version", "test", "--epoch", "0"), profile: "wsl",
+		{name: "wsl", release: chtcRelease(t, "--variant", "chtc-wsl", "--image", image, "--version", "test", "--epoch", "0"), profile: "wsl",
 			machine: func(m *api.Machine) {
 				m.Platform, m.Arch, m.Product, m.OS, m.GPU = "linux/amd64", "amd64", "OptiPlex 7010", "Ubuntu 24.04.3 LTS", ""
 				m.Host, m.WindowsBuild = release.HostWSL, "26100.2033"

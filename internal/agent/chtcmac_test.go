@@ -76,7 +76,7 @@ func macPackagePolicy(t *testing.T) *Policy {
 // with the htc-mac package allows, as makePlan does but for the ownership of
 // the paths, which depends on the machine.
 func TestChtcMacFitsThePackage(t *testing.T) {
-	r := toolRelease(t, "--mac", "--version", "test", "--epoch", "0")
+	r := toolRelease(t, "--variant", "chtc-mac", "--version", "test", "--epoch", "0")
 	allow := macPackagePolicy(t)
 	key, err := release.GenerateKey()
 	if err != nil {
@@ -163,7 +163,7 @@ func TestChtcMacFitsThePackage(t *testing.T) {
 // HTCondor's connections through a broker: off and empty unless set, and
 // no value that check-pool would refuse.
 func TestChtcMacTunnelSettings(t *testing.T) {
-	r := toolRelease(t, "--mac", "--version", "test", "--epoch", "0")
+	r := toolRelease(t, "--variant", "chtc-mac", "--version", "test", "--epoch", "0")
 	for name, want := range map[string]string{"USE_OUTBOUND_CCB": "false", "CCB_OUTBOUND_NEXT_HOP": ""} {
 		if v := r.Variables[name]; v.Default == nil || *v.Default != want || !v.Reload {
 			t.Errorf("%s: default %v, reload %t; want %q and a reload", name, v.Default, v.Reload, want)

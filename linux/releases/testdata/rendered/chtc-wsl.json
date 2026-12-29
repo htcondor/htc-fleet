@@ -1,0 +1,441 @@
+{
+  "format": 2,
+  "name": "chtc-wsl",
+  "version": "1.2",
+  "epoch": 3,
+  "host": "wsl",
+  "variables": {
+    "CONDOR_HOST": {
+      "type": "string",
+      "description": "The pool's central manager",
+      "default": "cm.chtc.wisc.edu",
+      "pattern": "[A-Za-z0-9.-]+"
+    },
+    "DrainRetirement": {
+      "type": "int",
+      "description": "How long a running job may go on after a drain starts, as when the execution point is replaced, unless the owner needs the machine. At most 2 minutes less than the ep component's drain_limit_seconds.",
+      "default": "14280",
+      "min": 0,
+      "max": 14280,
+      "reload": true
+    },
+    "EvictFreeMemory": {
+      "type": "int",
+      "description": "Free memory below which the job is asked to leave, with a minute to save its work. At most a 16th of the virtual machine's memory.",
+      "default": "1024",
+      "min": 512,
+      "reload": true
+    },
+    "HTC_EP_ALLOWED_NETWORKS": {
+      "type": "string",
+      "description": "Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas",
+      "default": "",
+      "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?",
+      "reload": true
+    },
+    "HTC_EP_BLOCKED_NETWORKS": {
+      "type": "string",
+      "description": "More networks that they may not reach",
+      "default": "",
+      "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?",
+      "reload": true
+    },
+    "HTC_EP_DEFAULT_IMAGE": {
+      "type": "string",
+      "description": "The image for jobs that name none",
+      "default": "docker://ghcr.io/x/htc-ep@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pattern": "docker://[a-z0-9][A-Za-z0-9._:/@-]+"
+    },
+    "HTC_EP_JOB_NETWORK": {
+      "type": "enum",
+      "description": "What jobs can reach. nat: the internet, from the owner's address, but not this machine or its networks. none: nothing.",
+      "default": "nat",
+      "enum": [
+        "nat",
+        "none"
+      ]
+    },
+    "HTC_EP_LENDING_HOURS": {
+      "type": "string",
+      "description": "When jobs may run, in the machine's local time: days, and hours unless all day, separated by commas, such as Mon-Fri 18:00-08:00, Sat-Sun. Hours that end at or before they start end the next day. Empty: at any hour. Outside these hours a running job leaves.",
+      "default": "",
+      "pattern": "[A-Za-z0-9 :,-]*",
+      "reload": true
+    },
+    "HTC_EP_PELICAN_CACHE_SIZE": {
+      "type": "int",
+      "description": "Disk space for a cache of the public OSDF objects that jobs download. 0: no cache. It gets half of the disk space that is free above RESERVED_DISK if that is less.",
+      "default": "0",
+      "min": 0
+    },
+    "HTC_EP_SHARE_GPU": {
+      "type": "bool",
+      "description": "Whether jobs may use the NVIDIA GPU that Windows lends, if it lends one. A job that asks for it starts only while Windows reports that the owner leaves the GPU free. Jobs that ask for no GPU run either way.",
+      "default": "false"
+    },
+    "HurryFreeMemory": {
+      "type": "int",
+      "description": "Free memory below which the job is killed. At most a 24th of the virtual machine's memory.",
+      "default": "768",
+      "min": 512,
+      "reload": true
+    },
+    "KillFreeMemory": {
+      "type": "int",
+      "description": "Free memory below which jobs are killed without waiting for Docker. At most a 32nd of the virtual machine's memory.",
+      "default": "512",
+      "min": 256,
+      "reload": true
+    },
+    "RESERVED_DISK": {
+      "type": "int",
+      "description": "Free disk space below which no job runs",
+      "default": "8192",
+      "min": 1024
+    },
+    "RESERVED_MEMORY": {
+      "type": "int",
+      "description": "Memory that jobs are never offered. At most an eighth of the virtual machine's memory, or 1536 if that is more.",
+      "default": "4096",
+      "min": 1024
+    },
+    "START": {
+      "type": "expr",
+      "description": "When a job may start here. The release's own conditions (the owner is away, the job may be interrupted, and it asks for a GPU where the machine has one) apply as well.",
+      "default": "$(START)",
+      "reload": true
+    },
+    "StartFreeMemory": {
+      "type": "int",
+      "description": "Free memory that a job needs before it may start. At most a quarter of the virtual machine's memory.",
+      "default": "8192",
+      "min": 1024,
+      "reload": true
+    },
+    "StartIdleTime": {
+      "type": "int",
+      "description": "Time without the owner before a job may start",
+      "default": "900",
+      "min": 60,
+      "max": 86400,
+      "reload": true
+    }
+  },
+  "networks": [
+    {
+      "name": "htc-ep",
+      "driver": "bridge",
+      "options": {
+        "com.docker.network.bridge.name": "htc-ep0"
+      },
+      "after": "guard"
+    },
+    {
+      "name": "chtc-jobs",
+      "driver": "bridge",
+      "options": {
+        "com.docker.network.bridge.enable_icc": "false",
+        "com.docker.network.bridge.name": "chtc-jobs0"
+      },
+      "after": "guard"
+    }
+  ],
+  "components": [
+    {
+      "name": "guard",
+      "image": "ghcr.io/x/htc-ep@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "command": [
+        "/usr/local/lib/htc-ep/guard"
+      ],
+      "network": "host",
+      "cap_add": [
+        "NET_ADMIN"
+      ],
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/systemd/resolve",
+          "target": "/run/systemd/resolve",
+          "read_only": true,
+          "optional": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-zygote/host",
+          "target": "/run/htc-zygote/host",
+          "read_only": true,
+          "optional": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-wsl",
+          "target": "/run/htc-wsl",
+          "read_only": true
+        }
+      ],
+      "pids_limit": 64,
+      "config_dir": "/etc/htc-ep",
+      "files": [
+        {
+          "path": "network",
+          "template": "@guard.network",
+          "reload": true
+        }
+      ],
+      "reload": [
+        "true"
+      ],
+      "stop_timeout_seconds": 5
+    },
+    {
+      "name": "watch",
+      "image": "ghcr.io/x/htc-ep@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "command": [
+        "/usr/local/lib/htc-ep/watch"
+      ],
+      "network": "none",
+      "cap_add": [
+        "SETGID",
+        "SETUID"
+      ],
+      "host_pid": true,
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-zygote/host",
+          "target": "/run/htc-zygote/host",
+          "read_only": true,
+          "optional": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/systemd/sessions",
+          "target": "/run/systemd/sessions",
+          "read_only": true,
+          "optional": true
+        },
+        {
+          "type": "bind",
+          "source": "/dev",
+          "target": "/host/dev",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "/sys/fs/cgroup/htc.slice",
+          "target": "/host/cgroup",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-wsl",
+          "target": "/run/htc-wsl",
+          "read_only": true
+        }
+      ],
+      "apparmor": "@watch.apparmor",
+      "pids_limit": 64,
+      "stop_timeout_seconds": 5
+    },
+    {
+      "name": "cache",
+      "image": "ghcr.io/x/htc-ep@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "command": [
+        "/usr/local/lib/htc-ep/cache"
+      ],
+      "after": [
+        "guard"
+      ],
+      "network": "htc-ep",
+      "mounts": [
+        {
+          "type": "volume",
+          "source": "htc-ep-pelican",
+          "target": "/var/lib/htc-ep-pelican"
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep/firewall",
+          "target": "/run/htc-ep/firewall",
+          "read_only": true,
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep-cache",
+          "target": "/run/htc-ep-cache",
+          "create": true
+        }
+      ],
+      "pids_limit": 1024,
+      "config_dir": "/etc/htc-ep",
+      "files": [
+        {
+          "path": "cache",
+          "template": "@cache.conf"
+        }
+      ],
+      "stop_timeout_seconds": 15
+    },
+    {
+      "name": "ep",
+      "image": "ghcr.io/x/htc-ep@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "command": [
+        "/usr/local/lib/htc-ep/ep"
+      ],
+      "after": [
+        "guard",
+        "watch"
+      ],
+      "network": "htc-ep",
+      "cap_add": [
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "KILL",
+        "SETGID",
+        "SETUID"
+      ],
+      "gpus": true,
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/var/lib/htc-ep/execute",
+          "target": "/var/lib/htc-ep/execute",
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep",
+          "target": "/run/htc-ep",
+          "read_only": true,
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/htc-ep-cache",
+          "target": "/run/htc-ep-cache",
+          "read_only": true,
+          "create": true
+        },
+        {
+          "type": "bind",
+          "source": "/sys/fs/cgroup/htc.slice",
+          "target": "/host/cgroup"
+        },
+        {
+          "type": "bind",
+          "source": "/etc/hostname",
+          "target": "/host/hostname",
+          "read_only": true,
+          "optional": true
+        }
+      ],
+      "docker_jobs": {
+        "images": [
+          "chtc-job/",
+          "htcondor.org/"
+        ],
+        "networks": [
+          "none",
+          "chtc-jobs"
+        ],
+        "binds": [
+          {
+            "path": "/var/lib/htc-ep/execute",
+            "writable": true
+          },
+          {
+            "path": "/run/htc-ep-cache"
+          }
+        ],
+        "gpus": true,
+        "env": [
+          "NVIDIA_DRIVER_CAPABILITIES=compute,utility"
+        ],
+        "min_uid": 1900000000
+      },
+      "apparmor": "@ep.apparmor",
+      "pids_limit": 4096,
+      "config_dir": "/etc/htc-ep",
+      "files": [
+        {
+          "path": "condor.d/10-machine.conf",
+          "template": "@ep.machine.conf"
+        },
+        {
+          "path": "condor.d/20-policy.conf",
+          "template": "@ep.policy.conf"
+        },
+        {
+          "path": "condor.d/30-defaults.conf",
+          "template": "",
+          "layer": "defaults"
+        },
+        {
+          "path": "condor.d/40-profile.conf",
+          "template": "",
+          "layer": "profile"
+        },
+        {
+          "path": "condor.d/41-profile.conf",
+          "template": "",
+          "layer": "profile",
+          "reload": true
+        },
+        {
+          "path": "condor.d/50-machine.conf",
+          "template": "",
+          "layer": "machine"
+        },
+        {
+          "path": "condor.d/51-machine.conf",
+          "template": "",
+          "layer": "machine",
+          "reload": true
+        },
+        {
+          "path": "condor.d/80-wsl.conf",
+          "template": "@ep.wsl.conf"
+        },
+        {
+          "path": "condor.d/90-release.conf",
+          "template": "@ep.release.conf"
+        }
+      ],
+      "token_file": "/etc/condor/tokens.d/pool",
+      "reload": [
+        "/usr/local/lib/htc-ep/ep",
+        "reload"
+      ],
+      "drain": [
+        "/usr/local/lib/htc-ep/ep",
+        "drain"
+      ],
+      "idle": [
+        "/usr/local/lib/htc-ep/ep",
+        "idle"
+      ],
+      "drain_limit_seconds": 14400,
+      "stop_timeout_seconds": 90,
+      "report": [
+        "/usr/local/lib/htc-ep/ep",
+        "report"
+      ],
+      "job_label": "edu.wisc.chtc.htc-ep.job=true"
+    }
+  ],
+  "min_zygote": "v0.1.0"
+}

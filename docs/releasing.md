@@ -24,9 +24,7 @@
 | `htc-fleetd-VERSION-OS-ARCH.tar.gz` | One program, with the web interface, `htc-zygote` for hosts, the Mac package and the MSI inside |
 | `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
-| `chtc-spark-VERSION.json`, `chtc-spark-vpn-VERSION.json` | Signed releases for a fleet's configuration repository |
-| `chtc-wsl-VERSION.json`, `chtc-wsl-vpn-VERSION.json` | The same for Windows PCs |
-| `chtc-mac-VERSION.json` | The same for Macs with `htc-mac-VERSION.pkg` |
+| `NAME-VERSION.json` | A signed release for a fleet's configuration repository, for each variant in [`linux/release/variants`](../linux/release/variants): `chtc-spark` and `chtc-spark-vpn` for Linux; `chtc-wsl`, `chtc-wsl-vpn` and `chtc-wsl-nogpu` for Windows PCs; `chtc-mac` for Macs with `htc-mac-VERSION.pkg` |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac`, HTCondor and the HTC Fleet app, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
 | `htc-fleet-wsl-VERSION-x64.msi` | For Windows PCs: `htc-wsl` and its WSL distribution, signed; with its checksum |

@@ -181,7 +181,7 @@ publish() { # folder, tag, build options; sets published to the image's name in 
 }
 publish "$work/image" test --build-arg IMAGE=spark-test-image; image=$published
 release --image "$image" --version test --epoch 1 "$work/release"
-release --vpn --image "$image" --version test --epoch 1 "$work/release-vpn"
+release --variant chtc-spark-vpn --image "$image" --version test --epoch 1 "$work/release-vpn"
 "$work/htc-release" check "$work/release"
 "$work/htc-release" check "$work/release-vpn"
 ok "both releases are well formed"
@@ -828,7 +828,7 @@ exit_broker() {
     serving spark-cm 443 /var/log/condor/ExitLog
 }
 exit_broker
-release --vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
+release --variant chtc-spark-vpn --image "$with_vpn" --version test --epoch 1 "$work/release-real"
 render -set CCB_OUTBOUND_NEXT_HOP=wss://$cm/ccb/tunnel "$work/release-real"
 up
 wait_for "the slot in the pool" 120 attached vpn

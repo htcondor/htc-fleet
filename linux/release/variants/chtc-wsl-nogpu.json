@@ -1,0 +1,7 @@
+{
+  "$comment": "chtc-wsl without the GPU, for a PC whose ZYGOTE_ALLOW_GPUS is False.",
+  "base": "chtc-wsl",
+  "components": [
+    {"name": "ep", "gpus": false, "docker_jobs": {"gpus": false}}
+  ]
+}
