@@ -33,6 +33,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/htcondor/htc-fleet/sif2oci"
@@ -214,7 +215,8 @@ func present(ctx context.Context, o Options, image string) (bool, error) {
 func docker(ctx context.Context, o Options, stdin io.Reader, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, o.Docker, args...) //nolint:gosec // the command its user names
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, o.Stderr, io.MultiWriter(o.Stderr, &stderr)
+	cmd.Stdin = stdin
+	cmd.Stdout, cmd.Stderr = outputs(o.Stderr, &stderr)
 	if err := cmd.Run(); err != nil {
 		return dockerError(args[0], err, stderr.String())
 	}
@@ -258,7 +260,8 @@ func load(ctx context.Context, o Options, tags []string, write func(io.Writer) e
 	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, o.Docker, "load", "--quiet") //nolint:gosec // the command its user names
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = r, o.Stderr, io.MultiWriter(o.Stderr, &stderr)
+	cmd.Stdin = r
+	cmd.Stdout, cmd.Stderr = outputs(o.Stderr, &stderr)
 	if err := cmd.Start(); err != nil {
 		_, _ = r.Close(), w.Close()
 		return dockerError("load", err, "")
@@ -284,6 +287,26 @@ func load(ctx context.Context, o Options, tags []string, write func(io.Writer) e
 		return lerr
 	}
 	return fmt.Errorf("%w; %s", werr, lerr.Error())
+}
+
+// outputs are a command's standard output and error: both go to w, one
+// write at a time, as the command's two streams are copied at once, and
+// what it says on standard error also goes to said.
+func outputs(w io.Writer, said *bytes.Buffer) (io.Writer, io.Writer) {
+	one := &oneAtATime{w: w}
+	return one, io.MultiWriter(one, said)
+}
+
+// oneAtATime is a writer that writes one write at a time.
+type oneAtATime struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *oneAtATime) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.w.Write(p)
 }
 
 // removeTags removes images, as far as it can.
