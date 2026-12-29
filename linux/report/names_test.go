@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,7 +30,7 @@ import (
 	"github.com/htcondor/htc-fleet/release"
 )
 
-const why = "the central manager's name cm.example.org does not resolve (no answer)"
+const why = "the central manager's name cm.example.org does not resolve (no answer in 5 s)"
 
 // fakeLookup is a check of names that reads files and the configuration from
 // maps, and looks names up with host.
@@ -96,6 +97,45 @@ func TestALookupThatHangsIsGivenUp(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+func TestALongErrorIsShortened(t *testing.T) {
+	long := "read udp 172.18.0.2:39871->127.0.0.11:53: read: connection refused, and then some more"
+	host := func(_ context.Context, name string) ([]string, error) {
+		return nil, &net.DNSError{Err: long, Name: name}
+	}
+	if got := fakeLookup(nil, nil, host).resolve("cm.example.org", resolveWait); got != long[:mostPart]+"..." {
+		t.Errorf("%q", got)
+	}
+}
+
+// fakeNetIP answers lookups of IPv4 addresses with a, and of IPv6 addresses
+// with b, or not until ctx ends if they are nil.
+func fakeNetIP(a, b []netip.Addr) func(context.Context, string, string) ([]netip.Addr, error) {
+	return func(ctx context.Context, network, name string) ([]netip.Addr, error) {
+		answer := map[string][]netip.Addr{"ip4": a, "ip6": b}[network]
+		if answer == nil {
+			<-ctx.Done()
+			return nil, &net.DNSError{Err: "i/o timeout", Name: name, IsTimeout: true}
+		}
+		return answer, nil
+	}
+}
+
+func TestEitherKindOfAddressIsEnough(t *testing.T) {
+	v4, v6 := []netip.Addr{netip.MustParseAddr("192.0.2.9")}, []netip.Addr{netip.MustParseAddr("2001:db8::9")}
+	for _, c := range []struct {
+		a, b []netip.Addr
+		want string
+	}{{v4, nil, ""}, {nil, v6, ""}, {nil, nil, "no answer in 0.2 s"}} {
+		start := time.Now()
+		if got := fakeLookup(nil, nil, either(fakeNetIP(c.a, c.b))).resolve("cm.example.org", 200*time.Millisecond); got != c.want {
+			t.Errorf("%v %v: %q", c.a, c.b, got)
+		}
+		if d := time.Since(start); c.want == "" && d > 100*time.Millisecond {
+			t.Errorf("%v %v: took %v", c.a, c.b, d)
+		}
 	}
 }
 
@@ -256,9 +296,11 @@ func TestItComesFirst(t *testing.T) {
 		{"owner, memory", "the owner is active", "fault", why},
 		{"", "", "fault", why},
 		{"draining", "updating", "fault", why},
-		{"fault", "the startd does not answer", "fault", why},
-		{"vpn", "waiting for the VPN: it is not registered", "fault, vpn", why + "; waiting for the VPN: it is not registered"},
-		{"selftest, fault", "x", "fault, selftest", why + "; x"},
+		{"fault", "the startd does not answer", "fault", "the startd does not answer; " + why},
+		{"fault, owner", "the firewall is not in place", "fault", "the firewall is not in place; " + why},
+		{"vpn", "waiting for the VPN: it is not registered", "fault, vpn", "waiting for the VPN: it is not registered; " + why},
+		{"selftest, fault", "x", "fault, selftest", "x; " + why},
+		{"fault", strings.Repeat("y", 150), "fault", strings.Repeat("y", mostOther) + "...; " + why},
 	} {
 		got := values(withNames([]field{{"CpusBusy", int64(0)}, {"JobsBlockedBy", c.blocked}, {"JobsReason", c.reason}}, why))
 		want := map[string]any{"CpusBusy": int64(0), "JobsBlockedBy": c.wantBlocked, "JobsReason": c.wantReason}
@@ -297,6 +339,25 @@ func TestTheReasonIsShort(t *testing.T) {
 	}
 }
 
+func TestTheOtherReasonSurvivesTheLongestReason(t *testing.T) {
+	cm := strings.Repeat("c", 80) + ".example.org"
+	files := map[string]string{
+		resolvConf: "nameserver fe80::1111:2222:3333:4444%eth0\nnameserver fe80::5555:6666:7777:8888%eth0\n" +
+			"nameserver fe80::9999:aaaa:bbbb:cccc%eth0\nnameserver 192.0.2.1\n# ExtServers: [" + strings.Repeat("x", 90) + "]\n",
+		htcep.Guard: "Time = 95\nBlockedNets = \"\"\nGateways = \"192.168.1.1\"\nNameServers = \"192.168.100.101,192.168.100.102,192.168.100.103,192.168.100.104\"\n",
+	}
+	long := func(_ context.Context, name string) ([]string, error) {
+		return nil, &net.DNSError{Err: strings.Repeat("e", 200), Name: name}
+	}
+	reason, _ := fakeLookup(files, &cm, long).names(time.Now().Add(limit))
+	other := "the startd does not answer"
+	printed := lines(withNames([]field{{"JobsBlockedBy", "fault"}, {"JobsReason", other}}, reason))
+	got, err := release.ParseReport(strings.Join(printed, "\n") + "\n")
+	if err != nil || !strings.HasPrefix(got.JobsReason, other+"; the central manager's name ccc") {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
+
 // slowCommand is condor_config_val that answers only at its context's end,
 // and condor_status that the startd does not answer.
 func slowCommand(ctx context.Context, name string, args ...string) (string, bool) {
@@ -322,7 +383,7 @@ func TestTheReportInTimeWhenTheLookupHangs(t *testing.T) {
 	if d := time.Since(start); d > shortest+time.Second {
 		t.Errorf("took %v", d)
 	}
-	if got["JobsBlockedBy"] != "fault" || !strings.HasPrefix(got["JobsReason"].(string), "the central manager's name cm.example.org does not resolve") {
+	if got["JobsBlockedBy"] != "fault" || got["JobsReason"] != "the startd does not answer; "+why {
 		t.Errorf("%v", got)
 	}
 	// So does a slow condor_config_val, and the fault stays.

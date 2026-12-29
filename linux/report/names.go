@@ -41,6 +41,7 @@ const (
 	guardFresh  = 15              // seconds after which the guard's report is old
 	mostPart    = 64              // bytes of a name, or of where Docker sends lookups, at most
 	mostServers = 3               // name servers named at most, of each list
+	mostOther   = 100             // bytes of another fault's reason kept before why names do not resolve
 )
 
 var (
@@ -49,7 +50,7 @@ var (
 	missedPath = filepath.Join(htcep.Local, "names-missed")
 	resolvConf = "/etc/resolv.conf"
 	// lookupHost looks up a name; it ends at ctx's end.
-	lookupHost = net.DefaultResolver.LookupHost
+	lookupHost = either(net.DefaultResolver.LookupNetIP)
 	// fresh is whether a report is less than so many seconds old.
 	fresh = htcep.Fresh
 )
@@ -95,6 +96,52 @@ func (l lookup) centralManager(deadline time.Time) (string, bool) {
 	return hostName(out), true
 }
 
+// either looks up a name's IPv4 and IPv6 addresses at once with look, and
+// is those of whichever is found first. Go's own lookup of both waits for
+// both, so a name server that drops one kind of question would look like
+// none. When neither is found, the error is the IPv4 lookup's.
+func either(look func(context.Context, string, string) ([]netip.Addr, error)) func(context.Context, string) ([]string, error) {
+	return func(ctx context.Context, name string) ([]string, error) {
+		return lookupEither(ctx, look, name)
+	}
+}
+
+func lookupEither(ctx context.Context, look func(context.Context, string, string) ([]netip.Addr, error), name string) ([]string, error) {
+	type found struct {
+		addresses []netip.Addr
+		err       error
+	}
+	ip4, ip6 := make(chan found, 1), make(chan found, 1)
+	for network, to := range map[string]chan found{"ip4": ip4, "ip6": ip6} {
+		go func() {
+			a, err := look(ctx, network, name)
+			to <- found{a, err}
+		}()
+	}
+	var err4 error
+	for ip4 != nil || ip6 != nil {
+		var f found
+		var ok4 bool
+		select {
+		case f = <-ip4:
+			ip4, ok4 = nil, true
+		case f = <-ip6:
+			ip6 = nil
+		}
+		if f.err == nil && len(f.addresses) > 0 {
+			addresses := make([]string, len(f.addresses))
+			for i, a := range f.addresses {
+				addresses[i] = a.String()
+			}
+			return addresses, nil
+		}
+		if ok4 {
+			err4 = f.err
+		}
+	}
+	return nil, err4
+}
+
 // seconds is a duration for people, to a tenth of a second.
 func seconds(d time.Duration) string {
 	return strconv.FormatFloat(d.Round(100*time.Millisecond).Seconds(), 'f', -1, 64) + " s"
@@ -119,24 +166,29 @@ func (l lookup) resolve(name string, wait time.Duration) string {
 	select {
 	case r = <-found:
 	case <-ctx.Done():
+		select { // an answer as the time ends still counts
+		case r = <-found:
+		default:
+			return "no answer in " + seconds(wait)
+		}
 	}
 	var dnsErr *net.DNSError
 	switch {
-	case ctx.Err() != nil:
-		return "no answer in " + seconds(wait)
+	case r.err == nil && len(r.addresses) > 0:
+		return ""
 	case errors.Is(r.err, context.DeadlineExceeded) || errors.As(r.err, &dnsErr) && dnsErr.IsTimeout:
-		return "no answer"
+		return "no answer in " + seconds(wait)
 	case dnsErr != nil && dnsErr.Err != "":
-		return dnsErr.Err
+		return shorten(dnsErr.Err, mostPart)
 	case r.err != nil:
-		return r.err.Error()
+		return shorten(r.err.Error(), mostPart)
 	case len(r.addresses) == 0:
 		return "no address"
 	}
 	return ""
 }
 
-// shorten is s cut to at most n bytes.
+// shorten is s cut to at most n bytes and an ellipsis.
 func shorten(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -276,9 +328,9 @@ func tally(why string, checked bool) string {
 	return ""
 }
 
-// withNames is the values of the report with why names do not resolve first.
-// The categories that rank with a fault stay, and their reason follows; any
-// other gives way.
+// withNames is the values of the report with a fault for why names do not
+// resolve. The categories that rank with a fault stay, and their reason comes
+// first, as it is often the cause; any other gives way.
 func withNames(out []field, why string) []field {
 	blockedAt, reasonAt := -1, -1
 	for i, f := range out {
@@ -303,14 +355,15 @@ func withNames(out []field, why string) []field {
 		}
 	}
 	categories := []string{"fault"}
-	for _, r := range htcep.FirstBlocked(reasons) {
+	first := htcep.FirstBlocked(reasons)
+	for _, r := range first {
 		if !slices.Contains(categories, r.Category) {
 			categories = append(categories, r.Category)
 		}
 	}
 	reason, _ := out[reasonAt].value.(string)
-	if len(categories) > 1 && reason != "" {
-		why += "; " + reason
+	if len(first) > 1 && reason != "" {
+		why = shorten(reason, mostOther) + "; " + why
 	}
 	out[blockedAt].value = strings.Join(categories, ", ")
 	out[reasonAt].value = why
