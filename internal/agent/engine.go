@@ -22,6 +22,7 @@ import (
 	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
 	"github.com/htcondor/htc-fleet/internal/docker"
 	"github.com/htcondor/htc-fleet/internal/panics"
+	"github.com/htcondor/htc-fleet/internal/selinux"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -209,6 +210,7 @@ type engine struct {
 	info      *docker.Info
 	tokens    tokenKeeper
 	replaced  bool // a new version of this program is in place
+	again     bool // the program is to be started again before it begins
 	// isolating are the plans whose isolation is kept, the goal's first.
 	isolating []*plan
 }
@@ -266,6 +268,13 @@ func (e *engine) wake() {
 // run works until ctx ends, then stops every component before it returns. If
 // leave is closed instead, it returns at once and leaves them running.
 func (e *engine) run(ctx context.Context, leave <-chan struct{}) {
+	if e.again {
+		if ctx.Err() == nil {
+			close(e.ended)
+			return
+		}
+		e.again = false // asked to stop, it stops everything
+	}
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	isolating := make(chan struct{})
 	defer func() {
@@ -346,7 +355,7 @@ func (e *engine) watch(ctx context.Context) {
 			return
 		}
 		e.panics.Log(e.log, err)
-		e.log.Warn("lost the connection to Docker", "error", err)
+		e.log.Warn("lost the connection to Docker", "error", selinux.Explain(err))
 		e.do(ctx, e.forgetDocker)
 		e.wake()
 		if !sleep(ctx, 5*time.Second) {
@@ -580,7 +589,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 	e.keepToken(ctx, &d, look)
 	boxes, nets, err := e.observe(ctx)
 	if err != nil {
-		r.docker = err.Error()
+		r.docker = selinux.Explain(err).Error()
 		r.status.Components = e.statuses(&d, look, r.docker)
 		r.activity = e.activity(&s, &r, look)
 		return 5 * time.Second, r

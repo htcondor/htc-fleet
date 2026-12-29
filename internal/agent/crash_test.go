@@ -717,3 +717,47 @@ func TestStartingOnTrialOnAMac(t *testing.T) {
 		}
 	})
 }
+
+// A run that is to start again, from where the program moved, returns before
+// it begins anything and leaves the components and their jobs running, as an
+// update does. It does not count as a crash, and the next run adopts them.
+func TestStartAgainLeavesTheComponents(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		w.job()
+		w.leave()
+		<-w.gone
+		w.agent.HandOffDocker(time.Second)
+		w.stop()
+		w.docker.mu.Lock()
+		before := len(w.docker.log)
+		w.docker.mu.Unlock()
+
+		w.again = true
+		w.start(0)
+		select {
+		case <-w.gone:
+		case <-time.After(time.Minute):
+			t.Fatal("the run did not return")
+		}
+		if !w.agent.Replaced() {
+			t.Error("not replaced")
+		}
+		w.agent.HandOffDocker(time.Second)
+		w.stop()
+		w.again = false
+		w.docker.mu.Lock()
+		if after := w.docker.log[before:]; len(after) != 0 {
+			t.Errorf("Docker was asked to %v", after)
+		}
+		w.docker.mu.Unlock()
+		w.uncounted()
+
+		w.start(0)
+		time.Sleep(time.Minute)
+		w.uncounted()
+		if !w.runs("ep", "1") {
+			t.Error("the next run did not keep the ep")
+		}
+	})
+}

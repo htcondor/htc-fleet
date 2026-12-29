@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/selinux"
 	"github.com/htcondor/htc-fleet/release"
 )
 
@@ -173,7 +174,7 @@ func (f *fleet) send(req *http.Request, out any) (int, error) {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return 0, fmt.Errorf("cannot reach %s: %w", f.base, err)
+		return 0, fmt.Errorf("cannot reach %s: %w", f.base, selinux.Explain(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
