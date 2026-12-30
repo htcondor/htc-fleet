@@ -204,3 +204,24 @@ func TestTheReportSaysWhatFails(t *testing.T) {
 		t.Errorf("printed %s", printed)
 	}
 }
+
+// TestHTCondorsOwnLogs: the lines of htcondor/mini 26.1.0's MasterLog and
+// StartLog, whose startd was set to keep more memory than the machine has.
+func TestHTCondorsOwnLogs(t *testing.T) {
+	old := logDir
+	logDir = filepath.Join("testdata", "startd-exits")
+	t.Cleanup(func() { logDir = old })
+	now, err := time.ParseInLocation("01/02/06 15:04:05", "12/30/26 18:46:30", time.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `the STARTD exited 5 times in a row soon after it started (last: exited with status 4): ` +
+		`ERROR "Can't compute physical memory." at line 121 in file ` +
+		`/var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp`
+	if got := failing(now); got != want {
+		t.Errorf("got %q", got)
+	}
+	if got := failing(now.Add(time.Hour)); got != want {
+		t.Errorf("an hour later, with no start since: %q", got)
+	}
+}
