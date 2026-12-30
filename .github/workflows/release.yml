@@ -463,11 +463,11 @@ jobs:
             echo "HTCondor is $HTCONDOR_VERSION, commit \`$HTCONDOR_COMMIT\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # windows-msi and windows-sign take htc-wsl.exe and the distribution alone
-  # from this job; windows-sign checks them against the digests that its
-  # summary shows.
+  # windows-msi and windows-sign take htc-wsl.exe, htc-fleet-tray.exe and the
+  # distribution alone from this job; windows-sign checks them against the
+  # digests that its summary shows.
   windows-stage:
-    name: Build htc-wsl and the WSL distribution
+    name: Build htc-wsl, the tray and the WSL distribution
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -490,14 +490,15 @@ jobs:
         name: Record the files' digests
         run: |
           set -euo pipefail
-          digests=$(cd bin/windows && sha256sum htc-wsl.exe htc-fleet-wsl.tar.gz)
+          digests=$(cd bin/windows && sha256sum htc-wsl.exe htc-fleet-tray.exe htc-fleet-wsl.tar.gz)
           { echo "digests<<EOF"; printf '%s\n' "$digests"; echo "EOF"; } >> "$GITHUB_OUTPUT"
-          { echo "## htc-wsl and the WSL distribution"; echo; echo '```'; printf '%s\n' "$digests"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## htc-wsl, the tray and the WSL distribution"; echo; echo '```'; printf '%s\n' "$digests"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-stage
           path: |
             bin/windows/htc-wsl.exe
+            bin/windows/htc-fleet-tray.exe
             bin/windows/htc-fleet-wsl.tar.gz
           if-no-files-found: error
           retention-days: 30
@@ -548,7 +549,7 @@ jobs:
           $exeSum = (Get-FileHash -Algorithm SHA256 $exe[0].FullName).Hash.ToLowerInvariant()
           "$exeSum  $($exe[0].Name)`n" | Set-Content -NoNewline -Encoding ascii ($exe[0].FullName + '.sha256')
           "setup-name=$($exe[0].Name)", "setup-sha256=$exeSum" | Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
-          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
+          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-tray.exe', 'htc-fleet-wsl.tar.gz') {
             "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
           }
           @(
@@ -569,10 +570,11 @@ jobs:
           retention-days: 30
 
   # It builds the MSI and the setup program from the release's commit, and
-  # takes only htc-wsl.exe and the distribution from windows-stage, checked
-  # against the digests that windows-stage's summary shows. Each file is
-  # signed before the next one packs it: htc-wsl.exe, the MSI, the setup
-  # program's engine (wix burn detach and reattach), then the setup program.
+  # takes only htc-wsl.exe, htc-fleet-tray.exe and the distribution from
+  # windows-stage, checked against the digests that windows-stage's summary
+  # shows. Each file is signed before the next one packs it: htc-wsl.exe and
+  # htc-fleet-tray.exe, the MSI, the setup program's engine (wix burn detach
+  # and reattach), then the setup program.
   # azure/login signs in to Azure with the workflow's OIDC token, as the
   # application that the environment's variables name; Artifact Signing signs
   # as it, through the Azure CLI, the file that SIGN_FILE names. It runs once
@@ -608,11 +610,11 @@ jobs:
         env:
           DIGESTS: ${{ needs.windows-stage.outputs.digests }}
         run: |
-          $want = 'htc-fleet-wsl.tar.gz htc-wsl.exe'
+          $want = 'htc-fleet-tray.exe htc-fleet-wsl.tar.gz htc-wsl.exe'
           $names = @(Get-ChildItem bin/windows -Name | Sort-Object)
           if (($names -join ' ') -ne $want) { throw "bin/windows holds $($names -join ', ')" }
           $seen = foreach ($line in @($env:DIGESTS -split "`n" | Where-Object { $_.Trim() })) {
-            if (-not ($line -match '^([0-9a-f]{64})  (htc-wsl\.exe|htc-fleet-wsl\.tar\.gz)$')) { throw "windows-stage's digests hold the line $line" }
+            if (-not ($line -match '^([0-9a-f]{64})  (htc-wsl\.exe|htc-fleet-tray\.exe|htc-fleet-wsl\.tar\.gz)$')) { throw "windows-stage's digests hold the line $line" }
             $got = (Get-FileHash -Algorithm SHA256 "bin/windows/$($Matches[2])").Hash.ToLowerInvariant()
             if ($got -ne $Matches[1]) { throw "$($Matches[2]) is $got, not $($Matches[1])" }
             $Matches[2]
@@ -651,7 +653,7 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "$env:USERPROFILE\.dotnet\tools" | Add-Content -Encoding utf8 $env:GITHUB_PATH
-      # The four signing steps are the same; each signs the file that the step
+      # The five signing steps are the same; each signs the file that the step
       # before it names in SIGN_FILE. The action installs what it needs
       # afresh, not from the cache, and signs in with the Azure CLI alone.
       - name: Sign htc-wsl.exe
@@ -675,6 +677,14 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
+      - name: Name htc-fleet-tray.exe
+        shell: pwsh
+        run: |
+          windows/msi/check-signature.ps1 $env:SIGN_FILE
+          "SIGN_FILE=$env:GITHUB_WORKSPACE\bin\windows\htc-fleet-tray.exe" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+      - name: Sign htc-fleet-tray.exe
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with: *sign
       - name: Build the MSI
         shell: pwsh
         run: |
@@ -713,7 +723,7 @@ jobs:
         run: |
           $msi = Get-Item "$env:RUNNER_TEMP\msi\htc-fleet-wsl-$env:VERSION-x64.msi"
           $exe = Get-Item "windows-signed\htc-fleet-setup-$env:VERSION-x64.exe"
-          windows/msi/check-signature.ps1 bin\windows\htc-wsl.exe $msi.FullName $exe.FullName
+          windows/msi/check-signature.ps1 bin\windows\htc-wsl.exe bin\windows\htc-fleet-tray.exe $msi.FullName $exe.FullName
           Copy-Item $msi.FullName windows-signed\
           $msi = Get-Item "windows-signed\$($msi.Name)"
           $sum = (Get-FileHash -Algorithm SHA256 $msi.FullName).Hash.ToLowerInvariant()
@@ -723,14 +733,14 @@ jobs:
           "name=$($msi.Name)", "sha256=$sum", "setup-name=$($exe.Name)", "setup-sha256=$exeSum" |
             Add-Content -Encoding utf8 $env:GITHUB_OUTPUT
           $signer = (Get-AuthenticodeSignature $exe.FullName).SignerCertificate.Subject
-          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-wsl.tar.gz') {
+          $files = foreach ($f in 'htc-wsl.exe', 'htc-fleet-tray.exe', 'htc-fleet-wsl.tar.gz') {
             "$((Get-FileHash -Algorithm SHA256 "bin/windows/$f").Hash.ToLowerInvariant())  $f"
           }
           @(
             '## The Windows MSI', '',
             "Signed with Artifact Signing, as ``$signer``. The release gets ``$($msi.Name)``, SHA-256 ``$sum``. It holds:", '',
             '```', $files, '```', '',
-            "htc-wsl.exe inside it is signed, as are the setup program around it and that program's engine: ``$($exe.Name)``, SHA-256 ``$exeSum``."
+            "htc-wsl.exe and htc-fleet-tray.exe inside it are signed, as are the setup program around it and that program's engine: ``$($exe.Name)``, SHA-256 ``$exeSum``."
           ) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
