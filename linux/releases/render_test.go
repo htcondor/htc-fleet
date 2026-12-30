@@ -329,7 +329,7 @@ func TestTheWSLReleases(t *testing.T) {
 		for _, f := range list(component(rel, "ep")["files"]) {
 			paths = append(paths, obj(f)["path"].(string)) //nolint:forcetypeassert // paths are strings
 		}
-		last := []string{"condor.d/51-machine.conf", "condor.d/80-wsl.conf"}
+		last := []string{"condor.d/51-machine.conf", "condor.d/60-memory.conf", "condor.d/80-wsl.conf"}
 		if vpn(name) {
 			last = append(last, "condor.d/85-outbound.conf")
 		}
@@ -440,6 +440,74 @@ func TestTheWSLReleasesMemory(t *testing.T) {
 		}
 		if got[2] >= got[0] {
 			t.Errorf("%d: %v", c.memory, got)
+		}
+	}
+}
+
+// TestTheMemoryCaps: a machine with less memory than the defaults assume gets
+// settings that its memory allows; a DGX Spark keeps the defaults. ep.wsl.conf,
+// later, bounds them more.
+func TestTheMemoryCaps(t *testing.T) {
+	out, rel := write(t, testImages[0], "chtc-spark")
+	names := []string{"RESERVED_MEMORY", "StartFreeMemory", "EvictFreeMemory", "HurryFreeMemory", "KillFreeMemory"}
+	var paths []string
+	for _, f := range list(component(rel, "ep")["files"]) {
+		paths = append(paths, obj(f)["path"].(string)) //nolint:forcetypeassert // paths are strings
+	}
+	if i := slices.Index(paths, "condor.d/60-memory.conf"); i < 0 || paths[i-1] != "condor.d/51-machine.conf" {
+		t.Fatalf("the caps do not follow the machine's settings: %v", paths)
+	}
+	lines := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(readFile(t, filepath.Join(out, "ep.memory.conf"))), "\n") {
+		if line[0] != '#' {
+			name, value, _ := strings.Cut(line, " = ")
+			lines[name] = value
+		}
+	}
+	eq(t, slices.Sorted(maps.Keys(lines)), slices.Sorted(slices.Values(names)))
+	defaults := map[string]int{}
+	for _, name := range names {
+		n, err := strconv.Atoi(fmt.Sprint(obj(obj(rel["variables"])[name])["default"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults[name] = n
+	}
+	for _, c := range []struct {
+		memory int
+		values map[string]int
+		want   []int64
+	}{
+		{124480, nil, []int64{24576, 32768, 16384, 10240, 6144}},
+		{122476, nil, []int64{24576, 32768, 16384, 10240, 6144}},
+		{65536, nil, []int64{16384, 21845, 10922, 8192, 5461}},
+		{15852, nil, []int64{3963, 5284, 2642, 1981, 1321}},
+		{4096, nil, []int64{1536, 1365, 682, 512, 341}},
+		{15852, map[string]int{"RESERVED_MEMORY": 2048, "KillFreeMemory": 512}, []int64{2048, 5284, 2642, 1981, 512}},
+	} {
+		var got []int64
+		for _, name := range names {
+			value, ok := c.values[name]
+			if !ok {
+				value = defaults[name]
+			}
+			text := strings.NewReplacer("$("+name+")", strconv.Itoa(value), "$(DETECTED_MEMORY)", strconv.Itoa(c.memory)).Replace(lines[name])
+			expr, err := classad.ParseExpr(text)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			n, err := expr.Eval(nil).IntValue()
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			got = append(got, n)
+		}
+		eq(t, got, c.want, c.memory)
+		if got[0] >= int64(c.memory) {
+			t.Errorf("%d: the startd would have no memory to offer: %v", c.memory, got)
+		}
+		if !slices.IsSortedFunc(got[1:], func(a, b int64) int { return int(b - a) }) {
+			t.Errorf("%d: %v is not in descending order", c.memory, got[1:])
 		}
 	}
 }
@@ -689,9 +757,10 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 				files = append(files, obj(f))
 			}
 		}
-		// Only the VPN's release has a file between the last layer and the release's own.
+		// After the last layer come the memory caps, then the VPN's file in its release,
+		// then the release's own.
 		wantOutbound := []string(nil)
-		beforeRelease := "condor.d/51-machine.conf"
+		beforeRelease := "condor.d/60-memory.conf"
 		if vpn(variant) {
 			wantOutbound = []string{"condor.d/85-outbound.conf"}
 			beforeRelease = "condor.d/85-outbound.conf"
@@ -700,14 +769,14 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 		eq(t, paths[len(paths)-2:], []string{beforeRelease, "condor.d/90-release.conf"}, variant)
 		var lastPaths []any
 		var lastLayers []any
-		for _, f := range files[len(files)-6:] {
+		for _, f := range files[len(files)-7:] {
 			lastPaths = append(lastPaths, f["path"])
 			lastLayers = append(lastLayers, []any{f["layer"], truth(f["reload"])})
 		}
 		eq(t, lastPaths, []string{"condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
-			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/90-release.conf"}, variant)
+			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/60-memory.conf", "condor.d/90-release.conf"}, variant)
 		eq(t, lastLayers, []any{[]any{"defaults", false}, []any{"profile", false}, []any{"profile", true},
-			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}}, variant)
+			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}, []any{nil, false}}, variant)
 		// What reloaded in place before reloads still; the rest replaces the container.
 		var reloading []string
 		for name, v := range vars {

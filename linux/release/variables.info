@@ -41,7 +41,7 @@ description=How long a running job may go on after a drain starts, as when the e
 default=24576
 type=int
 range=1024,
-description=Memory that jobs are never offered
+description=Memory that jobs are never offered. At most a quarter of the machine's memory, or 1536 if that is more.
 
 [RESERVED_DISK]
 default=102400
@@ -60,28 +60,28 @@ reload=true
 default=32768
 type=int
 range=1024,
-description=Free memory that a job needs before it may start
+description=Free memory that a job needs before it may start. At most a third of the machine's memory.
 
 [EvictFreeMemory]
 reload=true
 default=16384
 type=int
 range=512,
-description=Free memory below which the job is asked to leave, with a minute to save its work
+description=Free memory below which the job is asked to leave, with a minute to save its work. At most a sixth of the machine's memory.
 
 [HurryFreeMemory]
 reload=true
 default=10240
 type=int
 range=512,
-description=Free memory below which the job is killed
+description=Free memory below which the job is killed. At most an eighth of the machine's memory.
 
 [KillFreeMemory]
 reload=true
 default=6144
 type=int
 range=256,
-description=Free memory below which jobs are killed without waiting for Docker
+description=Free memory below which jobs are killed without waiting for Docker. At most a twelfth of the machine's memory.
 
 [HTC_EP_JOB_NETWORK]
 default=nat

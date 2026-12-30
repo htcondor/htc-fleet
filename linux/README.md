@@ -30,7 +30,8 @@ how the parts work together.
 - No job starts while NetworkManager counts the network as metered (set so, or
   guessed, as for a phone's hotspot or a mobile broadband modem). Jobs that are
   running finish. Without NetworkManager the network is not metered.
-- 24 GB of memory and 100 GB of disk are kept for the owner.
+- 24 GB of memory and 100 GB of disk are kept for the owner. On a machine with
+  less than 96 GB of memory, a quarter of it is kept.
 - A program of the owner's that holds the GPU, such as a model server, keeps
   jobs away for as long as it runs.
 - Jobs cannot see the owner's files, processes or containers. They cannot reach
@@ -89,13 +90,13 @@ lists them.
 | `StartIdleTime` | `15 * $(MINUTE)` | Seconds without the owner before a job may start |
 | `HTC_EP_LENDING_HOURS` | | When jobs may run, in the machine's time zone, such as `Mon-Fri 18:00-08:00, Sat-Sun`; empty for any hour. Outside these hours no job starts and a running job leaves. [htc-fleetd's documentation](../docs/fleetd.md#the-repository) has the syntax. |
 | `DrainRetirement` | 14280 | Seconds from the start of a drain, as when the execution point is replaced, that a running job may go on; at most 14280 |
-| `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered |
+| `RESERVED_MEMORY` | 24576 | Memory, in MB, that jobs are never offered; at most a quarter of the machine's, or 1536 if that is more |
 | `RESERVED_DISK` | 102400 | Free disk space, in MB, below which no job runs |
 | `HTC_EP_PELICAN_CACHE_SIZE` | 0 | Disk space, in MB, for a cache of public OSDF objects, such as models; 0: no cache. It gets half of the space that is free above `RESERVED_DISK` if that is less, and at least 1024. In `chtc-spark-vpn` it downloads through the VPN's exit. |
-| `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts |
-| `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave |
-| `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job |
-| `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker |
+| `StartFreeMemory` | 32768 | Free memory, in MB, needed before a job starts; at most a third of the machine's |
+| `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave; at most a sixth of the machine's |
+| `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job; at most an eighth of the machine's |
+| `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker; at most a twelfth of the machine's |
 | `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `HTC_EP_DEFAULT_IMAGE` | `docker://` the release's own image | The image for jobs that name none |
