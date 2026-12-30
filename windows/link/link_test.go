@@ -410,6 +410,37 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// The account at the screen goes to htc-zygote as -screen, for the commands
+// that take it, and only as a SID.
+func TestScreenCommands(t *testing.T) {
+	const sid = "S-1-5-21-1004336348-1177238915-682003330-1001"
+	w := newWorld(t)
+	w.serve(wsl.NewReport(wsl.KindCommand).Set("Id", "1").Set("Command", "glance").Set("Screen", sid),
+		wsl.NewReport(wsl.KindCommand).Set("Id", "2").Set("Command", "pause").Set("Screen", sid),
+		wsl.NewReport(wsl.KindCommand).Set("Id", "3").Set("Command", "glance"),
+		wsl.NewReport(wsl.KindCommand).Set("Id", "4").Set("Command", "enroll").Set("Screen", sid),
+		wsl.NewReport(wsl.KindCommand).Set("Id", "5").Set("Command", "resume").Set("Screen", "-json"),
+		wsl.NewReport(wsl.KindCommand).Set("Id", "6").Set("Command", "resume").Set("Screen", ""))
+	got := w.commands()
+	slices.Sort(got)
+	want := []string{"htc-zygote glance", "htc-zygote glance -screen " + sid, "htc-zygote pause -screen " + sid}
+	if !slices.Equal(got, want) {
+		t.Errorf("ran %q", got)
+	}
+	refused := 0
+	for _, r := range w.out.reports(t) {
+		if e, _ := r.Get("Exit"); r.Kind == wsl.KindResult && e == "2" {
+			refused++
+		}
+	}
+	if refused != 3 {
+		t.Errorf("%d refused", refused)
+	}
+	if !slices.Equal(Commands["pause"], []string{"htc-zygote", "pause"}) {
+		t.Errorf("Commands changed: %q", Commands["pause"])
+	}
+}
+
 // While htc-zygote installs, new files from Windows and the owner's reports
 // are still taken.
 func TestReadsWhileInstalling(t *testing.T) {

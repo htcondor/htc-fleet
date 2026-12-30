@@ -23,7 +23,7 @@ const (
 	KindHost    = "host"    // to the link: Windows' networks
 	KindMachine = "machine" // to the link: Windows' serial number, model and name
 	KindFiles   = "files"   // to the link: wsl.conf and htc-zygote's files from Windows
-	KindCommand = "command" // to the link: pause, resume, enroll, key, status; or Cancel = true for one that runs
+	KindCommand = "command" // to the link: pause, resume, enroll, key, status, glance; or Cancel = true for one that runs
 	KindLog     = "log"     // to the link: a line of htc-wsl's log
 	KindState   = "state"   // from the link: what runs in the distribution
 	KindResult  = "result"  // from the link: what a command printed
@@ -166,4 +166,28 @@ func (d *Decoder) Decode() (*Report, error) {
 		return nil, fmt.Errorf("%w: cut short", ErrMalformed)
 	}
 	return nil, io.EOF
+}
+
+// MaxSID is the longest SID in its string form.
+const MaxSID = 184
+
+// ValidSID says whether s is a SID in its string form, such as
+// S-1-5-21-1004336348-1177238915-682003330-1001, which the service names a
+// Windows account by when it speaks for the person at the screen.
+func ValidSID(s string) bool {
+	rest, ok := strings.CutPrefix(s, "S-1-")
+	if !ok || len(s) > MaxSID {
+		return false
+	}
+	for part := range strings.SplitSeq(rest, "-") {
+		if part == "" || len(part) > 20 {
+			return false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }

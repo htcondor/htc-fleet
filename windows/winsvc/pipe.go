@@ -213,8 +213,9 @@ func makePipe(pipe string, first bool, sa *windows.SecurityAttributes) (windows.
 }
 
 // identify finds who is on the other end of the pipe from the token that the
-// client gave the pipe: its session and account, and whether it runs elevated
-// as an administrator. The client must have sent something first.
+// client gave the pipe: its session and account, whether it runs elevated as
+// an administrator, and whether its session is at the PC's screen. The client
+// must have sent something first.
 func identify(h windows.Handle) (service.Client, error) {
 	token, err := clientToken(h)
 	if err != nil {
@@ -242,8 +243,15 @@ func clientOf(token windows.Token) (service.Client, error) {
 	if err != nil {
 		return service.Client{}, fmt.Errorf("its account: %w", err)
 	}
-	return service.Client{Session: session, Admin: admin, User: account(u.User.Sid),
-		System: u.User.Sid.IsWellKnown(windows.WinLocalSystemSid)}, nil
+	return service.Client{Session: session, Admin: admin, User: account(u.User.Sid), SID: u.User.Sid.String(),
+		System: u.User.Sid.IsWellKnown(windows.WinLocalSystemSid), Console: atConsole(session)}, nil
+}
+
+// atConsole says whether a session is the one at the PC's screen: Windows'
+// active console session, which is none while it switches between sessions.
+func atConsole(session uint32) bool {
+	console := windows.WTSGetActiveConsoleSessionId()
+	return console != 0xFFFFFFFF && session == console
 }
 
 // clientToken is the token that the pipe's client gave, at the level it

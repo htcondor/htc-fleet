@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/htcondor/htc-fleet/internal/glance"
 	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
@@ -113,6 +114,9 @@ type Service struct {
 	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
+
+	lastGlance    *glance.Glance // what htc-zygote last said for a glance
+	glanceTrouble string         // why htc-zygote last could not say, as logged
 
 	leave   chan leaveRequest   // Uninstall, to Run
 	leaving *leaveRequest       // what ended the link; Run's alone
@@ -797,6 +801,12 @@ func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) 
 
 // command has the link run a command, and passes on each line it prints.
 func (s *Service) command(ctx context.Context, name string, line func(string)) (int, error) {
+	return s.commandAs(ctx, name, "", line)
+}
+
+// commandAs is command for the person at the screen whose Windows account
+// has the SID screen, if it is not empty: one of link.ScreenCommands.
+func (s *Service) commandAs(ctx context.Context, name, screen string, line func(string)) (int, error) {
 	w := &waiter{lines: make(chan string, 256), exit: make(chan int, 1)}
 	s.mu.Lock()
 	c := s.conn
@@ -813,7 +823,11 @@ func (s *Service) command(ctx context.Context, name string, line func(string)) (
 		delete(s.waiters, id)
 		s.mu.Unlock()
 	}
-	if err := c.send(wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Command", name)); err != nil {
+	r := wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Command", name)
+	if screen != "" {
+		r.Set("Screen", screen)
+	}
+	if err := c.send(r); err != nil {
 		forget()
 		return 0, err
 	}

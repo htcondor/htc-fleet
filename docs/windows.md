@@ -84,6 +84,7 @@ In a terminal:
 | `htc-wsl ...` | |
 |---|---|
 | `status` | What the PC is doing, and its settings |
+| `glance` | How the PC stands for you, as JSON |
 | `pause` | Jobs leave, and no more start until you resume |
 | `resume` | Lend the PC again |
 | `logs` | The end of the log |
@@ -91,10 +92,13 @@ In a terminal:
 | `enroll` | Connect the PC, if the installer did not |
 | `restart` | Restart the distribution and htc-zygote, without restarting Windows; running containers stop. While jobs run, or while it is not known whether they do, it asks for `-force` |
 
-Anybody signed in may run `status`, `pause` and `resume`, unless an
-administrator sets `ZYGOTE_WSL_USERS_MAY_PAUSE = False`; then only
-administrators may pause and resume. Administrators may run all of them, and
-only they may restart.
+Anybody signed in may run `status` and `glance`. The person at the PC's
+screen may run `pause` and `resume`, unless an administrator sets
+`ZYGOTE_WSL_USERS_MAY_PAUSE = False`; then only administrators may pause and
+resume. Over Remote Desktop, or in a session that is not at the screen, only
+administrators may. Administrators may run all of them, and only they may
+restart. A pause by an administrator stays until an administrator resumes;
+a pause at the screen ends when whoever is at the screen resumes.
 
 `htc-wsl restart -vm` also restarts WSL's virtual machine. It waits for WSL to
 stop the idle machine, `ZYGOTE_WSL_VM_IDLE_TIMEOUT` and 15 seconds (75 seconds

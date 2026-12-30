@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/glance"
 	"github.com/htcondor/htc-fleet/windows/distress"
 	"github.com/htcondor/htc-fleet/windows/link"
 	"github.com/htcondor/htc-fleet/windows/wsl"
@@ -39,30 +41,31 @@ type fake struct {
 	places wsl.Places
 	lp     link.Paths
 
-	mu         sync.Mutex
-	vmStale    bool
-	linkErr    error
-	links      int
-	restarts   []bool
-	stopped    bool // the distribution is stopped, so the next link starts a new boot
-	awake      bool
-	inputs     map[uint32]wsl.HelperReport
-	current    *fakeConn
-	ran        [][]string
-	settingsN  int
-	noZygote   bool          // htc-zygote is not installed, and cannot be
-	block      chan struct{} // commands wait on it, or on the link ending
-	cancelled  []string      // the commands that stopped before block let them go
-	removed    []int         // for each Unregister, how many links had started by then
-	linkUp     bool          // a link runs
-	prepareErr error         // what Prepare returns
-	hold       chan struct{} // Prepare waits on it
-	preparing  bool          // Prepare waits on hold
-	restartErr error         // what Restart returns
-	vmShutdown bool          // Restart shuts the virtual machine down, and says so
-	holdStop   chan struct{} // Restart waits on it
-	stopping   bool          // Restart waits on holdStop
-	vmCurrent  int           // VMCurrent calls
+	mu          sync.Mutex
+	vmStale     bool
+	linkErr     error
+	links       int
+	restarts    []bool
+	stopped     bool // the distribution is stopped, so the next link starts a new boot
+	awake       bool
+	inputs      map[uint32]wsl.HelperReport
+	current     *fakeConn
+	ran         [][]string
+	settingsN   int
+	noZygote    bool          // htc-zygote is not installed, and cannot be
+	block       chan struct{} // commands wait on it, or on the link ending
+	cancelled   []string      // the commands that stopped before block let them go
+	removed     []int         // for each Unregister, how many links had started by then
+	linkUp      bool          // a link runs
+	prepareErr  error         // what Prepare returns
+	hold        chan struct{} // Prepare waits on it
+	preparing   bool          // Prepare waits on hold
+	restartErr  error         // what Restart returns
+	vmShutdown  bool          // Restart shuts the virtual machine down, and says so
+	holdStop    chan struct{} // Restart waits on it
+	stopping    bool          // Restart waits on holdStop
+	vmCurrent   int           // VMCurrent calls
+	glanceFails bool          // htc-zygote glance fails
 }
 
 type fakeConn struct {
@@ -166,6 +169,19 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 				f.mu.Unlock()
 				return -1, ctx.Err()
 			}
+		}
+		if len(args) > 1 && args[1] == "glance" {
+			f.mu.Lock()
+			fail := f.glanceFails
+			f.mu.Unlock()
+			if fail {
+				line("htc-zygote: the agent is not running")
+				return 1, nil
+			}
+			// What it was asked goes back as the note.
+			line(`{"service":"https://fleet.example.org","connected":true,"state":"lending","reason":"Ready for jobs.",` +
+				`"machine_page":"https://fleet.example.org/machines/h1","note":"` + strings.Join(args, " ") + `"}`)
+			return 0, nil
 		}
 		line("ran " + strings.Join(args, " "))
 		if args[len(args)-1] == "enroll" {
@@ -580,7 +596,8 @@ func (s *Service) settingsLoaded() bool {
 
 func TestAllowed(t *testing.T) {
 	may := &wsl.Settings{UsersMayPause: true}
-	user, admin := Client{}, Client{Admin: true}
+	user, admin := Client{Console: true, SID: annSID}, Client{Admin: true}
+	away := Client{SID: annSID}
 	for _, c := range []struct {
 		cmd  string
 		c    Client
@@ -602,9 +619,15 @@ func TestAllowed(t *testing.T) {
 		{Uninstall, Client{System: true}, nil, true},
 		{Restart, user, may, false},
 		{Restart, admin, nil, true},
+		{Glance, user, nil, true},
+		{Glance, away, nil, true},
+		{"pause", away, may, false},
+		{"resume", away, may, false},
+		{"pause", Client{Console: true}, may, false},
+		{"pause", Client{Admin: true, Console: false}, &wsl.Settings{}, true},
 	} {
 		if got := Allowed(c.cmd, c.c, c.s); got != c.want {
-			t.Errorf("Allowed(%s, admin=%v) = %v", c.cmd, c.c.Admin, got)
+			t.Errorf("Allowed(%s, %+v, %+v) = %v", c.cmd, c.c, c.s, got)
 		}
 	}
 }
@@ -1385,4 +1408,125 @@ func TestServiceForcedRestartRemoved(t *testing.T) {
 			t.Errorf("restarts = %v", f.restarts)
 		}
 	})
+}
+
+const annSID = "S-1-5-21-1004336348-1177238915-682003330-1001"
+
+// glanceOf asks the service for a client's Glance.
+func (c *client) glance() glance.Glance {
+	c.t.Helper()
+	lines, code := c.do(Glance)
+	if code != "0" || len(lines) != 1 {
+		c.t.Fatalf("glance: %s %q", code, lines)
+	}
+	var g glance.Glance
+	if err := json.Unmarshal([]byte(lines[0]), &g); err != nil {
+		c.t.Fatalf("glance: %v: %s", err, lines[0])
+	}
+	return g
+}
+
+// A glance is htc-zygote's for the account that asks, or the service's own
+// while htc-zygote cannot say. Pause and resume are the screen's for anybody
+// but administrators.
+func TestServiceGlance(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.prepareErr = errors.New("htc-fleet's registry: busy")
+	s, logs := start(t, f)
+	ann := newClient(t, s, Client{Session: 2, User: `PC\ann`, SID: annSID, Console: true})
+	eventually(t, "the problem", func() bool { return ann.glance().Reason == "htc-fleet's registry: busy." })
+	if g := ann.glance(); g.State != glance.NotWorking || g.Connected ||
+		g.SwitchOff != "Lending cannot be paused or resumed until htc-zygote answers." {
+		t.Errorf("before the distribution ran: %+v", g)
+	}
+	f.get(func() { f.prepareErr = nil })
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	eventually(t, "htc-zygote's glance", func() bool { return ann.glance().State == glance.Lending })
+	if g := ann.glance(); g.Note != "htc-zygote glance -screen "+annSID || !g.Connected || g.SwitchOff != "" {
+		t.Errorf("%+v", g)
+	}
+	bob := newClient(t, s, Client{Session: 5, User: `PC\bob`, SID: "S-1-5-21-1-2-3-1002"})
+	if g := bob.glance(); g.SwitchOff != "Only the person at this PC's screen may pause or resume lending." {
+		t.Errorf("away from the screen: %+v", g)
+	}
+	if lines, code := bob.do("pause"); code != "2" || lines[0] != "only the person at this PC's screen may pause or resume lending" {
+		t.Errorf("pause away from the screen: %s %q", code, lines)
+	}
+	if lines, code := ann.do("pause"); code != "0" || lines[0] != "ran htc-zygote pause -screen "+annSID {
+		t.Errorf("pause at the screen: %s %q", code, lines)
+	}
+	admin := newClient(t, s, Client{Session: 7, User: `PC\it`, SID: "S-1-5-21-1-2-3-500", Admin: true})
+	if lines, code := admin.do("resume"); code != "0" || lines[0] != "ran htc-zygote resume" {
+		t.Errorf("an administrator's resume: %s %q", code, lines)
+	}
+	if !strings.Contains(logs.String(), `PC\ann asked to pause`) {
+		t.Errorf("log:\n%s", logs)
+	}
+
+	// While htc-zygote cannot say, the glance keeps what it last said of the
+	// fleet, and says so once in the log.
+	f.get(func() { f.glanceFails = true })
+	g := ann.glance()
+	if g.State != glance.NotWorking || !g.Connected || g.MachinePage != "https://fleet.example.org/machines/h1" ||
+		g.Reason != "htc-zygote in the distribution does not answer." || g.SwitchOff == "" {
+		t.Errorf("htc-zygote silent: %+v", g)
+	}
+	ann.glance()
+	if n := strings.Count(logs.String(), "htc-zygote does not say how the PC stands"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, logs)
+	}
+}
+
+func TestOwnGlance(t *testing.T) {
+	last := &glance.Glance{Service: "https://fleet.test", Connected: true, State: glance.Paused, PausedBy: glance.PausedByYou,
+		MachinePage: "https://fleet.test/machines/h1", Reason: "Paused by you."}
+	settings := &wsl.Settings{URL: "https://fleet.example.org"}
+	for _, c := range []struct {
+		name string
+		last *glance.Glance
+		v    serviceView
+		want glance.Glance
+	}{
+		{"importing", nil, serviceView{step: "importing the distribution, which takes a few minutes"},
+			glance.Glance{Service: "https://fleet.example.org", State: glance.NotWorking,
+				Reason: "The distribution is not running: importing the distribution, which takes a few minutes."}},
+		{"advice", nil, serviceView{step: "trying again at 10:00:00", problem: "WSL is not installed for every account", advice: "install WSL for every account"},
+			glance.Glance{Service: "https://fleet.example.org", State: glance.NotWorking,
+				Reason: "WSL is not installed for every account.", Note: "What to do: install WSL for every account."}},
+		{"down after connecting", last, serviceView{},
+			glance.Glance{Service: "https://fleet.test", Connected: true, MachinePage: "https://fleet.test/machines/h1",
+				State: glance.NotWorking, Reason: "The distribution is not running."}},
+		{"htc-zygote not installed", last, serviceView{running: true, problem: "installing htc-zygote: exit 1"},
+			glance.Glance{Service: "https://fleet.test", Connected: true, MachinePage: "https://fleet.test/machines/h1",
+				State: glance.NotWorking, Reason: "Installing htc-zygote: exit 1."}},
+		{"settings not read yet", nil, serviceView{running: true},
+			glance.Glance{State: glance.NotWorking, Reason: "htc-zygote in the distribution does not answer."}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := settings
+			if c.name == "settings not read yet" {
+				st = nil
+			}
+			if got := ownGlance(c.last, st, c.v); got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestParseGlance(t *testing.T) {
+	for _, c := range []struct {
+		lines []string
+		ok    bool
+	}{
+		{nil, false},
+		{[]string{`{"state":"lending","reason":"Ready."}`}, true},
+		{[]string{"htc-zygote: warning: something", `{"state":"paused","reason":"Paused by you."}`}, true},
+		{[]string{"no such command: glance"}, false},
+		{[]string{`{"reason":"no state"}`}, false},
+	} {
+		if _, ok := parseGlance(c.lines); ok != c.ok {
+			t.Errorf("parseGlance(%q) = %v", c.lines, ok)
+		}
+	}
 }
