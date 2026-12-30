@@ -268,6 +268,10 @@ func TestObjectsThatAreNotJobsAreNotFound(t *testing.T) {
 		{"GET", api + "/networks/owners"},
 		{"GET", api + "/networks/n2"},
 		{"GET", api + "/images/ubuntu:24.04/json"},
+		// What docker inspect asks for an image that is not there.
+		{"GET", api + "/networks/registry.example:5000/alpine:3.22"},
+		{"GET", api + "/volumes/registry.example:5000/alpine:3.22"},
+		{"GET", api + "/plugins/registry.example:5000/alpine:3.22/json"},
 	} {
 		if got := r.do(c.method, c.path, nil); got.status != http.StatusNotFound {
 			t.Errorf("%s %s: %d %s", c.method, c.path, got.status, got.body)

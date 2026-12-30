@@ -533,12 +533,31 @@ func (s *Server) route(ctx context.Context, req *http.Request, p *Policy) (*forw
 		f.path = "/networks/" + id
 		f.mode, f.filter = filtered, func(data []byte) ([]byte, error) { return s.filterNetwork(p, data) }
 		return f, err
-	case parts[0] == "volumes" && len(parts) == 2 && m == http.MethodGet:
-		return nil, &notFound{"volume", parts[1]}
-	case parts[0] == "plugins" && len(parts) == 3 && parts[2] == "json" && m == http.MethodGet:
-		return nil, &notFound{"plugin", parts[1]}
+	}
+	if err := notJobs(m, parts); err != nil {
+		return nil, err
 	}
 	return nil, refuse("jobs have no use for %s %s", m, rest)
+}
+
+// notJobs answers that there is no such object for what jobs never have: a
+// volume, a plugin, or a network by a name with a slash in it, which no
+// network's has. The Docker CLI's docker inspect asks for each in turn by a
+// name that is neither a container nor an image, such as that of an image
+// that is not there.
+func notJobs(m string, parts []string) error {
+	if m != http.MethodGet || len(parts) < 2 {
+		return nil
+	}
+	switch name := strings.Join(parts[1:], "/"); {
+	case parts[0] == "networks" && len(parts) > 2:
+		return &notFound{"network", name}
+	case parts[0] == "volumes":
+		return &notFound{"volume", name}
+	case parts[0] == "plugins" && len(parts) >= 3 && parts[len(parts)-1] == "json":
+		return &notFound{"plugin", strings.TrimSuffix(name, "/json")}
+	}
+	return nil
 }
 
 func splitVersion(p string) (string, string) {
