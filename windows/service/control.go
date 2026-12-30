@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,7 +160,13 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 		return 0
 	case "pause", "resume":
 		if !c.Admin {
-			// As the person at the screen, whose pause is their own.
+			// As the person at the screen, whose pause is their own, which
+			// only the package's link passes on.
+			if refusal := s.linkRefusal(); refusal != "" {
+				s.logf("%s asked to %s, and %s", who(c), name, refusal)
+				line(sentence(refusal))
+				return 2
+			}
 			screen = c.SID
 		}
 	case Uninstall:
@@ -201,9 +208,25 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 		s.logf("%s asked to %s", who(c), name)
 	}
 	// What htc-zygote tells people to run goes through htc-wsl here.
-	code, err := s.commandAs(ctx, name, screen, func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) })
+	out := func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) }
+	var held []string
+	if screen != "" {
+		// Held until it is known whether htc-zygote took the screen.
+		out = func(l string) { held = append(held, l) }
+	}
+	code, err := s.commandAs(ctx, name, screen, out)
 	if name == "pause" || name == "resume" {
 		s.glanceOutdated()
+	}
+	if screen != "" {
+		if code != 0 && slices.ContainsFunc(held, func(l string) bool { return strings.Contains(l, noScreenFlag) }) {
+			s.logf("%s asked to %s, and %s", who(c), name, olderZygoteSwitch)
+			line(sentence(olderZygoteSwitch))
+			return code
+		}
+		for _, l := range held {
+			line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl "))
+		}
 	}
 	if err != nil {
 		line(err.Error())
@@ -211,6 +234,9 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 	}
 	return code
 }
+
+// noScreenFlag is what an htc-zygote older than -screen says of it.
+const noScreenFlag = "flag provided but not defined: -screen"
 
 // RestartHelp is the help of "htc-wsl restart".
 const RestartHelp = `usage: htc-wsl restart [-vm] [-force]
