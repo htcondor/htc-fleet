@@ -193,7 +193,10 @@ const envHandOff = "HTC_ZYGOTE_HANDED"
 func ForExec(files []Handed) (string, error) {
 	var parts []string
 	for _, h := range files {
-		fd := int(h.File.Fd())
+		fd, err := rawFD(h.File)
+		if err != nil {
+			return "", err
+		}
 		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
 			return "", err
 		}
@@ -271,6 +274,22 @@ func Store(files []Handed) error {
 	return errors.Join(errs...)
 }
 
+// rawFD is f's descriptor. f.Fd would set it to blocking mode, which a
+// duplicate made by File shares with its listener: the listener's Accept
+// would then block in the kernel, and its Close would wait for it forever.
+// f must stay open while the descriptor is used.
+func rawFD(f *os.File) (int, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	fd := -1
+	if err := rc.Control(func(u uintptr) { fd = int(u) }); err != nil { //nolint:gosec // a small number
+		return 0, err
+	}
+	return fd, nil
+}
+
 // notify sends a message to systemd, with files. The socket is not
 // connected: Go refuses WriteMsgUnix on a connected datagram socket.
 func notify(state string, files ...*os.File) error {
@@ -288,7 +307,10 @@ func notify(state string, files ...*os.File) error {
 	if len(files) > 0 {
 		fds := make([]int, len(files))
 		for i, f := range files {
-			fds[i] = int(f.Fd())
+			var err error
+			if fds[i], err = rawFD(f); err != nil {
+				return fmt.Errorf("notify: %w", err)
+			}
 		}
 		rights = unix.UnixRights(fds...)
 	}
