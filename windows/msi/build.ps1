@@ -1,7 +1,8 @@
 # Builds htc-fleet-wsl-VERSION-x64-unsigned.msi from what "make windows" put in
-# bin\windows: htc-wsl.exe and htc-fleet-wsl.tar.gz. With -Setup it also builds
-# the setup program around it, htc-fleet-setup-VERSION-x64-unsigned.exe, with
-# the release keys of keys\ci.pub and keys\offline.pub. Needs WiX 5.0.2:
+# bin\windows: htc-wsl.exe, htc-fleet-tray.exe and htc-fleet-wsl.tar.gz. With
+# -Setup it also builds the setup program around it,
+# htc-fleet-setup-VERSION-x64-unsigned.exe, with the release keys of
+# keys\ci.pub and keys\offline.pub. Needs WiX 5.0.2:
 #   dotnet tool install --global wix --version 5.0.2
 # For -Setup it adds WiX's extension for bundles, of the same version, to the
 # user's cache of extensions.

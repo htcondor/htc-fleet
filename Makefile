@@ -185,13 +185,16 @@ mac-pkg:
 	@mkdir -p $(dir $(MAC_PKG))
 	$(HOSTGO) COMMIT=$(COMMIT) HTC_MAC_TAGS=$(HTC_MAC_TAGS) macmini/package/build "$(HTCONDOR)" "$(VERSION)" $(MAC_PKG)
 
-# The Windows side: htc-wsl.exe and the htc-fleet WSL distribution's root file
-# system. windows/msi/build.ps1, on Windows, makes the MSI from them.
+# The Windows side: htc-wsl.exe, the tray icon htc-fleet-tray.exe, and the
+# htc-fleet WSL distribution's root file system. windows/msi/build.ps1, on
+# Windows, makes the MSI from them.
 WINDOWS_DIR := bin/windows
 
 windows:
 	@mkdir -p $(WINDOWS_DIR)/distro
 	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/htc-wsl.exe ./windows/cmd/htc-wsl
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS) -H=windowsgui" \
+		-o $(WINDOWS_DIR)/htc-fleet-tray.exe ./windows/cmd/htc-fleet-tray
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-zygote ./cmd/htc-zygote
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(WINDOWS_DIR)/distro/htc-wsl-link ./windows/cmd/htc-wsl-link
 	$(HOSTGO) $(GO) run ./windows/cmd/htc-wsl wsl-conf > $(WINDOWS_DIR)/distro/wsl.conf
