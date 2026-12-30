@@ -16,8 +16,9 @@ import (
 )
 
 // What follow-logs copies of the logs it finds when it starts: enough of
-// MasterLog to show why the last condor_master ended, and of StartLog, CcbLog
-// and CollectorRelayLog what the startd, htc-ccb and the relay last said.
+// MasterLog to show why the last condor_master ended, and of StartLog,
+// SharedPortLog, CcbLog and CollectorRelayLog what the startd, the shared
+// port, htc-ccb and the relay last said.
 const (
 	masterLines = 50
 	startLines  = 20
@@ -30,6 +31,10 @@ const (
 	ccbLog   = "CcbLog"
 	relayLog = "CollectorRelayLog"
 )
+
+// sharedPortLog is the shared port's log, which says whether it registered
+// with the pool's CCB: the startd waits for that with USE_OUTBOUND_CCB.
+const sharedPortLog = "SharedPortLog"
 
 // starterLog is the name of a starter's log: StarterLog.slot1, or another
 // name before .slot1 when the slot has a type.
@@ -82,7 +87,8 @@ func follow(tools condorTools, out io.Writer, interval time.Duration, alive func
 	return fl.Run(context.Background(), interval, alive)
 }
 
-// foundLogs names the starters' logs in dir, htc-ccb's and the relay's.
+// foundLogs names the starters' logs in dir, the shared port's, htc-ccb's
+// and the relay's.
 func foundLogs(dir string) []condorlog.Source {
 	entries, _ := os.ReadDir(dir)
 	var found []condorlog.Source
@@ -90,6 +96,8 @@ func foundLogs(dir string) []condorlog.Source {
 		switch {
 		case starterLog.MatchString(e.Name()):
 			found = append(found, condorlog.Source{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Default: true})
+		case e.Name() == sharedPortLog:
+			found = append(found, condorlog.Source{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Lines: startLines, Default: true})
 		case e.Name() == ccbLog || e.Name() == relayLog:
 			found = append(found, condorlog.Source{Name: e.Name(), Path: filepath.Join(dir, e.Name()), Lines: ccbLines})
 		}
