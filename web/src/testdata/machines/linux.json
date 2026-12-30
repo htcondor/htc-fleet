@@ -110,7 +110,7 @@
       {
         "name": "EvictFreeMemory",
         "type": "int",
-        "description": "Free memory below which the job is asked to leave, with a minute to save its work",
+        "description": "Free memory below which the job is asked to leave, with a minute to save its work. At most a sixth of the machine's memory.",
         "min": 512,
         "kind": "megabytes",
         "inherited": "16384",
@@ -237,7 +237,7 @@
       {
         "name": "HurryFreeMemory",
         "type": "int",
-        "description": "Free memory below which the job is killed",
+        "description": "Free memory below which the job is killed. At most an eighth of the machine's memory.",
         "min": 512,
         "kind": "megabytes",
         "inherited": "10240",
@@ -255,7 +255,7 @@
       {
         "name": "KillFreeMemory",
         "type": "int",
-        "description": "Free memory below which jobs are killed without waiting for Docker",
+        "description": "Free memory below which jobs are killed without waiting for Docker. At most a twelfth of the machine's memory.",
         "min": 256,
         "kind": "megabytes",
         "inherited": "6144",
@@ -291,7 +291,7 @@
       {
         "name": "RESERVED_MEMORY",
         "type": "int",
-        "description": "Memory that jobs are never offered",
+        "description": "Memory that jobs are never offered. At most a quarter of the machine's memory, or 1536 if that is more.",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "24576",
@@ -325,7 +325,7 @@
       {
         "name": "StartFreeMemory",
         "type": "int",
-        "description": "Free memory that a job needs before it may start",
+        "description": "Free memory that a job needs before it may start. At most a third of the machine's memory.",
         "min": 1024,
         "kind": "megabytes",
         "inherited": "32768",
@@ -482,6 +482,10 @@
           {
             "path": "/etc/htc-ep/condor.d/51-machine.conf",
             "text": "# Written by htc-zygote: the machine's own values.\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/60-memory.conf",
+            "text": "# The machine's memory bounds the settings below, whatever was set, so that a machine with\n# less memory than the defaults assume still runs jobs. A DGX Spark keeps the defaults.\nRESERVED_MEMORY = min({$(RESERVED_MEMORY), max({1536, $(DETECTED_MEMORY) / 4})})\nStartFreeMemory = min({$(StartFreeMemory), $(DETECTED_MEMORY) / 3})\nEvictFreeMemory = min({$(EvictFreeMemory), $(DETECTED_MEMORY) / 6})\nHurryFreeMemory = min({$(HurryFreeMemory), $(DETECTED_MEMORY) / 8})\nKillFreeMemory = min({$(KillFreeMemory), $(DETECTED_MEMORY) / 12})\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/90-release.conf",

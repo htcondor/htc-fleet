@@ -20,7 +20,7 @@
     },
     "EvictFreeMemory": {
       "type": "int",
-      "description": "Free memory below which the job is asked to leave, with a minute to save its work",
+      "description": "Free memory below which the job is asked to leave, with a minute to save its work. At most a sixth of the machine's memory.",
       "default": "16384",
       "min": 512,
       "reload": true
@@ -69,14 +69,14 @@
     },
     "HurryFreeMemory": {
       "type": "int",
-      "description": "Free memory below which the job is killed",
+      "description": "Free memory below which the job is killed. At most an eighth of the machine's memory.",
       "default": "10240",
       "min": 512,
       "reload": true
     },
     "KillFreeMemory": {
       "type": "int",
-      "description": "Free memory below which jobs are killed without waiting for Docker",
+      "description": "Free memory below which jobs are killed without waiting for Docker. At most a twelfth of the machine's memory.",
       "default": "6144",
       "min": 256,
       "reload": true
@@ -89,7 +89,7 @@
     },
     "RESERVED_MEMORY": {
       "type": "int",
-      "description": "Memory that jobs are never offered",
+      "description": "Memory that jobs are never offered. At most a quarter of the machine's memory, or 1536 if that is more.",
       "default": "24576",
       "min": 1024
     },
@@ -101,7 +101,7 @@
     },
     "StartFreeMemory": {
       "type": "int",
-      "description": "Free memory that a job needs before it may start",
+      "description": "Free memory that a job needs before it may start. At most a third of the machine's memory.",
       "default": "32768",
       "min": 1024,
       "reload": true
@@ -388,6 +388,10 @@
           "template": "",
           "layer": "machine",
           "reload": true
+        },
+        {
+          "path": "condor.d/60-memory.conf",
+          "template": "@ep.memory.conf"
         },
         {
           "path": "condor.d/90-release.conf",

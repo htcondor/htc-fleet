@@ -274,6 +274,10 @@
           "reload": true
         },
         {
+          "path": "condor.d/60-memory.conf",
+          "template": "@ep.memory.conf"
+        },
+        {
           "path": "condor.d/90-release.conf",
           "template": "@ep.release.conf"
         }
