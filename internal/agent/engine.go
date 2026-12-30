@@ -34,6 +34,10 @@ const (
 	// maxFailures of one component during that time condemn the release. One
 	// failure may be chance.
 	maxFailures = 3
+	// readyLimit is how long a component whose report says it is not ready
+	// may take to become ready before a new release fails. Once ready, it
+	// must stay so for healthyAfter.
+	readyLimit = 30 * time.Minute
 	// pauseGrace is the longest the owner waits for jobs to leave.
 	pauseGrace = time.Minute
 	// promptStop is the longest a component may take to exit when the owner,
@@ -119,6 +123,7 @@ type record struct {
 	unsaved     bool      // a report since the record was last saved
 	savedAt     time.Time // when it was last saved for a report
 	seen        time.Time // running since, as far as this program saw
+	readySince  time.Time // since when its reports say it is ready, nothing failing
 	counted     bool      // its exit is
 	box         *box      // as last seen, once this program is done making it
 }
@@ -1426,7 +1431,11 @@ func (e *engine) ensureComponent(ctx context.Context, p *part, v *view) {
 		if !waiting {
 			problem = "" // it has recovered
 		}
-		v.set(name, "running", problem)
+		state := "running"
+		if why := e.failing(b); why != "" {
+			state, problem = "failed", why
+		}
+		v.set(name, state, problem)
 		if !waiting {
 			e.ensureFiles(ctx, p, b, v)
 		}
@@ -1600,6 +1609,11 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 			v.again(0)
 			return
 		}
+		if problem := e.notWorking(p, v); problem != "" {
+			e.giveUpOn(p.key, fmt.Sprintf("release %s %s did not work: %s", p.rel.Name, p.rel.Version, problem))
+			v.again(0)
+			return
+		}
 		for about, t := range e.troubles {
 			name := strings.TrimPrefix(about, "network ")
 			name, removing := strings.CutPrefix(name, "removing network ")
@@ -1625,6 +1639,19 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 			return
 		}
 		left = max(left, healthyAfter-time.Since(rec.seen))
+		if !e.goal.trial {
+			continue
+		}
+		// Without a release to go back to, one that does not become ready
+		// is not held on trial for ever.
+		up, ok := e.ready(b, rec)
+		switch wait := readyLimit - time.Since(rec.seen); {
+		case !ok && wait > 0:
+			v.again(wait)
+			return
+		case ok:
+			left = max(left, healthyAfter-up)
+		}
 	}
 	for name, h := range p.networks {
 		if n := v.net(name); n == nil || n.Labels[labelNetwork] != h {
@@ -1670,6 +1697,62 @@ func (e *engine) giveUpOn(key, reason string) {
 	digest, _, _ := strings.Cut(key, "+")
 	e.trail.record(auditReleaseBack, audit.AppEvent{Subject: digest, Error: reason})
 	e.save(func(s *State) { s.Failed, s.Trial = &Failed{Key: key, Reason: reason}, nil })
+}
+
+// failing says why a running component fails, as its last report says, or
+// "". A report too old to say what happens now says nothing.
+func (e *engine) failing(b *box) string {
+	rec := e.record(b)
+	if rec.Report == nil || time.Since(rec.ReportAt) >= reportFresh {
+		return ""
+	}
+	return rec.Report.Failing
+}
+
+// ready says how long a component's reports have said that it is ready, and
+// whether they do. One without a report command, or whose reports do not say,
+// is ready from its start; one whose first report has yet to come is not.
+func (e *engine) ready(b *box, rec *record) (time.Duration, bool) {
+	if len(b.meta.Report) == 0 {
+		return time.Since(rec.seen), true
+	}
+	r := rec.Report
+	switch {
+	case r == nil && rec.reportErr == "":
+		return 0, false // the first is on its way
+	case r == nil || r.Ready == nil:
+		return time.Since(rec.seen), true
+	case !*r.Ready || r.Failing != "" || rec.readySince.IsZero():
+		return 0, false
+	}
+	return time.Since(rec.readySince), true
+}
+
+// notWorking says why a release on trial does not work, if its components'
+// reports say so: one fails, or has not become ready in readyLimit.
+func (e *engine) notWorking(p *plan, v *view) string {
+	for _, c := range p.rel.Components {
+		b := v.box(c.Name)
+		if b == nil || !b.Running() || !e.keep(b) {
+			continue
+		}
+		if why := e.failing(b); why != "" {
+			return c.Name + ": " + why
+		}
+		rec := e.record(b)
+		if r := rec.Report; r != nil && r.Ready != nil && !*r.Ready && !rec.seen.IsZero() {
+			if left := readyLimit - time.Since(rec.seen); left > 0 {
+				v.again(left)
+				continue
+			}
+			why := c.Name + " was not ready after " + readyLimit.String()
+			if r.JobsReason != "" {
+				why += ": " + r.JobsReason
+			}
+			return why
+		}
+	}
+	return ""
 }
 
 // prune removes the images of earlier releases, if this program fetched them.

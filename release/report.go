@@ -35,6 +35,14 @@ type Report struct {
 	BytesOut int64 `json:"bytes_out"`
 	// Jobs are the last jobs that ended, newest first, at most MaxJobs.
 	Jobs []Job `json:"jobs,omitempty"`
+	// Ready says whether what the component serves has come up: false while
+	// it starts, or while it is down. Nil if the report does not say, as
+	// reports from before it do not.
+	Ready *bool `json:"ready,omitempty"`
+	// Failing says why what the component serves keeps failing while its
+	// container runs, such as a daemon that exits each time it is started
+	// again, in a line of at most MaxReason bytes. Empty: nothing fails.
+	Failing string `json:"failing,omitempty"`
 }
 
 // Job is a job that ran on the machine and ended. It names the job, and
@@ -94,7 +102,8 @@ const (
 // or more is an error; one too large to be true is cut. Jobs is a JSON array
 // of objects with "ap", "id", "project", "start", "end" and "ended", the
 // times in seconds since 1970: a job that cannot be read is left out, and so
-// is a value of one that cannot be true.
+// is a value of one that cannot be true. Ready is true or false, in any case;
+// Failing is kept as JobsReason is.
 func ParseReport(out string) (Report, error) {
 	var r Report
 	if len(out) >= MaxReport {
@@ -133,6 +142,15 @@ func ParseReport(out string) (Report, error) {
 			r.JobsReason = reason(value)
 		case "jobs":
 			r.Jobs = jobs(value)
+		case "ready":
+			v := strings.ToLower(value)
+			if v != "true" && v != "false" {
+				return Report{}, fmt.Errorf("report: Ready = %q is not true or false", cutLine(value))
+			}
+			ready := v == "true"
+			r.Ready = &ready
+		case "failing":
+			r.Failing = reason(value)
 		default:
 			c, ok := counters[key]
 			if !ok {

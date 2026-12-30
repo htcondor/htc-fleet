@@ -1,0 +1,15 @@
+12/30/26 18:44:59 ** condor_startd (CONDOR_STARTD) STARTING UP
+12/30/26 18:44:59 Daemon Log is logging: D_ALWAYS D_ERROR D_STATUS
+12/30/26 18:44:59 ERROR "Can't compute physical memory." at line 121 in file /var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp
+12/30/26 18:45:09 ** condor_startd (CONDOR_STARTD) STARTING UP
+12/30/26 18:45:09 Daemon Log is logging: D_ALWAYS D_ERROR D_STATUS
+12/30/26 18:45:09 ERROR "Can't compute physical memory." at line 121 in file /var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp
+12/30/26 18:45:20 ** condor_startd (CONDOR_STARTD) STARTING UP
+12/30/26 18:45:20 Daemon Log is logging: D_ALWAYS D_ERROR D_STATUS
+12/30/26 18:45:20 ERROR "Can't compute physical memory." at line 121 in file /var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp
+12/30/26 18:45:33 ** condor_startd (CONDOR_STARTD) STARTING UP
+12/30/26 18:45:33 Daemon Log is logging: D_ALWAYS D_ERROR D_STATUS
+12/30/26 18:45:33 ERROR "Can't compute physical memory." at line 121 in file /var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp
+12/30/26 18:45:50 ** condor_startd (CONDOR_STARTD) STARTING UP
+12/30/26 18:45:50 Daemon Log is logging: D_ALWAYS D_ERROR D_STATUS
+12/30/26 18:45:50 ERROR "Can't compute physical memory." at line 121 in file /var/lib/condor/execute/slot2/dir_3248402/scratch/userdir/build-csYInK/BUILD/condor-26.1.0/src/condor_startd.V6/ResAttributes.cpp

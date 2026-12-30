@@ -422,7 +422,10 @@ line, each with the hash of the one before. Older files are compressed.
   job's `cluster.proc`, `project`, `start` and `end`, in seconds since 1970,
   and `ended`, `done` or `cut`; at most 20 are read, a job without `id`, `end`
   or `ended` is left out, and so is an `ap` or `project` of over 128 bytes or
-  with control characters). Other names are ignored. Standard output and
+  with control characters), `Ready` (`true` or `false`: whether what the
+  component serves has come up) and `Failing` (why what it serves keeps
+  failing while the container runs, kept as `JobsReason` is). Other names are
+  ignored. Standard output and
   standard error are read together; a report that writes 4096 bytes or more
   fails, and htc-zygote stops reading it. A report that runs for over 20
   seconds is shown as hanging, and the next starts only once it ends; a
@@ -433,7 +436,9 @@ line, each with the hash of the one before. Older files are compressed.
   category's own. `status` shows what the reports say.
   It runs once more after `idle` succeeds, before the container stops.
   htc-zygote sends each job of `Jobs` to the service once. Hosts from before
-  `Jobs` ignore it.
+  `Jobs` ignore it. While the last report, at most 80 seconds old, says
+  `Failing`, the component's status is `failed` with that reason. Hosts from
+  before `Ready` and `Failing` ignore them.
   Hosts from before `report` refuse a release that has it. The service sends
   such a release only to a host that reports the release features it knows,
   which versions up to v0.1.0-rc.13 do not.
@@ -529,9 +534,13 @@ line, each with the hash of the one before. Older files are compressed.
   the rest, so that a change of those values reloads the component.
 
 A new release counts as good once every component has run for a minute without
-exiting. If a component fails three times before that, the previous release
-returns, and the new one is not tried again until the service assigns another or
-the owner resumes. The release's epoch counts only once it is good.
+exiting, and each whose report says `Ready` has said `Ready = true`, with
+nothing `Failing`, for a minute. If a component fails three times before that,
+its report says `Failing`, or it has not said `Ready = true` within 30 minutes
+of its start, the previous release returns with that reason, and the new one is
+not tried again until the service assigns another or the owner resumes. Without
+a previous release, the wait for `Ready` ends after those 30 minutes. The
+release's epoch counts only once it is good.
 
 ## When things go wrong
 
