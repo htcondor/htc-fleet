@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing/fstest"
+	"unicode"
 	"unicode/utf8"
 
 	condorconfig "github.com/htcondor/golang-htcondor/config"
@@ -29,9 +30,12 @@ import (
 // continued line or a SUBSYS.NAME, is refused, and so is a name given twice
 // in one file.
 
-// Names in a profile that are not the release's variables.
+// Names in a profile that are not the release's variables. FLEET_RELEASE is
+// name/version, or a name alone, whose version is FLEET_RELEASE_VERSION of
+// the profile, or else of fleet.conf.
 const (
 	knobRelease     = "FLEET_RELEASE"
+	knobVersion     = "FLEET_RELEASE_VERSION"
 	knobDescription = "FLEET_DESCRIPTION"
 	knobOwnerMaySet = "SETTABLE_ATTRS_OWNER"
 )
@@ -44,6 +48,8 @@ var (
 		"The profile of a new Windows PC.")
 	knobDefaultProfileMac = condorconfig.DefineString("FLEET_DEFAULT_PROFILE_MAC", "", condorconfig.Startup,
 		"The profile of a new Mac.")
+	knobFleetVersion = condorconfig.DefineString(knobVersion, "", condorconfig.Startup,
+		"The version of the release of a profile whose FLEET_RELEASE is a name alone.")
 	knobUpdateOffer = condorconfig.DefineBool("FLEET_UPDATE_OFFER", true, condorconfig.Startup,
 		"Offer machines newer builds of htc-zygote.")
 	knobUpdateProfiles = condorconfig.DefineList("FLEET_UPDATE_PROFILES", nil, condorconfig.Startup,
@@ -54,8 +60,8 @@ var (
 		"How many machines may fail to install an update before it is no longer offered.")
 )
 
-var fleetKnobs = []condorconfig.Knob{knobDefaultProfile.Knob, knobDefaultProfileWSL.Knob, knobDefaultProfileMac.Knob, knobUpdateOffer.Knob, knobUpdateProfiles.Knob,
-	knobUpdateSpread.Knob, knobUpdateStopAfter.Knob}
+var fleetKnobs = []condorconfig.Knob{knobDefaultProfile.Knob, knobDefaultProfileWSL.Knob, knobDefaultProfileMac.Knob, knobFleetVersion.Knob,
+	knobUpdateOffer.Knob, knobUpdateProfiles.Knob, knobUpdateSpread.Knob, knobUpdateStopAfter.Knob}
 
 // assignment is one line of a file.
 type assignment struct {
@@ -266,9 +272,13 @@ func readConfProfile(data []byte) *confProfile {
 	var errs []error
 	for _, a := range lines {
 		switch strings.ToUpper(a.Name) {
-		case knobRelease, knobDescription, knobOwnerMaySet:
+		case knobRelease, knobVersion, knobDescription, knobOwnerMaySet:
 			if a.Self || strings.Contains(a.Value, "$") {
 				errs = append(errs, fmt.Errorf("line %d: %s may not refer to anything", a.Line, a.Name))
+			} else if strings.EqualFold(a.Name, knobVersion) {
+				if err := checkVersion(a.Value); err != nil {
+					errs = append(errs, fmt.Errorf("line %d: %s: %w", a.Line, a.Name, err))
+				}
 			}
 		default:
 			// Once, so that a value grows by a line at a time as profiles
@@ -379,8 +389,23 @@ func resolveConf(name string, confs map[string]*confProfile, files map[string][]
 	return out, nil
 }
 
+// checkVersion checks a value of FLEET_RELEASE_VERSION.
+func checkVersion(v string) error {
+	switch {
+	case v == "":
+		return errors.New("the version is empty")
+	case strings.Contains(v, "/"):
+		return fmt.Errorf("%q is not a version: it may not hold '/'", v)
+	case strings.ContainsFunc(v, unicode.IsSpace):
+		return fmt.Errorf("%q is not a version: it may not hold spaces", v)
+	}
+	return nil
+}
+
 // parseConfProfile reads profiles/NAME.conf, with the profiles it includes.
-func parseConfProfile(name string, confs map[string]*confProfile, files map[string][]byte, releases map[string]*Release) (*Profile, *Release, error) {
+// fleetVersion is FLEET_RELEASE_VERSION of fleet.conf, or "".
+func parseConfProfile(name string, confs map[string]*confProfile, files map[string][]byte, releases map[string]*Release,
+	fleetVersion string) (*Profile, *Release, error) {
 	lines, err := resolveConf(name, confs, files)
 	if err != nil {
 		return nil, nil, err
@@ -389,10 +414,13 @@ func parseConfProfile(name string, confs map[string]*confProfile, files map[stri
 	var errs []error
 	var owner string
 	var vars []assignment
+	var version *assignment
 	for _, a := range lines {
 		switch strings.ToUpper(a.Name) {
 		case knobRelease:
 			p.Release = a.Value
+		case knobVersion:
+			version = &a
 		case knobDescription:
 			p.Description = a.Value
 		case knobOwnerMaySet:
@@ -402,7 +430,24 @@ func parseConfProfile(name string, confs map[string]*confProfile, files map[stri
 		}
 	}
 	if p.Release == "" {
-		return nil, nil, errors.Join(append(errs, errors.New(knobRelease+" is required: the release, as name/version"))...)
+		return nil, nil, errors.Join(append(errs, errors.New(knobRelease+" is required: the release, as name/version, or a name with "+
+			knobVersion))...)
+	}
+	if !strings.Contains(p.Release, "/") {
+		v, from := fleetVersion, knobVersion+" of "+fleetConf
+		if version != nil {
+			v, from = version.Value, knobVersion+" on "+version.where()
+		}
+		if v == "" {
+			return nil, nil, errors.Join(append(errs, fmt.Errorf("%s = %s names no version, and neither the profile nor %s sets %s",
+				knobRelease, p.Release, fleetConf, knobVersion))...)
+		}
+		named := p.Release
+		p.Release = named + "/" + v
+		if releases[p.Release] == nil {
+			return nil, nil, errors.Join(append(errs, fmt.Errorf("%s = %s, at version %s (%s): release %s is not in this commit",
+				knobRelease, named, v, from, p.Release))...)
+		}
 	}
 	r := releases[p.Release]
 	if r == nil {
@@ -541,6 +586,15 @@ func parseConfFleet(data []byte) (Fleet, error) {
 	})
 	f.DefaultProfile, f.DefaultProfileWSL = knobDefaultProfile.Get(cc), knobDefaultProfileWSL.Get(cc)
 	f.DefaultProfileMac = knobDefaultProfileMac.Get(cc)
+	for _, a := range lines {
+		if strings.EqualFold(a.Name, knobVersion) {
+			if err := checkVersion(a.Expanded); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", knobVersion, err))
+			} else {
+				f.ReleaseVersion = a.Expanded
+			}
+		}
+	}
 	f.Updates.Offer = knobUpdateOffer.Get(cc)
 	if v, ok := knobUpdateProfiles.Lookup(cc); ok {
 		f.Updates.OnlyProfiles = v

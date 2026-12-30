@@ -922,12 +922,29 @@ workers = 2
 SETTABLE_ATTRS_OWNER = workers, accept_work
 ```
 
+`FLEET_RELEASE` may also be a release's name alone. Its version is then
+`FLEET_RELEASE_VERSION` of the profile, or of a profile it includes, or else
+of `fleet.conf`:
+
+```
+# fleet.conf
+FLEET_RELEASE_VERSION = v0.1.1-rc.14
+
+# profiles/mac.conf
+FLEET_RELEASE = chtc-mac
+```
+
+Machines with `mac` run `chtc-mac/v0.1.1-rc.14`. `FLEET_RELEASE = name/version`
+takes that version whatever `FLEET_RELEASE_VERSION` says. A name alone with no
+`FLEET_RELEASE_VERSION`, or whose release is not in the commit, refuses the
+commit.
+
 A profile may build on others with lines `include : NAME.conf`, each naming
 the file of another profile in `profiles/`. HTCondor's reader reads the
 profile with those files, and no others, as HTCondor reads an include: the
 included lines where the include line is, and each line replacing an earlier
-value of its name, including `FLEET_RELEASE`, `FLEET_DESCRIPTION` and
-`SETTABLE_ATTRS_OWNER`. An `expr` may refer to itself once; it then builds on
+value of its name, including `FLEET_RELEASE`, `FLEET_RELEASE_VERSION`,
+`FLEET_DESCRIPTION` and `SETTABLE_ATTRS_OWNER`. An `expr` may refer to itself once; it then builds on
 the value before it, even one from an included profile, or with none on the
 release's:
 
@@ -1113,6 +1130,7 @@ Settings for the whole fleet:
 | `FLEET_DEFAULT_PROFILE` | none | The profile of a new machine; a profile of the same commit. Without it, a new machine has no profile until staff choose one |
 | `FLEET_DEFAULT_PROFILE_WSL` | `FLEET_DEFAULT_PROFILE` | The profile of a new Windows PC |
 | `FLEET_DEFAULT_PROFILE_MAC` | `FLEET_DEFAULT_PROFILE` | The profile of a new Mac |
+| `FLEET_RELEASE_VERSION` | none | The version of the release of a profile whose `FLEET_RELEASE` is a name alone, such as `v0.1.1-rc.14`, unless the profile sets `FLEET_RELEASE_VERSION` |
 | `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
 | `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
 | `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |

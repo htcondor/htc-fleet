@@ -194,6 +194,7 @@ func TestFormatConfValidate(t *testing.T) {
 		"subsystem prefix":          func(r *Release) { r.Variables["STARTD.START"] = Variable{Type: "string"} },
 		"a profile's own name":      func(r *Release) { r.Variables["SETTABLE_ATTRS_OWNER"] = Variable{Type: "string"} },
 		"fleet release":             func(r *Release) { r.Variables["fleet_release"] = Variable{Type: "string"} },
+		"fleet release version":     func(r *Release) { r.Variables["FLEET_RELEASE_VERSION"] = Variable{Type: "string"} },
 		"minute":                    func(r *Release) { r.Variables["MINUTE"] = Variable{Type: "int"} },
 		"bad expression default":    func(r *Release) { r.Variables["START"] = Variable{Type: TypeExpr, Default: ptr("((")} },
 		"other macro in a default":  func(r *Release) { r.Variables["START"] = Variable{Type: TypeExpr, Default: ptr("$(X)")} },
