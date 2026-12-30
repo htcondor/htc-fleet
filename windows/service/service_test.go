@@ -66,6 +66,12 @@ type fake struct {
 	stopping    bool          // Restart waits on holdStop
 	vmCurrent   int           // VMCurrent calls
 	glanceFails bool          // htc-zygote glance fails
+	glanceSays  string        // what htc-zygote glance prints, if not the default
+	glanceHold  chan struct{} // htc-zygote glance waits on it
+	upgrades    int           // UpgradeLink calls
+	upgradeErr  error         // what UpgradeLink returns
+	upgraded    bool          // UpgradeLink replaces the link
+	upgradeAt   int           // how many links had started at the last UpgradeLink
 }
 
 type fakeConn struct {
@@ -172,11 +178,22 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 		}
 		if len(args) > 1 && args[1] == "glance" {
 			f.mu.Lock()
-			fail := f.glanceFails
+			fail, says, hold := f.glanceFails, f.glanceSays, f.glanceHold
 			f.mu.Unlock()
+			if hold != nil {
+				select {
+				case <-hold:
+				case <-ctx.Done():
+					return -1, ctx.Err()
+				}
+			}
 			if fail {
 				line("htc-zygote: the agent is not running")
 				return 1, nil
+			}
+			if says != "" {
+				line(says)
+				return 0, nil
 			}
 			// What it was asked goes back as the note.
 			line(`{"service":"https://fleet.example.org","connected":true,"state":"lending","reason":"Ready for jobs.",` +
@@ -277,6 +294,14 @@ func (f *fake) Unregister(_ context.Context, line func(string)) error {
 	f.removed = append(f.removed, f.links)
 	line("unregistered")
 	return nil
+}
+
+func (f *fake) UpgradeLink(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.upgrades++
+	f.upgradeAt = f.links
+	return f.upgraded, f.upgradeErr
 }
 
 func (f *fake) get(fn func()) {
@@ -1426,7 +1451,7 @@ func (c *client) glance() glance.Glance {
 	return g
 }
 
-// A glance is htc-zygote's for the account that asks, or the service's own
+// A glance is htc-zygote's as the account that asks sees it, or the service's own
 // while htc-zygote cannot say. Pause and resume are the screen's for anybody
 // but administrators.
 func TestServiceGlance(t *testing.T) {
@@ -1442,7 +1467,7 @@ func TestServiceGlance(t *testing.T) {
 	f.get(func() { f.prepareErr = nil })
 	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
 	eventually(t, "htc-zygote's glance", func() bool { return ann.glance().State == glance.Lending })
-	if g := ann.glance(); g.Note != "htc-zygote glance -screen "+annSID || !g.Connected || g.SwitchOff != "" {
+	if g := ann.glance(); g.Note != "htc-zygote glance" || !g.Connected || g.SwitchOff != "" {
 		t.Errorf("%+v", g)
 	}
 	bob := newClient(t, s, Client{Session: 5, User: `PC\bob`, SID: "S-1-5-21-1-2-3-1002"})
@@ -1474,6 +1499,165 @@ func TestServiceGlance(t *testing.T) {
 	ann.glance()
 	if n := strings.Count(logs.String(), "htc-zygote does not say how the PC stands"); n != 1 {
 		t.Errorf("logged %d times:\n%s", n, logs)
+	}
+}
+
+// One glance from htc-zygote serves everybody, each as their account sees
+// it: the account at the screen that paused is not passed on.
+func TestServiceGlanceShared(t *testing.T) {
+	const bobSID = "S-1-5-21-1-2-3-1002"
+	f := newFake(t, baseConf+"ZYGOTE_WSL_USERS_MAY_PAUSE = True\n")
+	f.glanceSays = `{"service":"https://fleet.example.org","connected":true,"state":"paused","paused_by":"another-user",` +
+		`"reason":"Paused by another user of this machine.","screen_pauser":"` + annSID + `"}`
+	s, _ := start(t, f)
+	s.Timing.Glance = time.Hour
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	glances := func() int {
+		n := 0
+		f.get(func() {
+			for _, r := range f.ran {
+				if len(r) > 1 && r[1] == "glance" {
+					n++
+				}
+			}
+		})
+		return n
+	}
+	ann := newClient(t, s, Client{Session: 2, User: `PC\ann`, SID: annSID, Console: true})
+	bob := newClient(t, s, Client{Session: 5, User: `PC\bob`, SID: bobSID})
+	eventually(t, "htc-zygote's glance", func() bool { return ann.glance().State == glance.Paused })
+	if g := ann.glance(); g.PausedBy != glance.PausedByYou || g.Reason != "Paused by you." || g.ScreenPauser != "" {
+		t.Errorf("ann: %+v", g)
+	}
+	if g := bob.glance(); g.PausedBy != glance.PausedByOther || g.ScreenPauser != "" || g.SwitchOff == "" {
+		t.Errorf("bob: %+v", g)
+	}
+	if n := glances(); n != 1 {
+		t.Errorf("htc-zygote glance ran %d times", n)
+	}
+	// A resume has the next glance ask again.
+	if _, code := ann.do("resume"); code != "0" {
+		t.Fatalf("resume: %s", code)
+	}
+	f.get(func() { f.glanceSays = "" })
+	if g := bob.glance(); g.State != glance.Lending {
+		t.Errorf("after the resume: %+v", g)
+	}
+	if n := glances(); n != 2 {
+		t.Errorf("htc-zygote glance ran %d times", n)
+	}
+}
+
+// While a glance waits for htc-zygote, other glances wait for the same
+// answer, and commands go on: a glance holds no client's command.
+func TestServiceGlanceWaits(t *testing.T) {
+	f := newFake(t, baseConf)
+	hold := make(chan struct{})
+	f.glanceHold = hold
+	s, _ := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	ann := newClient(t, s, Client{Session: 2, User: `PC\ann`, SID: annSID, Console: true})
+	bob := newClient(t, s, Client{Session: 5, User: `PC\bob`, SID: "S-1-5-21-1-2-3-1002"})
+	answers := make(chan glance.Glance, 2)
+	go func() { answers <- ann.glance() }()
+	go func() { answers <- bob.glance() }()
+	glances := func() int {
+		n := 0
+		f.get(func() {
+			for _, r := range f.ran {
+				if len(r) > 1 && r[1] == "glance" {
+					n++
+				}
+			}
+		})
+		return n
+	}
+	eventually(t, "the glance asked", func() bool { return glances() == 1 })
+	admin := newClient(t, s, Client{Session: 7, User: `PC\it`, Admin: true})
+	if lines, code := admin.do("status"); code != "0" || slices.Contains(lines, "one command at a time") {
+		t.Errorf("status while a glance waits: %s %q", code, lines)
+	}
+	if lines, code := admin.do("key"); code != "0" || lines[0] != "ran htc-zygote key" {
+		t.Errorf("key while a glance waits: %s %q", code, lines)
+	}
+	close(hold)
+	for range 2 {
+		if g := <-answers; g.State != glance.Lending {
+			t.Errorf("%+v", g)
+		}
+	}
+	if n := glances(); n != 1 {
+		t.Errorf("htc-zygote glance ran %d times", n)
+	}
+}
+
+// The link is the package's before it starts, once per run of the service:
+// what fails is logged, and the link that is there runs.
+func TestServiceUpgradeLink(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.upgradeErr = errors.New("wsl.exe: no")
+	s, logs := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	f.get(func() {
+		if f.upgrades != 1 || f.upgradeAt != 0 {
+			t.Errorf("upgrades = %d, before link %d", f.upgrades, f.upgradeAt)
+		}
+		f.upgradeErr, f.upgraded = nil, true
+	})
+	if !strings.Contains(logs.String(), "keeping the distribution's htc-wsl-link, which may be older than htc-wsl: wsl.exe: no") {
+		t.Errorf("log:\n%s", logs)
+	}
+	restartLink := func() {
+		admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+		if _, code := admin.send(restart(t, "-force")); code != "0" {
+			t.Fatalf("restart: %s", code)
+		}
+	}
+	restartLink()
+	eventually(t, "the upgrade", func() bool {
+		n := 0
+		f.get(func() { n = f.upgrades })
+		return n == 2
+	})
+	eventually(t, "the log", func() bool {
+		return strings.Contains(logs.String(), "replaced the distribution's htc-wsl-link with the package's")
+	})
+	f.get(func() {
+		if f.upgradeAt != 1 {
+			t.Errorf("upgraded after %d links", f.upgradeAt)
+		}
+	})
+	eventually(t, "the next link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	restartLink()
+	eventually(t, "the third link", func() bool {
+		n := 0
+		f.get(func() { n = f.links })
+		return n == 3
+	})
+	f.get(func() {
+		if f.upgrades != 2 {
+			t.Errorf("checked the link %d times", f.upgrades)
+		}
+	})
+}
+
+// An older link or htc-zygote cannot answer a glance, and the glance says
+// so.
+func TestServiceGlanceOlder(t *testing.T) {
+	for _, c := range []struct{ says, want string }{
+		{"no such command: glance", "The distribution's htc-wsl-link is older than htc-wsl"},
+		{`htc-zygote: there is no command "glance"`, "htc-zygote in the distribution is older than htc-wsl"},
+	} {
+		if got := silence(c.says); !strings.HasPrefix(sentence(got), c.want) {
+			t.Errorf("%q: %q", c.says, got)
+		}
+	}
+	if got := silence("htc-zygote: the agent is not running"); got != "" {
+		t.Errorf("%q", got)
+	}
+	g := ownGlance(nil, nil, serviceView{running: true, silent: silence("no such command: glance")})
+	if !strings.HasPrefix(g.Reason, "The distribution's htc-wsl-link is older") {
+		t.Errorf("%+v", g)
 	}
 }
 

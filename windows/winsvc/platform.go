@@ -4,6 +4,7 @@ package winsvc
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/mldsa"
 	"errors"
@@ -174,6 +175,32 @@ func (w *Platform) Link(ctx context.Context) (service.Conn, error) {
 		}
 	}()
 	return &conn{Reader: out, WriteCloser: in, cmd: cmd}, nil
+}
+
+// UpgradeLink installs the link of the package's root file system in the
+// distribution, unless the distribution has it: wsl.exe, as htc-fleet, runs
+// a shell script as root that takes the link on its standard input.
+func (w *Platform) UpgradeLink(ctx context.Context) (bool, error) {
+	f, err := os.Open(w.P.RootFS)
+	if err != nil {
+		return false, err
+	}
+	data, err := wsl.ReadLink(f)
+	_ = f.Close()
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", w.P.RootFS, err)
+	}
+	sess, err := w.logon()
+	if err != nil {
+		return false, err
+	}
+	cmd, err := sess.Command(ctx, wslExe(), wsl.UpgradeLinkArgs(wsl.Digest(data))...)
+	if err != nil {
+		return false, err
+	}
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	return wsl.UpgradedLink(string(out), err)
 }
 
 // Unregister has htc-zygote leave the fleet, and removes the distribution

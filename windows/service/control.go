@@ -202,6 +202,9 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 	}
 	// What htc-zygote tells people to run goes through htc-wsl here.
 	code, err := s.commandAs(ctx, name, screen, func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) })
+	if name == "pause" || name == "resume" {
+		s.glanceOutdated()
+	}
 	if err != nil {
 		line(err.Error())
 		return 1

@@ -63,6 +63,10 @@ type Platform interface {
 	// Unregister has htc-zygote leave the fleet, and removes the
 	// distribution and stops WSL's virtual machine. The link does not run.
 	Unregister(ctx context.Context, line func(string)) error
+	// UpgradeLink installs the package's link in the distribution, if the
+	// distribution has another, and says whether it did. The link does not
+	// run; the distribution keeps running.
+	UpgradeLink(ctx context.Context) (bool, error)
 }
 
 // Timing of the service. Tests shorten it.
@@ -76,13 +80,14 @@ type Timing struct {
 	DistressAt  time.Duration // how long the link must be down before fleetd hears of it
 	DistressGap time.Duration // the least time between two reports to fleetd
 	Busy        time.Duration // how long a restart waits for Run before saying that it is busy
+	Glance      time.Duration // how long htc-zygote's glance answers everybody before it is asked again
 }
 
 // DefaultTiming is the service's.
 var DefaultTiming = Timing{
 	Report: 5 * time.Second, Reload: 30 * time.Second,
 	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute, Silent: 5 * time.Minute,
-	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second,
+	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second, Glance: 3 * time.Second,
 }
 
 // Service is the htc-wsl service.
@@ -117,6 +122,9 @@ type Service struct {
 
 	lastGlance    *glance.Glance // what htc-zygote last said for a glance
 	glanceTrouble string         // why htc-zygote last could not say, as logged
+	shared        sharedGlance   // htc-zygote's last glance, for everybody
+	glanceStale   time.Time      // a glance asked before this is out of date: a pause or resume came after
+	linkCurrent   bool           // the distribution's link is known to be the package's
 
 	leave   chan leaveRequest   // Uninstall, to Run
 	leaving *leaveRequest       // what ended the link; Run's alone
@@ -438,6 +446,38 @@ func (s *Service) setStep(step string) {
 	s.mu.Unlock()
 }
 
+// linkUpgradeTime bounds the check, and the copy, of the distribution's
+// link.
+const linkUpgradeTime = 2 * time.Minute
+
+// upgradeLink has the distribution's link be the package's, before the link
+// starts: a newer package keeps the distribution, which has the link of the
+// package that imported it. Once that is known it is not checked again
+// until the service starts again, as it does for a new package. What fails
+// is logged, and the link that is there runs.
+func (s *Service) upgradeLink(ctx context.Context) {
+	s.mu.Lock()
+	current := s.linkCurrent
+	s.mu.Unlock()
+	if current {
+		return
+	}
+	s.setStep("checking the distribution's htc-wsl-link")
+	uctx, cancel := context.WithTimeout(ctx, linkUpgradeTime)
+	defer cancel()
+	replaced, err := s.P.UpgradeLink(uctx)
+	switch {
+	case err != nil:
+		s.logf("keeping the distribution's htc-wsl-link, which may be older than htc-wsl: %v", err)
+		return
+	case replaced:
+		s.logf("replaced the distribution's htc-wsl-link with the package's")
+	}
+	s.mu.Lock()
+	s.linkCurrent = true
+	s.mu.Unlock()
+}
+
 // runLink runs the link once, until it ends.
 func (s *Service) runLink(ctx context.Context) (err error) {
 	s.setStep("reading the settings and checking the distribution")
@@ -445,6 +485,7 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	s.upgradeLink(ctx)
 	s.setStep("starting the distribution")
 	lctx, cancel := context.WithCancel(ctx)
 	defer cancel()
