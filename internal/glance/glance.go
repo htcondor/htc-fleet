@@ -44,6 +44,28 @@ type Glance struct {
 	// SwitchOff, which the htc-wsl service sets, says why the person who
 	// asked may not pause or resume the machine now.
 	SwitchOff string `json:"switch_off,omitempty"`
+	// ScreenPauser is the account at the screen that made the owner's
+	// pause, when root named it. Only root's glance, without an account of
+	// its own, has it: the htc-wsl service asks once for everybody and
+	// answers each person with For.
+	ScreenPauser string `json:"screen_pauser,omitempty"`
+}
+
+// PausedReasons are the reasons of a paused machine, by PausedBy.
+var PausedReasons = map[string]string{
+	PausedByAdministrator: "Paused by an administrator.",
+	PausedByYou:           "Paused by you.",
+	PausedByOther:         "Paused by another user of this machine.",
+}
+
+// For is root's glance as the account named name sees it: its own pause is
+// PausedByYou. It names no account at the screen.
+func (g Glance) For(name string) Glance {
+	if g.State == Paused && g.PausedBy == PausedByOther && name != "" && g.ScreenPauser == name {
+		g.PausedBy, g.Reason = PausedByYou, PausedReasons[PausedByYou]
+	}
+	g.ScreenPauser = ""
+	return g
 }
 
 // Connecting is where an enrollment that runs on its own stands.

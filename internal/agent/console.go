@@ -241,6 +241,16 @@ func atUID(uid int) screen { return screen{uid: uid} }
 // named is the account that root names at the screen.
 func named(name string) screen { return screen{uid: -1, name: name} }
 
+// rootGlance is root's glance, without an account of its own: it names the
+// account at the screen that paused, if root named one.
+func rootGlance(o *Overview) Glance {
+	g := glanceOf(o, atUID(0))
+	if g.PausedBy == PausedByOther {
+		g.ScreenPauser = o.ScreenPauser
+	}
+	return g
+}
+
 // glanceOf makes an Overview plain, for who is at the screen.
 func glanceOf(o *Overview, who screen) Glance {
 	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere, WaitsAt: o.WaitsAt}
@@ -264,8 +274,7 @@ func glanceOf(o *Overview, who screen) Glance {
 		set(GlanceNotConnected, "this machine is not connected to a fleet")
 	case o.Status.OwnerPaused:
 		g.PausedBy = pausedBy(o.ScreenPause, o.ScreenPauser, who)
-		set(GlancePaused, map[string]string{PausedByAdministrator: "paused by an administrator", PausedByYou: "paused by you",
-			PausedByOther: "paused by another user of this machine"}[g.PausedBy])
+		set(GlancePaused, glance.PausedReasons[g.PausedBy])
 	case o.DockerProblem != "":
 		set(GlanceNotWorking, "the programs that run jobs cannot be started")
 	case o.Idle != "":

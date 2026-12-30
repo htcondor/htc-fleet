@@ -762,10 +762,12 @@ user at the screen; a pause made with `sudo htc-zygote pause` stays until
 says who paused.
 
 On a Windows PC the htc-wsl service speaks for the person at the screen, whom
-it names by their Windows account's SID: `htc-zygote glance -screen SID`
-prints the status that the console socket gives, as JSON, and `htc-zygote
-pause -screen SID` and `resume -screen SID` are a pause and resume there. The
-trail records them as `screen:SID`.
+it names by their Windows account's SID: `htc-zygote pause -screen SID` and
+`resume -screen SID` are a pause and resume there, and the trail records them
+as `screen:SID`. `htc-zygote glance -screen SID` prints the status that the
+console socket gives that account, as JSON. `htc-zygote glance` prints root's,
+which names the account that paused at the screen in `screen_pauser`; the
+service asks for it once for everybody.
 
 `htc-zygote connect -service URL -for UID`, as root, changes nothing if the
 Mac is connected to another fleet, by the agent's word or, if it does not

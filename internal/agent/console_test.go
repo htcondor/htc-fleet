@@ -544,8 +544,14 @@ func TestScreenPauseNamed(t *testing.T) {
 		if g := glanceAs(ann); g.PausedBy != PausedByYou || g.Reason != "Paused by you." {
 			t.Errorf("%+v", g)
 		}
-		if g := glanceAs(bob); g.PausedBy != PausedByOther {
+		if g := glanceAs(bob); g.PausedBy != PausedByOther || g.ScreenPauser != "" {
 			t.Errorf("%+v", g)
+		}
+		// Root's own glance names the account, for the htc-wsl service.
+		if g := glanceAs(""); g.PausedBy != PausedByOther || g.ScreenPauser != ann {
+			t.Errorf("root's glance: %+v", g)
+		} else if mine, other := g.For(ann), g.For(bob); mine != glanceAs(ann) || other != glanceAs(bob) {
+			t.Errorf("For: %+v, %+v", mine, other)
 		}
 		if g := w.agent.glanceFor(501); g.PausedBy != PausedByOther {
 			t.Errorf("a Mac user: %+v", g)
@@ -564,6 +570,9 @@ func TestScreenPauseNamed(t *testing.T) {
 		}
 		if g := glanceAs(ann); g.PausedBy != PausedByAdministrator {
 			t.Errorf("%+v", g)
+		}
+		if g := glanceAs(""); g.PausedBy != PausedByAdministrator || g.ScreenPauser != "" {
+			t.Errorf("root's glance: %+v", g)
 		}
 		root(http.MethodPost, "/resume?by=uid:0")
 

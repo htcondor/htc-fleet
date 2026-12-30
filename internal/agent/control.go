@@ -125,20 +125,24 @@ func (a *Agent) Control(stop func()) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.overview())
 	})
-	// With screen, root speaks for an account at the screen that it names,
-	// as the htc-wsl service does for the person at a Windows PC.
+	// With screen, root speaks for an account at the screen that it names.
+	// Without, the glance names the account at the screen that paused, so
+	// that the htc-wsl service can answer each person at a Windows PC from
+	// one glance (Glance.For).
 	mux.HandleFunc("GET /glance", func(w http.ResponseWriter, r *http.Request) {
-		who := atUID(0)
+		o := a.overview()
+		var g Glance
 		if name := r.FormValue("screen"); name != "" {
 			if !validScreenName(name) {
 				http.Error(w, "screen names no account", http.StatusBadRequest)
 				return
 			}
-			who = named(name)
+			g = glanceOf(&o, named(name))
+		} else {
+			g = rootGlance(&o)
 		}
-		o := a.overview()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(glanceOf(&o, who))
+		_ = json.NewEncoder(w).Encode(g)
 	})
 	switchTo := func(paused bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
