@@ -100,6 +100,8 @@ lists them.
 | `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
 | `HTC_EP_DEFAULT_IMAGE` | `docker://` the release's own image | The image for jobs that name none |
 
+Each memory setting is at most a share of the machine's memory, whatever it is set to: `RESERVED_MEMORY` a quarter, or 1536 if that is more; `StartFreeMemory` a third; `EvictFreeMemory` a sixth; `HurryFreeMemory` a tenth; `KillFreeMemory` a sixteenth. A DGX Spark's defaults are below these.
+
 `chtc-wsl`, `chtc-wsl-vpn` and `chtc-wsl-nogpu`, for [Windows PCs](../windows/docs/DESIGN.md), have other
 defaults. There the memory is the virtual machine's, and each memory setting is at most
 a share of it, whatever it is set to:
