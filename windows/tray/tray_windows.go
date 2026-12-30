@@ -167,6 +167,9 @@ func Run(args []string) int {
 	}
 	mutex, err := windows.CreateMutex(nil, false, name)
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		if mutex != 0 {
+			_ = windows.CloseHandle(mutex)
+		}
 		if !signIn {
 			showOther()
 		}
@@ -544,9 +547,12 @@ func (a *app) poll(ctx context.Context) {
 	}
 }
 
+// askTime bounds a glance: longer than the service waits for htc-zygote's.
+const askTime = service.GlanceTime + 5*time.Second
+
 // ask asks the service how the PC stands for this user.
 func ask(ctx context.Context) View {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, askTime)
 	defer cancel()
 	lines, code, err := control(ctx, service.Glance)
 	switch {
