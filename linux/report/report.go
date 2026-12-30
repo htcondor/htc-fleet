@@ -37,10 +37,19 @@
 // name, CONDOR_HOST, has not resolved in this container in two reports in a
 // row, they say that first, as a fault, with the name servers that this
 // container asks and those that the guard lets it reach.
+//
+// Ready says whether the startd is up: it answers, and has slots. It is false
+// before the self-test has passed and the startd has started, too. Failing
+// says which of HTCondor's daemons the master keeps starting again, as it has
+// exited three times in a row, each within ten minutes of its start, and has
+// not run for ten minutes since; it says how the daemon last exited and the
+// last ERROR line that it wrote then, from the master's log and the
+// daemon's own. It is the reason too while the startd does not answer.
 package report
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -215,7 +224,7 @@ func measure(slots []classAd) []field {
 			blocked = s
 		}
 	}
-	out := []field{{"CpusBusy", cpus}, {"GpusBusy", gpus}}
+	out := []field{{"CpusBusy", cpus}, {"GpusBusy", gpus}, {"Ready", len(slots) > 0}}
 	switch {
 	case len(slots) == 0:
 		return append(out, field{"JobsBlockedBy", "fault"}, field{"JobsReason", "the startd has no slots"})
@@ -356,20 +365,29 @@ func report(deadline time.Time) []field {
 func known(deadline time.Time) []field {
 	done, cut, jobs := historyOf()
 	out := []field{{"JobsDone", done}, {"JobsCut", cut}, {"Jobs", jobs}}
+	failed := failing(time.Now())
+	if failed != "" {
+		out = append(out, field{"Failing", failed})
+	}
 	bytes := func(daemon []classAd) {
 		in, o := moved(movedPath, daemon)
 		out = append(out, field{"BytesIn", in}, field{"BytesOut", o})
 	}
+	notReady := func(category, why string) []field {
+		return append(out, field{"Ready", false}, field{"JobsBlockedBy", category}, field{"JobsReason", why})
+	}
 	if detected, _ := readFile(filepath.Join(htcep.Local, "detected.conf")); !strings.Contains(string(detected), "ReadyDaemons") {
 		bytes(nil)
 		waiting, ok := vpnWaitingBy(deadline)
-		if !ok {
-			return append(out, field{"JobsBlockedBy", "fault"}, field{"JobsReason", "the VPN's settings could not be read in time"})
+		switch {
+		case failed != "":
+			return notReady("fault", failed)
+		case !ok:
+			return notReady("fault", "the VPN's settings could not be read in time")
+		case waiting != "":
+			return notReady("vpn", "waiting for the VPN: "+waiting)
 		}
-		if waiting != "" {
-			return append(out, field{"JobsBlockedBy", "vpn"}, field{"JobsReason", "waiting for the VPN: " + waiting})
-		}
-		return append(out, field{"JobsBlockedBy", "selftest"}, field{"JobsReason", "the machine has not passed its self-test"})
+		return notReady("selftest", "the machine has not passed its self-test")
 	}
 	address := startd(deadline)
 	var slots []classAd
@@ -379,7 +397,7 @@ func known(deadline time.Time) []field {
 	}
 	if !ok {
 		bytes(nil)
-		return append(out, field{"JobsBlockedBy", "fault"}, field{"JobsReason", "the startd does not answer"})
+		return notReady("fault", cmp.Or(failed, "the startd does not answer"))
 	}
 	daemon, _ := query(deadline, address, daemonAttrs, true)
 	bytes(daemon)

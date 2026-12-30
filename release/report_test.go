@@ -50,6 +50,29 @@ Strange = what
 	}
 }
 
+// Ready and Failing say whether what the component serves is up.
+func TestParseReportReady(t *testing.T) {
+	for text, want := range map[string]*bool{"": nil, "Ready = true": new(true), "ready = FALSE": new(false), `Ready = "True"`: new(true)} {
+		got, err := ParseReport(text)
+		if err != nil || !reflect.DeepEqual(got.Ready, want) {
+			t.Errorf("%q: %v, %v", text, got.Ready, err)
+		}
+	}
+	for _, bad := range []string{"Ready = yes", "Ready = 1", "Ready ="} {
+		if _, err := ParseReport(bad); err == nil {
+			t.Errorf("%q: accepted", bad)
+		}
+	}
+	got, err := ParseReport("Ready = false\nFailing = \"the STARTD \x1b[2Jexited 4 times\u202e\"\n")
+	if err != nil || got.Failing != "the STARTD [2Jexited 4 times" {
+		t.Errorf("failing: %q, %v", got.Failing, err)
+	}
+	got, err = ParseReport("Failing = " + strings.Repeat("x", 2*MaxReason))
+	if err != nil || len(got.Failing) != MaxReason || !strings.HasSuffix(got.Failing, "...") {
+		t.Errorf("long: %d bytes, %v", len(got.Failing), err)
+	}
+}
+
 // What a report says is kept within bounds.
 func TestParseReportBounds(t *testing.T) {
 	long := strings.Repeat("é", MaxReason)

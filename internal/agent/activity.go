@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/htcondor/golang-htcondor/audit"
+
 	"github.com/htcondor/htc-fleet/internal/docker"
 	"github.com/htcondor/htc-fleet/release"
 )
@@ -182,6 +184,7 @@ func (e *engine) reported(b *box, rec *record, got release.Report, err error) {
 		return
 	}
 	rec.reportErr, rec.name = "", b.name
+	e.readiness(b, rec, got)
 	if rec.Report == nil || !reflect.DeepEqual(*rec.Report, got) {
 		rec.unsaved = true
 	}
@@ -189,6 +192,29 @@ func (e *engine) reported(b *box, rec *record, got release.Report, err error) {
 	e.heard(b, &got)
 	if rec.unsaved && time.Since(rec.savedAt) >= saveReports {
 		e.saveReport(b.name, rec)
+	}
+}
+
+// readiness notes what a new report says of whether the component is ready,
+// and says when what fails changes.
+func (e *engine) readiness(b *box, rec *record, got release.Report) {
+	switch {
+	case got.Ready == nil || !*got.Ready || got.Failing != "":
+		rec.readySince = time.Time{}
+	case rec.readySince.IsZero():
+		rec.readySince = time.Now()
+	}
+	was := ""
+	if rec.Report != nil && time.Since(rec.ReportAt) < reportFresh {
+		was = rec.Report.Failing
+	}
+	switch {
+	case got.Failing == was:
+	case got.Failing != "":
+		e.log.Warn("failing", "component", b.name, "error", got.Failing)
+		e.trail.record(auditComponentFailed, audit.AppEvent{Subject: b.name, Error: got.Failing})
+	default:
+		e.log.Info("no longer failing", "component", b.name)
 	}
 }
 

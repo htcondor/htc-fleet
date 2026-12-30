@@ -392,6 +392,16 @@ status. A job that never ran (no `JobPid`) counts as neither. It keeps how far
 it has read each history file in `/run/htc-ep-local`, and tells a file by its
 inode and its first ad's banner line. The report takes at most 12 seconds.
 
+`Ready` says whether the startd is up: it answers and has slots. It is false
+before the self-test has passed, too. A release on trial is good only once
+`Ready` has been true for a minute. `Failing` names a daemon that the master
+keeps starting again: one that exited three times in a row, each within ten
+minutes of its start, and has not run ten minutes since. It says how the
+daemon last exited, from `MasterLog`, and the last `ERROR "..."` line that it
+wrote in that run, from its own log, cleaned as `logs` cleans lines. It is
+also the `JobsReason` while the startd does not answer. htc-zygote shows it as
+the component's failure, and a release on trial that says it is not good.
+
 ## When the execution point dies
 
 Job containers outlive `ep`. They carry the label

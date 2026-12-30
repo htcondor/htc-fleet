@@ -50,11 +50,14 @@ type startdAnswers struct {
 func fake(t *testing.T, a startdAnswers, detected *string, waiting string) {
 	t.Helper()
 	wasRead, wasVPN, wasCommand, wasHistory, wasMoved := readFile, vpnWaiting, command, historyOf, movedPath
-	wasLookup, wasMissed := lookupHost, missedPath
+	wasLookup, wasMissed, wasLogs := lookupHost, missedPath, logDir
 	t.Cleanup(func() {
 		readFile, vpnWaiting, command, historyOf, movedPath = wasRead, wasVPN, wasCommand, wasHistory, wasMoved
-		lookupHost, missedPath = wasLookup, wasMissed
+		lookupHost, missedPath, logDir = wasLookup, wasMissed, wasLogs
 	})
+	if logDir == htcep.Logs {
+		logDir = t.TempDir()
+	}
 	missedPath = filepath.Join(t.TempDir(), "names-missed")
 	lookupHost = func(context.Context, string) ([]string, error) { return []string{"192.0.2.9"}, nil }
 	readFile = func(path string) ([]byte, error) {
@@ -132,7 +135,7 @@ func (r *reporter) ready(slots, daemon *string) map[string]any {
 func TestWhatJobsHave(t *testing.T) {
 	got := newReporter(t).ready(ptr(slotsJSON), ptr(`[{"TotalTransferInputMB": 1.5, "TotalTransferOutputMB": 0.25}]`))
 	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "null", "CpusBusy": int64(6), "GpusBusy": int64(1),
-		"BytesIn": int64(1572864), "BytesOut": int64(262144), "JobsBlockedBy": "", "JobsReason": ""}
+		"BytesIn": int64(1572864), "BytesOut": int64(262144), "JobsBlockedBy": "", "JobsReason": "", "Ready": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
@@ -229,7 +232,7 @@ func TestBeforeTheStartd(t *testing.T) {
 	}
 	got := r.report(startdAnswers{}, nil, "the VPN's broker or its Docker driver is not running")
 	want := map[string]any{"JobsDone": int64(3), "JobsCut": int64(1), "Jobs": "null", "BytesIn": int64(0), "BytesOut": int64(0),
-		"JobsBlockedBy": "vpn", "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running"}
+		"JobsBlockedBy": "vpn", "JobsReason": "waiting for the VPN: the VPN's broker or its Docker driver is not running", "Ready": false}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
