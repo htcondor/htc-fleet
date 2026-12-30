@@ -313,14 +313,15 @@ func DialPipe() (*os.File, error) {
 	return os.NewFile(uintptr(h), name), nil
 }
 
-// errNotRunning is a service whose pipe is not there.
-var errNotRunning = errors.New("the htc-wsl service is not running")
+// ErrNotRunning is the error of DialPipe, and of the commands, while the
+// service is not running: its pipe is not there.
+var ErrNotRunning = errors.New("the htc-wsl service is not running")
 
 // servicePipe reads the pipe's name from the registry.
 func servicePipe(key string) (string, error) {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, key, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if errors.Is(err, registry.ErrNotExist) {
-		return "", errNotRunning
+		return "", ErrNotRunning
 	}
 	if err != nil {
 		return "", err
@@ -328,7 +329,7 @@ func servicePipe(key string) (string, error) {
 	defer func() { _ = k.Close() }()
 	name, _, err := k.GetStringValue(PipeValue)
 	if errors.Is(err, registry.ErrNotExist) {
-		return "", errNotRunning
+		return "", ErrNotRunning
 	}
 	if err != nil {
 		return "", err
@@ -419,7 +420,7 @@ func dialPipe(pipe string) (windows.Handle, error) {
 		}
 		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || time.Now().After(deadline) {
 			if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-				return 0, errNotRunning
+				return 0, ErrNotRunning
 			}
 			return 0, err
 		}

@@ -648,7 +648,7 @@ func TestServePipeNamesItself(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := servicePipe(key); !errors.Is(err, errNotRunning) {
+	if _, err := servicePipe(key); !errors.Is(err, ErrNotRunning) {
 		t.Errorf("after the service: %v", err)
 	}
 }
