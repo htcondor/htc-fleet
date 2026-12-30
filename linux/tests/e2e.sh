@@ -589,8 +589,14 @@ ok "the rules outlive the guard"
 leaves "the guard stopped" 120; up; comes
 render -set RESERVED_DISK=90000000 "$work/release"; agent configure "$rendered" ep
 leaves "the disk is full" 60; render "$work/release"; agent configure "$rendered" ep; comes
-render -set EvictFreeMemory=100000000 "$work/release"; agent configure "$rendered" ep
-leaves "memory is short" 60; render "$work/release"; agent configure "$rendered" ep; comes
+# The memory settings are at most a share of the machine's memory, so memory is made short for
+# watch instead: its /proc/meminfo says 100 MB are left.
+watch_pid=$(pid spark-watch)
+host "sed 's/^MemAvailable:.*/MemAvailable:     102400 kB/' /proc/meminfo > /proc/$watch_pid/root/run/htc-ep/meminfo
+    nsenter -t $watch_pid -m mount --bind /run/htc-ep/meminfo /proc/meminfo"
+leaves "memory is short" 60
+host "nsenter -t $watch_pid -m umount /proc/meminfo; rm -f /proc/$watch_pid/root/run/htc-ep/meminfo"
+comes
 
 step "Memory runs out: jobs are killed without Docker, and queued again at once"
 startd=$(docker exec spark-ep pgrep -x condor_startd)
