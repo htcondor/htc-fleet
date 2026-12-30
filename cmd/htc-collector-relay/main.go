@@ -53,7 +53,7 @@ func main() {
 // args are those that condor_master passes: -local-name NAME and -sock ID
 // count, -f and -t are ignored.
 func runDaemon(args []string) error {
-	localName, err := parseArgs(args)
+	localName, sock, err := parseArgs(args)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,10 @@ func runDaemon(args []string) error {
 	}
 	// condor_master stops the relay fast, with SIGQUIT, when it stops the
 	// startd fast; the startd's last invalidations need the Drain.
-	d, err := daemon.New(daemon.Options{Subsys: subsys, LocalName: localName, Config: cfg,
+	// condor_master hands no shared-port endpoint to a daemon that it starts
+	// as another user (COLLECTOR_RELAY_USERID); the relay binds it itself,
+	// under the name in -sock, which HTC_MAC_RELAY_ADDRESS names.
+	d, err := daemon.New(daemon.Options{Subsys: subsys, LocalName: localName, Sock: sock, Config: cfg,
 		FastShutdownGrace: relayDrain + time.Second})
 	if err != nil {
 		return err
@@ -244,25 +247,27 @@ func targets(cfg *config.Config) (upstreams, brokers []string, err error) {
 	return upstreams, brokers, nil
 }
 
-// parseArgs returns the -local-name that condor_master passes, if any.
-func parseArgs(args []string) (string, error) {
-	var localName string
+// parseArgs returns the -local-name and -sock that condor_master passes, if any.
+func parseArgs(args []string) (localName, sock string, err error) {
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
 		switch arg {
 		case "-local-name", "-sock", "-p":
 			if len(args) == 0 {
-				return "", fmt.Errorf("%s needs a value", arg)
+				return "", "", fmt.Errorf("%s needs a value", arg)
 			}
-			if arg == "-local-name" {
+			switch arg {
+			case "-local-name":
 				localName = args[0]
+			case "-sock":
+				sock = args[0]
 			}
 			args = args[1:]
 		case "-f", "-t":
 		default:
-			return "", fmt.Errorf("unknown argument %q", arg)
+			return "", "", fmt.Errorf("unknown argument %q", arg)
 		}
 	}
-	return localName, nil
+	return localName, sock, nil
 }

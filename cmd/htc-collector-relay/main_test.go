@@ -12,14 +12,14 @@ import (
 )
 
 func TestParseArgs(t *testing.T) {
-	name, err := parseArgs([]string{"-local-name", "COLLECTOR_RELAY", "-sock", "collector_relay", "-f"})
-	if err != nil || name != "COLLECTOR_RELAY" {
-		t.Errorf("parseArgs = %q, %v", name, err)
+	name, sock, err := parseArgs([]string{"-local-name", "COLLECTOR_RELAY", "-sock", "collector_relay", "-f"})
+	if err != nil || name != "COLLECTOR_RELAY" || sock != "collector_relay" {
+		t.Errorf("parseArgs = %q, %q, %v", name, sock, err)
 	}
-	if _, err := parseArgs([]string{"-local-name"}); err == nil {
+	if _, _, err := parseArgs([]string{"-local-name"}); err == nil {
 		t.Error("a flag without its value")
 	}
-	if _, err := parseArgs([]string{"-x"}); err == nil {
+	if _, _, err := parseArgs([]string{"-x"}); err == nil {
 		t.Error("an unknown flag")
 	}
 }
