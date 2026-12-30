@@ -34,7 +34,7 @@ import (
 // Profile says what a group of hosts runs.
 type Profile struct {
 	Description string            `json:"description"`
-	Release     string            `json:"release"` // "name/version"
+	Release     string            `json:"release"` // "name/version", with FLEET_RELEASE_VERSION's version for a name alone
 	Values      map[string]string `json:"values,omitempty"`
 	// OwnerMaySet are the variables that a host's owner may set for it.
 	OwnerMaySet []string `json:"owner_may_set,omitempty"`
@@ -52,8 +52,12 @@ type Fleet struct {
 	DefaultProfileWSL string `json:"-"`
 	// DefaultProfileMac is that of a new Mac, with a release for a darwin
 	// platform. Only fleet.conf has it.
-	DefaultProfileMac string  `json:"-"`
-	Updates           Updates `json:"updates"`
+	DefaultProfileMac string `json:"-"`
+	// ReleaseVersion is the version of the release of a profile whose
+	// FLEET_RELEASE is a name alone, unless the profile sets
+	// FLEET_RELEASE_VERSION. Only fleet.conf has it.
+	ReleaseVersion string  `json:"-"`
+	Updates        Updates `json:"updates"`
 	// File is fleet.conf or fleet.json, or "" if there is neither.
 	File string `json:"-"`
 	conf bool   // read from fleet.conf
@@ -240,11 +244,12 @@ func readConfProfiles(files map[string][]byte) map[string]*confProfile {
 	return confs
 }
 
-// parseProfile reads the profile in file, and finds its release.
+// parseProfile reads the profile in file, and finds its release. version is
+// FLEET_RELEASE_VERSION of fleet.conf, or "".
 func parseProfile(name, ext, file string, confs map[string]*confProfile, files map[string][]byte,
-	releases map[string]*Release) (*Profile, *Release, error) {
+	releases map[string]*Release, version string) (*Profile, *Release, error) {
 	if ext == confExt {
-		return parseConfProfile(name, confs, files, releases)
+		return parseConfProfile(name, confs, files, releases, version)
 	}
 	p := &Profile{}
 	if err := strict(files[file], p); err != nil {
@@ -326,6 +331,15 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		}
 		s.Releases[key] = &Release{Release: r, Envelope: &e, Digest: e.Digest(), File: file, MinZygote: minZygote, Endorsed: d}
 	}
+	// fleet.conf is read before the profiles, for FLEET_RELEASE_VERSION, and
+	// checked after them.
+	_, hasJSON := files[fleetFile]
+	_, hasConf := files[fleetConf]
+	var confFleet Fleet
+	var confErr error
+	if hasConf {
+		confFleet, confErr = parseConfFleet(files[fleetConf])
+	}
 	forms := map[string]string{} // the file of each profile
 	confs := readConfProfiles(files)
 	for _, file := range names {
@@ -345,7 +359,7 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 			continue
 		}
 		forms[name] = file
-		p, r, err := parseProfile(name, ext, file, confs, files, s.Releases)
+		p, r, err := parseProfile(name, ext, file, confs, files, s.Releases, confFleet.ReleaseVersion)
 		if err != nil {
 			bad(file, err)
 			continue
@@ -357,13 +371,11 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		p.File = file
 		s.Profiles[name] = p
 	}
-	_, hasJSON := files[fleetFile]
-	_, hasConf := files[fleetConf]
 	switch {
 	case hasJSON && hasConf:
 		bad(fleetConf, fmt.Errorf("%s is there as well; keep one of the two", fleetFile))
 	case hasConf:
-		f, err := parseConfFleet(files[fleetConf])
+		f, err := confFleet, confErr
 		if err == nil {
 			err = f.check(s)
 		}

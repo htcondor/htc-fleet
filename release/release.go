@@ -336,8 +336,8 @@ type Layers struct {
 }
 
 // reservedNames may not be variables of FormatConf: a profile uses the first
-// three, and HTCondor defines the others.
-var reservedNames = []string{"FLEET_RELEASE", "FLEET_DESCRIPTION", "SETTABLE_ATTRS_OWNER", "MINUTE", "HOUR"}
+// four, and HTCondor defines the others.
+var reservedNames = []string{"FLEET_RELEASE", "FLEET_RELEASE_VERSION", "FLEET_DESCRIPTION", "SETTABLE_ATTRS_OWNER", "MINUTE", "HOUR"}
 
 var (
 	nameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)

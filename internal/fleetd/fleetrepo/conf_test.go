@@ -304,8 +304,9 @@ func TestFleetConf(t *testing.T) {
 		"FLEET_UPDATE_PROFILES = p":  {Updates: Updates{Offer: true, OnlyProfiles: []string{"p"}, Spread: day, StopAfter: 3}},
 		"FLEET_UPDATE_SPREAD = 2h\nFLEET_UPDATE_STOP_AFTER = 3 * 3\n": {
 			Updates: Updates{Offer: true, Spread: config.Duration(2 * time.Hour), StopAfter: 9}},
-		"FLEET_UPDATE_SPREAD = 1h30m\n": {Updates: Updates{Offer: true, Spread: config.Duration(90 * time.Minute), StopAfter: 3}},
-		"fleet_default_profile = p\n":   {DefaultProfile: "p", Updates: Updates{Offer: true, Spread: day, StopAfter: 3}},
+		"FLEET_UPDATE_SPREAD = 1h30m\n":          {Updates: Updates{Offer: true, Spread: config.Duration(90 * time.Minute), StopAfter: 3}},
+		"fleet_default_profile = p\n":            {DefaultProfile: "p", Updates: Updates{Offer: true, Spread: day, StopAfter: 3}},
+		"FLEET_RELEASE_VERSION = v0.1.1-rc.14\n": {ReleaseVersion: "v0.1.1-rc.14", Updates: Updates{Offer: true, Spread: day, StopAfter: 3}},
 	} {
 		files := map[string][]byte{"releases/a.json": signed(t, key, "1"), "profiles/p.json": []byte(goodProfile),
 			"fleet.conf": []byte(text)}
@@ -492,5 +493,102 @@ func TestLendingHoursProblems(t *testing.T) {
 	r.Format = 1
 	if p := Problems(r, map[string]string{"HTC_EP_LENDING_HOURS": "Mon-Fry"}); len(p) != 0 {
 		t.Errorf("format 1: %v", p)
+	}
+}
+
+// FLEET_RELEASE may be a name alone; its version is FLEET_RELEASE_VERSION of
+// the profile, which includes the profiles it includes, or else of
+// fleet.conf. name/version pins the release whatever the version.
+func TestConfReleaseVersion(t *testing.T) {
+	pub, key := newKey(t)
+	parse := func(files map[string]string) (*Snapshot, error) {
+		all := map[string][]byte{"releases/a.json": signed(t, key, "1"), "releases/b.json": signed(t, key, "2")}
+		for n, text := range files {
+			all[n] = []byte(text)
+		}
+		return Parse("c", all, []*mldsa.PublicKey{pub})
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  map[string]string // the release of each profile
+	}{
+		"fleet.conf": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\n", "profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n"},
+			map[string]string{"p": "sample/1"}},
+		"profile": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\n",
+			"profiles/p.conf": "FLEET_RELEASE = sample\nfleet_release_version = 2\nsite = a\n",
+			"profiles/q.conf": "FLEET_RELEASE = sample\nsite = a\n"},
+			map[string]string{"p": "sample/2", "q": "sample/1"}},
+		"profile alone": {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = 2\nsite = a\n"},
+			map[string]string{"p": "sample/2"}},
+		"included": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\n",
+			"profiles/base.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = 2\nsite = a\n",
+			"profiles/p.conf":    "include : base.conf\nsite = b\n"},
+			map[string]string{"base": "sample/2", "p": "sample/2"}},
+		"included name": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\n",
+			"profiles/base.conf": "FLEET_RELEASE = sample\nsite = a\n",
+			"profiles/p.conf":    "include : base.conf\nFLEET_RELEASE_VERSION = 2\n"},
+			map[string]string{"base": "sample/1", "p": "sample/2"}},
+		"pinned": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 2\n",
+			"profiles/base.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = 2\nsite = a\n",
+			"profiles/p.conf":    "include : base.conf\nFLEET_RELEASE = sample/1\n",
+			"profiles/q.conf":    "FLEET_RELEASE = sample/1\nsite = a\n",
+			// Not a variable of the release, though it is not used.
+			"profiles/r.conf": "FLEET_RELEASE = sample/1\nFLEET_RELEASE_VERSION = 2\nsite = a\n"},
+			map[string]string{"base": "sample/2", "p": "sample/1", "q": "sample/1", "r": "sample/1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := parse(tc.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for n, want := range tc.want {
+				if p := s.Profiles[n]; p == nil || p.Release != want || p.Values["site"] == "" {
+					t.Errorf("%s: %+v, want release %s", n, p, want)
+				}
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		file  string
+		want  string
+	}{
+		"no version": {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n"}, "profiles/p.conf",
+			"FLEET_RELEASE = sample names no version, and neither the profile nor fleet.conf sets FLEET_RELEASE_VERSION"},
+		"not in fleet.conf": {map[string]string{"fleet.conf": "FLEET_DEFAULT_PROFILE = q\n", "profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n",
+			"profiles/q.conf": "FLEET_RELEASE = sample/1\nsite = a\n"}, "profiles/p.conf", "names no version"},
+		"missing, of fleet.conf": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 3\n", "profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n"},
+			"profiles/p.conf",
+			"FLEET_RELEASE = sample, at version 3 (FLEET_RELEASE_VERSION of fleet.conf): release sample/3 is not in this commit"},
+		"missing, of the profile": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\n",
+			"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = 3\nsite = a\n"}, "profiles/p.conf",
+			"FLEET_RELEASE = sample, at version 3 (FLEET_RELEASE_VERSION on line 2): release sample/3 is not in this commit"},
+		"missing, included": {map[string]string{"profiles/base.conf": "# base\nFLEET_RELEASE_VERSION = 3\n",
+			"profiles/p.conf": "include : base.conf\nFLEET_RELEASE = sample\nsite = a\n"}, "profiles/p.conf",
+			"(FLEET_RELEASE_VERSION on line 2 of profiles/base.conf): release sample/3 is not in this commit"},
+		"profile slash":  {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = sample/1\n"}, "profiles/p.conf", `line 2: FLEET_RELEASE_VERSION: "sample/1" is not a version: it may not hold '/'`},
+		"profile space":  {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = 1 2\n"}, "profiles/p.conf", "may not hold spaces"},
+		"profile empty":  {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION =\n"}, "profiles/p.conf", "the version is empty"},
+		"profile refers": {map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample\nFLEET_RELEASE_VERSION = $(MINUTE)\n"}, "profiles/p.conf", "FLEET_RELEASE_VERSION may not refer to anything"},
+		"fleet slash": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = sample/1\n", "profiles/p.conf": "FLEET_RELEASE = sample/1\nsite = a\n"},
+			"fleet.conf", `FLEET_RELEASE_VERSION: "sample/1" is not a version: it may not hold '/'`},
+		"fleet space": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1 2\n", "profiles/p.conf": "FLEET_RELEASE = sample/1\nsite = a\n"},
+			"fleet.conf", "may not hold spaces"},
+		"fleet empty": {map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION =\n", "profiles/p.conf": "FLEET_RELEASE = sample/1\nsite = a\n"},
+			"fleet.conf", "FLEET_RELEASE_VERSION: the version is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parse(tc.files)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.file+": ") {
+				t.Fatalf("err = %v, want one of %s with %q", err, tc.file, tc.want)
+			}
+		})
+	}
+	// A profile takes the version of a fleet.conf with problems of its own,
+	// and has none itself.
+	_, err := parse(map[string]string{"fleet.conf": "FLEET_RELEASE_VERSION = 1\nFLEET_UPDATE_OFFRE = false\n",
+		"profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n"})
+	if err == nil || !strings.Contains(err.Error(), "FLEET_UPDATE_OFFRE") || strings.Contains(err.Error(), "profiles/p.conf") {
+		t.Fatalf("err = %v", err)
 	}
 }
