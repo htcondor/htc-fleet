@@ -439,6 +439,10 @@ func TestScreenCommands(t *testing.T) {
 	if !slices.Equal(Commands["pause"], []string{"htc-zygote", "pause"}) {
 		t.Errorf("Commands changed: %q", Commands["pause"])
 	}
+	// The service's glance from an htc-zygote too old to have one.
+	if !slices.Equal(Commands["overview"], []string{"htc-zygote", "status", "-json"}) {
+		t.Errorf("overview: %q", Commands["overview"])
+	}
 }
 
 // While htc-zygote installs, new files from Windows and the owner's reports

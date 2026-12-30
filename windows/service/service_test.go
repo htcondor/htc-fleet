@@ -72,6 +72,10 @@ type fake struct {
 	upgradeErr  error         // what UpgradeLink returns
 	upgraded    bool          // UpgradeLink replaces the link
 	upgradeAt   int           // how many links had started at the last UpgradeLink
+	upgradeHold bool          // UpgradeLink waits for its context to end
+	zygoteOld   bool          // htc-zygote has neither glance nor -screen
+	statusJSON  string        // what htc-zygote status -json prints
+	upgradeEnds []error       // why each UpgradeLink that waited ended
 }
 
 type fakeConn struct {
@@ -175,6 +179,25 @@ func (f *fake) Link(ctx context.Context) (Conn, error) {
 				f.mu.Unlock()
 				return -1, ctx.Err()
 			}
+		}
+		f.mu.Lock()
+		old, statusJSON := f.zygoteOld, f.statusJSON
+		f.mu.Unlock()
+		switch {
+		case old && slices.Contains(args, "-screen"):
+			line("flag provided but not defined: -screen")
+			line("usage: htc-zygote COMMAND")
+			line("htc-zygote: flag provided but not defined: -screen")
+			return 1, nil
+		case old && len(args) > 1 && args[1] == "glance":
+			line("usage: htc-zygote COMMAND")
+			line(`htc-zygote: there is no command "glance"`)
+			return 1, nil
+		case slices.Equal(args, []string{"htc-zygote", "status", "-json"}) && statusJSON != "":
+			for l := range strings.SplitSeq(statusJSON, "\n") {
+				line(l)
+			}
+			return 0, nil
 		}
 		if len(args) > 1 && args[1] == "glance" {
 			f.mu.Lock()
@@ -296,11 +319,21 @@ func (f *fake) Unregister(_ context.Context, line func(string)) error {
 	return nil
 }
 
-func (f *fake) UpgradeLink(context.Context) (bool, error) {
+func (f *fake) UpgradeLink(ctx context.Context) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.upgrades++
 	f.upgradeAt = f.links
+	hold := f.upgradeHold
+	f.mu.Unlock()
+	if hold {
+		<-ctx.Done()
+		f.mu.Lock()
+		f.upgradeEnds = append(f.upgradeEnds, ctx.Err())
+		f.mu.Unlock()
+		return false, ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.upgraded, f.upgradeErr
 }
 
@@ -1639,6 +1672,159 @@ func TestServiceUpgradeLink(t *testing.T) {
 			t.Errorf("checked the link %d times", f.upgrades)
 		}
 	})
+}
+
+// A failed check of the link is made again only after Timing.LinkRetry.
+func TestServiceUpgradeLinkRetry(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.upgradeErr = errors.New("wsl.exe: no")
+	s := New(f, log.New(io.Discard, "", 0))
+	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: time.Hour, Backoff: time.Millisecond, MaxBackoff: time.Millisecond,
+		Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour, Busy: 20 * time.Millisecond,
+		LinkRetry: time.Hour}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		s.Run(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if _, code := admin.send(restart(t, "-force")); code != "0" {
+		t.Fatalf("restart: %s", code)
+	}
+	eventually(t, "the second link", func() bool {
+		n := 0
+		f.get(func() { n = f.links })
+		return n == 2
+	})
+	f.get(func() {
+		if f.upgrades != 1 {
+			t.Errorf("checked the link %d times", f.upgrades)
+		}
+	})
+}
+
+// Uninstall and restart do not wait for the check of the link, which they
+// stop.
+func TestServiceUpgradeLinkInterrupted(t *testing.T) {
+	f := newFake(t, baseConf)
+	f.upgradeHold = true
+	s, _ := start(t, f)
+	waitCheck := func(n int) {
+		t.Helper()
+		eventually(t, "the check of the link", func() bool {
+			got := 0
+			f.get(func() { got = f.upgrades })
+			return got == n
+		})
+	}
+	waitCheck(1)
+	admin := newClient(t, s, Client{Session: 3, User: `PC\it`, Admin: true})
+	if lines, code := admin.send(restart(t, "-force")); code != "0" {
+		t.Fatalf("restart: %s %q", code, lines)
+	}
+	waitCheck(2)
+	installer := newClient(t, s, Client{User: `NT AUTHORITY\SYSTEM`, Admin: true, System: true})
+	if lines, code := installer.do(Uninstall); code != "0" || !slices.Contains(lines, "unregistered") {
+		t.Fatalf("uninstall: %s %q", code, lines)
+	}
+	f.get(func() {
+		if f.links != 0 || len(f.upgradeEnds) != 2 || !errors.Is(f.upgradeEnds[0], context.Canceled) {
+			t.Errorf("links %d, checks ended by %v", f.links, f.upgradeEnds)
+		}
+	})
+}
+
+// Until the service knows the distribution's link to be the package's, only
+// administrators pause and resume: an older link would do it as root.
+func TestServiceScreenNeedsCurrentLink(t *testing.T) {
+	f := newFake(t, baseConf+"ZYGOTE_WSL_USERS_MAY_PAUSE = True\n")
+	f.upgradeErr = errors.New("wsl.exe: no")
+	s, logs := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	ann := newClient(t, s, Client{Session: 2, User: `PC\ann`, SID: annSID, Console: true})
+	lines, code := ann.do("pause")
+	if code != "2" || len(lines) != 1 || !strings.Contains(lines[0], "htc-wsl-link") {
+		t.Errorf("pause: %s %q", code, lines)
+	}
+	if g := ann.glance(); !strings.Contains(g.SwitchOff, "htc-wsl-link") {
+		t.Errorf("glance: %+v", g)
+	}
+	if _, err := s.commandAs(t.Context(), "pause", annSID, func(string) {}); err == nil {
+		t.Error("a command for the screen went to the link")
+	}
+	admin := newClient(t, s, Client{Session: 7, User: `PC\it`, Admin: true})
+	if lines, code := admin.do("pause"); code != "0" || lines[0] != "ran htc-zygote pause" {
+		t.Errorf("an administrator's pause: %s %q", code, lines)
+	}
+	f.get(func() {
+		for _, r := range f.ran {
+			if slices.Contains(r, "-screen") {
+				t.Errorf("ran %q", r)
+			}
+		}
+	})
+	if !strings.Contains(logs.String(), `PC\ann asked to pause, and the service has yet to update`) {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// An htc-zygote too old for a glance or -screen: the glance comes from its
+// status, and the person at the screen hears why they cannot pause.
+func TestServiceOlderZygote(t *testing.T) {
+	f := newFake(t, baseConf+"ZYGOTE_WSL_USERS_MAY_PAUSE = True\n")
+	f.zygoteOld = true
+	f.statusJSON = "{\n  \"service\": \"https://fleet.example.org\",\n  \"enrolled\": true,\n  \"host_id\": \"h1\",\n" +
+		"  \"status\": {\n    \"owner_paused\": false\n  },\n  \"activity\": {\n    \"state\": \"working\"\n  }\n}"
+	s, logs := start(t, f)
+	eventually(t, "the link", fileHas(filepath.Join(f.lp.Run, "owner"), "Owner"))
+	ann := newClient(t, s, Client{Session: 2, User: `PC\ann`, SID: annSID, Console: true})
+	g := ann.glance()
+	if g.State != glance.Lending || g.Reason != "Running jobs for others." || !g.Connected ||
+		g.MachinePage != "https://fleet.example.org/machines/h1" || !strings.Contains(g.Note, "older than htc-wsl") ||
+		g.SwitchOff != sentence(olderZygoteSwitch) {
+		t.Errorf("glance: %+v", g)
+	}
+	admin := newClient(t, s, Client{Session: 7, User: `PC\it`, Admin: true})
+	if g := admin.glance(); g.SwitchOff != "" || g.State != glance.Lending {
+		t.Errorf("an administrator's glance: %+v", g)
+	}
+	lines, code := ann.do("pause")
+	if code == "0" || len(lines) != 1 || lines[0] != sentence(olderZygoteSwitch) {
+		t.Errorf("pause: %s %q", code, lines)
+	}
+	if !strings.Contains(logs.String(), "PC\\ann asked to pause, and htc-zygote in the distribution is older") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+func TestOverviewGlance(t *testing.T) {
+	for _, c := range []struct {
+		json  string
+		state string
+		by    string
+	}{
+		{`{"enrolled":true,"status":{"owner_paused":true}}`, glance.Paused, glance.PausedByAdministrator},
+		{`{"enrolled":true,"screen_pause":-1,"status":{"owner_paused":true}}`, glance.Paused, glance.PausedByOther},
+		{`{"enrolled":false,"awaiting":{"host_id":"h1"}}`, glance.Waiting, ""},
+		{`{"enrolled":false}`, glance.NotConnected, ""},
+		{`{"enrolled":true,"revoked":true}`, glance.NotWorking, ""},
+		{`{"enrolled":true,"docker_problem":"no docker"}`, glance.NotWorking, ""},
+		{`{"enrolled":true}`, glance.Lending, ""},
+	} {
+		g, ok := overviewGlance([]string{"a warning", c.json})
+		if !ok || g.State != c.state || g.PausedBy != c.by || g.Reason == "" {
+			t.Errorf("%s: %+v", c.json, g)
+		}
+	}
+	if _, ok := overviewGlance([]string{"htc-zygote: the agent is not running"}); ok {
+		t.Error("read a glance from no status")
+	}
 }
 
 // An older link or htc-zygote cannot answer a glance, and the glance says

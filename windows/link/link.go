@@ -51,6 +51,8 @@ var Commands = map[string][]string{
 	"key":    {"htc-zygote", "key"},
 	"enroll": {"htc-zygote", "enroll"},
 	"glance": {"htc-zygote", "glance"},
+	// For the service's glance while htc-zygote is too old to have one.
+	"overview": {"htc-zygote", "status", "-json"},
 }
 
 // ScreenCommands are the commands that Windows may give for the person at

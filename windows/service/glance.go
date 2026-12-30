@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,20 +32,25 @@ func switchRefusal(c Client, s *wsl.Settings) string {
 
 // glanceFor is how the PC stands for c: htc-zygote's glance as c's account
 // sees it, or while htc-zygote cannot say, the service's own view, in which
-// lending cannot be paused or resumed.
+// lending cannot be paused or resumed. An htc-zygote too old to answer a
+// glance still tells how it stands, from its status.
 func (s *Service) glanceFor(ctx context.Context, c Client, settings *wsl.Settings) glance.Glance {
-	g, ok, trouble := s.sharedGlance(ctx)
+	sh := s.sharedGlance(ctx)
+	g := sh.g
 	news := ""
 	s.mu.Lock()
-	if ok {
+	if sh.ok {
 		last := g.For("")
-		s.lastGlance, s.glanceTrouble = &last, ""
-	} else {
-		if s.conn != nil && trouble != "" && trouble != s.glanceTrouble {
-			s.glanceTrouble, news = trouble, trouble
-		}
+		s.lastGlance = &last
+	}
+	if sh.ok && !sh.older {
+		s.glanceTrouble = ""
+	} else if s.conn != nil && sh.trouble != "" && sh.trouble != s.glanceTrouble {
+		s.glanceTrouble, news = sh.trouble, sh.trouble
+	}
+	if !sh.ok {
 		v := s.view()
-		v.silent = silence(trouble)
+		v.silent = silence(sh.trouble)
 		g = ownGlance(s.lastGlance, settings, v)
 	}
 	s.mu.Unlock()
@@ -52,45 +58,70 @@ func (s *Service) glanceFor(ctx context.Context, c Client, settings *wsl.Setting
 		s.logf("htc-zygote does not say how the PC stands: %s", news)
 	}
 	off := "lending cannot be paused or resumed until htc-zygote answers"
-	if ok {
+	switch {
+	case sh.older:
+		g.Note = strings.TrimSpace(g.Note + " " + sentence(silence(sh.trouble)))
+		off = switchRefusal(c, settings)
+		if off == "" && !c.Admin {
+			off = olderZygoteSwitch
+		}
+	case sh.ok:
 		who := ""
 		if wsl.ValidSID(c.SID) {
 			who = c.SID
 		}
 		g = g.For(who)
 		off = switchRefusal(c, settings)
+		if off == "" && !c.Admin {
+			off = s.linkRefusal()
+		}
 	}
 	g.SwitchOff = sentence(off)
 	return g
 }
 
-// glanceTime bounds one "htc-zygote glance".
-const glanceTime = 20 * time.Second
+// olderZygoteSwitch is why the person at the screen may not pause or resume
+// lending while htc-zygote is older than the service.
+const olderZygoteSwitch = "htc-zygote in the distribution is older than htc-wsl and cannot pause or resume lending for the person at the screen until it has updated itself; an administrator can"
+
+// linkRefusal says why nobody but an administrator may pause or resume
+// lending: until the service knows that the distribution's link is the
+// package's, which passes on who is at the screen. Else nothing.
+func (s *Service) linkRefusal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.linkCurrent {
+		return ""
+	}
+	return "the service has yet to update the distribution's htc-wsl-link, and until it has only an administrator may pause or resume lending"
+}
+
+// GlanceTime bounds one "htc-zygote glance" that the service asks.
+const GlanceTime = 20 * time.Second
 
 // sharedGlance is one glance from htc-zygote for everybody, root's, which
 // names the account at the screen that paused: at most one is asked at a
 // time, and an answer serves for Timing.Glance, until the link changes, or
-// until a pause or resume. It says whether htc-zygote answered, and if not
-// what went wrong.
-func (s *Service) sharedGlance(ctx context.Context) (glance.Glance, bool, string) {
+// until a pause or resume.
+func (s *Service) sharedGlance(ctx context.Context) sharedGlance {
 	for {
 		s.mu.Lock()
 		c, sh := s.conn, s.shared
 		fresh := sh.conn == c && sh.asked.After(s.glanceStale)
 		if c != nil && fresh && sh.refresh == nil && time.Since(sh.asked) < s.Timing.Glance {
 			s.mu.Unlock()
-			return sh.g, sh.ok, sh.trouble
+			return sh
 		}
 		if c == nil {
 			s.mu.Unlock()
-			return glance.Glance{}, false, ""
+			return sharedGlance{}
 		}
 		if wait := sh.refresh; wait != nil {
 			s.mu.Unlock()
 			select {
 			case <-wait:
 			case <-ctx.Done():
-				return glance.Glance{}, false, ""
+				return sharedGlance{}
 			}
 			// The answer that it waited for serves, unless it is out of
 			// date already.
@@ -99,7 +130,7 @@ func (s *Service) sharedGlance(ctx context.Context) (glance.Glance, bool, string
 			fresh = sh.conn == c && sh.asked.After(s.glanceStale)
 			s.mu.Unlock()
 			if fresh {
-				return sh.g, sh.ok, sh.trouble
+				return sh
 			}
 			continue
 		}
@@ -108,28 +139,43 @@ func (s *Service) sharedGlance(ctx context.Context) (glance.Glance, bool, string
 		s.mu.Unlock()
 
 		// The client that asks may hang up; the others wait for the answer.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), glanceTime)
-		var lines []string
-		code, err := s.commandAs(rctx, Glance, "", func(l string) { lines = append(lines, l) })
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), GlanceTime)
+		got := s.askGlance(rctx)
 		cancel()
-		g, ok := parseGlance(lines)
-		ok = ok && err == nil && code == 0
-		trouble := ""
-		if !ok {
-			trouble = strings.Join(lines, "; ")
-			if err != nil {
-				trouble = err.Error()
-			}
-			if trouble == "" {
-				trouble = "exit " + strconv.Itoa(code)
-			}
-		}
+		got.conn, got.asked = c, asked
 		s.mu.Lock()
-		s.shared = sharedGlance{conn: c, asked: asked, g: g, ok: ok, trouble: trouble}
+		s.shared = got
 		close(done)
 		s.mu.Unlock()
-		return g, ok, trouble
+		return got
 	}
+}
+
+// askGlance asks htc-zygote for its glance, or if it is too old to have
+// one, for its status.
+func (s *Service) askGlance(ctx context.Context) sharedGlance {
+	var lines []string
+	code, err := s.commandAs(ctx, Glance, "", func(l string) { lines = append(lines, l) })
+	g, ok := parseGlance(lines)
+	if ok && err == nil && code == 0 {
+		return sharedGlance{g: g, ok: true}
+	}
+	trouble := strings.Join(lines, "; ")
+	if err != nil {
+		trouble = err.Error()
+	}
+	if trouble == "" {
+		trouble = "exit " + strconv.Itoa(code)
+	}
+	if !strings.Contains(trouble, olderZygote) {
+		return sharedGlance{trouble: trouble}
+	}
+	lines = nil
+	code, err = s.commandAs(ctx, Overview, "", func(l string) { lines = append(lines, l) })
+	if g, ok := overviewGlance(lines); ok && err == nil && code == 0 {
+		return sharedGlance{g: g, ok: true, older: true, trouble: trouble}
+	}
+	return sharedGlance{trouble: trouble}
 }
 
 // sharedGlance is htc-zygote's last glance for everybody.
@@ -138,7 +184,8 @@ type sharedGlance struct {
 	asked   time.Time // when it was asked
 	g       glance.Glance
 	ok      bool
-	trouble string        // why htc-zygote did not answer
+	older   bool          // htc-zygote is too old for a glance, and g is from its status
+	trouble string        // why htc-zygote did not answer a glance
 	refresh chan struct{} // closed when the glance that is being asked has its answer
 }
 
@@ -157,10 +204,106 @@ func silence(trouble string) string {
 	switch {
 	case strings.Contains(trouble, "no such command: "+Glance):
 		return "the distribution's htc-wsl-link is older than htc-wsl and cannot say how the PC stands; the service replaces it the next time it starts the distribution's link"
-	case strings.Contains(trouble, `there is no command "`+Glance+`"`):
+	case strings.Contains(trouble, olderZygote):
 		return "htc-zygote in the distribution is older than htc-wsl and cannot say how the PC stands; it answers once it has updated itself"
 	}
 	return ""
+}
+
+// olderZygote is what an htc-zygote that has no glance says when asked for
+// one.
+const olderZygote = `there is no command "` + Glance + `"`
+
+// Overview is the link's command for "htc-zygote status -json", which an
+// htc-zygote too old for a glance answers.
+const Overview = "overview"
+
+// overview is what overviewGlance reads of "htc-zygote status -json".
+type overview struct {
+	Service           string `json:"service"`
+	ServiceProblem    string `json:"service_problem"`
+	Enrolled          bool   `json:"enrolled"`
+	Revoked           bool   `json:"revoked"`
+	EnrolledElsewhere string `json:"enrolled_elsewhere"`
+	ScreenPause       int    `json:"screen_pause"`
+	Awaiting          *struct {
+		Ended string `json:"ended"`
+	} `json:"awaiting"`
+	WaitsAt       string `json:"waits_at"`
+	HostID        string `json:"host_id"`
+	DockerProblem string `json:"docker_problem"`
+	Idle          string `json:"idle"`
+	Status        struct {
+		OwnerPaused bool `json:"owner_paused"`
+	} `json:"status"`
+	Activity *struct {
+		State string `json:"state"`
+		Why   string `json:"why"`
+	} `json:"activity"`
+}
+
+// overviewGlance is how the machine stands from what "htc-zygote status
+// -json" printed, as htc-zygote's own glance would say for root, without
+// the account at the screen that paused.
+func overviewGlance(lines []string) (glance.Glance, bool) {
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "{") })
+	if start < 0 {
+		return glance.Glance{}, false
+	}
+	var o overview
+	if err := json.Unmarshal([]byte(strings.Join(lines[start:], "\n")), &o); err != nil {
+		return glance.Glance{}, false
+	}
+	g := glance.Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere, WaitsAt: o.WaitsAt}
+	if g.Connected && o.HostID != "" && strings.HasPrefix(o.Service, "https://") {
+		g.MachinePage = strings.TrimRight(o.Service, "/") + "/machines/" + o.HostID
+	}
+	set := func(state, reason string) { g.State, g.Reason = state, reason }
+	act := o.Activity
+	switch {
+	case o.Revoked:
+		set(glance.NotWorking, "the fleet has removed this machine")
+	case o.EnrolledElsewhere != "":
+		set(glance.NotConnected, "checking that the fleet knows this machine")
+	case !o.Enrolled && o.Awaiting != nil && o.Awaiting.Ended == "refused":
+		set(glance.NotConnected, "staff turned this machine down")
+	case !o.Enrolled && o.Awaiting != nil && o.Awaiting.Ended == "lapsed":
+		set(glance.NotConnected, "staff did not approve this machine in time")
+	case !o.Enrolled && o.Awaiting != nil:
+		set(glance.Waiting, "waiting for staff to approve this machine")
+	case !o.Enrolled:
+		set(glance.NotConnected, "this machine is not connected to a fleet")
+	case o.Status.OwnerPaused:
+		g.PausedBy = glance.PausedByOther
+		if o.ScreenPause == 0 {
+			g.PausedBy = glance.PausedByAdministrator
+		}
+		set(glance.Paused, glance.PausedReasons[g.PausedBy])
+	case o.DockerProblem != "":
+		set(glance.NotWorking, "the programs that run jobs cannot be started")
+	case o.Idle != "":
+		set(glance.NotWorking, o.Idle)
+	case act == nil:
+		set(glance.Lending, "starting")
+	case act.State == "problem":
+		set(glance.NotWorking, act.Why)
+	case act.State == "paused":
+		set(glance.Paused, act.Why)
+	case act.State == "working":
+		set(glance.Lending, "running jobs for others")
+	case act.State == "ready":
+		set(glance.Lending, "ready for jobs")
+	default:
+		set(glance.Lending, act.Why)
+	}
+	if g.Reason == "" {
+		g.Reason = map[string]string{glance.Lending: "lending", glance.Paused: "paused", glance.NotWorking: "not working"}[g.State]
+	}
+	g.Reason = sentence(g.Reason)
+	if g.Connected && o.ServiceProblem != "" {
+		g.Note = sentence("the fleet cannot be reached at the moment")
+	}
+	return g, g.State != ""
 }
 
 // parseGlance reads htc-zygote's Glance from what "htc-zygote glance"
