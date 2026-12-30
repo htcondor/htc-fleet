@@ -50,7 +50,15 @@ var Commands = map[string][]string{
 	"status": {"htc-zygote", "status"},
 	"key":    {"htc-zygote", "key"},
 	"enroll": {"htc-zygote", "enroll"},
+	"glance": {"htc-zygote", "glance"},
+	// For the service's glance while htc-zygote is too old to have one.
+	"overview": {"htc-zygote", "status", "-json"},
 }
+
+// ScreenCommands are the commands that Windows may give for the person at
+// the screen, whose Windows account it names by its SID in Screen: the link
+// passes it to htc-zygote as -screen.
+var ScreenCommands = []string{"glance", "pause", "resume"}
 
 // reloadZygote makes htc-zygote read its settings again.
 var reloadZygote = []string{"systemctl", "reload-or-restart", "htc-zygote.service"}
@@ -176,6 +184,14 @@ func (l *Link) handle(ctx context.Context, r *wsl.Report, commands *sync.WaitGro
 		if !ok {
 			l.send(wsl.NewReport(wsl.KindResult).Set("Id", id).Set("Exit", "127").Set("Line", "no such command: "+name))
 			return nil
+		}
+		if screen, ok := r.Get("Screen"); ok {
+			if !slices.Contains(ScreenCommands, name) || !wsl.ValidSID(screen) {
+				l.send(wsl.NewReport(wsl.KindResult).Set("Id", id).Set("Exit", "2").
+					Set("Line", fmt.Sprintf("%s takes no account at the screen named %q", name, screen)))
+				return nil
+			}
+			args = append(slices.Clip(args), "-screen", screen)
 		}
 		ctx, stop := context.WithCancel(ctx)
 		l.mu.Lock()

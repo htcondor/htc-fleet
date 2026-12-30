@@ -3,11 +3,13 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,8 +29,12 @@ const (
 type Client struct {
 	Session uint32
 	User    string
-	Admin   bool // a member of the administrators, elevated
-	System  bool // LocalSystem: the installer
+	SID     string // the account's
+	Admin   bool   // a member of the administrators, elevated
+	System  bool   // LocalSystem: the installer
+	// Console is whether the client runs in the session at the PC's screen:
+	// Windows' active console session.
+	Console bool
 }
 
 // Uninstall is the installer's command, before it stops the service: the
@@ -40,17 +46,23 @@ const Uninstall = "uninstall"
 // starts it again.
 const Restart = "restart"
 
+// Glance is the command that answers how the PC stands for the person who
+// asks, as JSON on one line: the tray icon asks it.
+const Glance = "glance"
+
 // Controls are the commands that people may give, and whether only
 // administrators may.
-var Controls = []string{"status", "pause", "resume", "enroll", "key", "logs", Restart}
+var Controls = []string{"status", "pause", "resume", "enroll", "key", "logs", Restart, Glance}
 
-// Allowed says whether a client may give a command.
+// Allowed says whether a client may give a command. Administrators pause
+// and resume as root does; anybody else only at the PC's screen, as the
+// person there, while the settings let them.
 func Allowed(command string, c Client, s *wsl.Settings) bool {
 	switch command {
-	case "status":
+	case "status", Glance:
 		return true
 	case "pause", "resume":
-		return c.Admin || s != nil && s.UsersMayPause
+		return switchRefusal(c, s) == ""
 	case "enroll", "key", "logs", Restart:
 		return c.Admin
 	case Uninstall:
@@ -127,7 +139,7 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 		}
 		switch name {
 		case "pause", "resume":
-			line("only administrators may " + name + " lending on this PC")
+			line(switchRefusal(c, settings))
 		case Restart:
 			line("only administrators may restart the distribution: run htc-wsl restart in a terminal started with Run as administrator")
 		default:
@@ -135,7 +147,28 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 		}
 		return 2
 	}
+	screen := ""
 	switch name {
+	case Glance:
+		g := s.glanceFor(ctx, c, settings)
+		text, err := json.Marshal(g)
+		if err != nil {
+			line(err.Error())
+			return 1
+		}
+		line(string(text))
+		return 0
+	case "pause", "resume":
+		if !c.Admin {
+			// As the person at the screen, whose pause is their own, which
+			// only the package's link passes on.
+			if refusal := s.linkRefusal(); refusal != "" {
+				s.logf("%s asked to %s, and %s", who(c), name, refusal)
+				line(sentence(refusal))
+				return 2
+			}
+			screen = c.SID
+		}
 	case Uninstall:
 		s.logf("%s asked to remove the distribution, to uninstall", who(c))
 		return s.uninstall(ctx, line)
@@ -175,13 +208,35 @@ func (s *Service) control(ctx context.Context, r *wsl.Report, c Client, line fun
 		s.logf("%s asked to %s", who(c), name)
 	}
 	// What htc-zygote tells people to run goes through htc-wsl here.
-	code, err := s.command(ctx, name, func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) })
+	out := func(l string) { line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl ")) }
+	var held []string
+	if screen != "" {
+		// Held until it is known whether htc-zygote took the screen.
+		out = func(l string) { held = append(held, l) }
+	}
+	code, err := s.commandAs(ctx, name, screen, out)
+	if name == "pause" || name == "resume" {
+		s.glanceOutdated()
+	}
+	if screen != "" {
+		if code != 0 && slices.ContainsFunc(held, func(l string) bool { return strings.Contains(l, noScreenFlag) }) {
+			s.logf("%s asked to %s, and %s", who(c), name, olderZygoteSwitch)
+			line(sentence(olderZygoteSwitch))
+			return code
+		}
+		for _, l := range held {
+			line(strings.ReplaceAll(l, "sudo htc-zygote ", "htc-wsl "))
+		}
+	}
 	if err != nil {
 		line(err.Error())
 		return 1
 	}
 	return code
 }
+
+// noScreenFlag is what an htc-zygote older than -screen says of it.
+const noScreenFlag = "flag provided but not defined: -screen"
 
 // RestartHelp is the help of "htc-wsl restart".
 const RestartHelp = `usage: htc-wsl restart [-vm] [-force]

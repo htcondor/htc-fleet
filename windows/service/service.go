@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/htcondor/htc-fleet/internal/glance"
 	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
@@ -62,6 +63,10 @@ type Platform interface {
 	// Unregister has htc-zygote leave the fleet, and removes the
 	// distribution and stops WSL's virtual machine. The link does not run.
 	Unregister(ctx context.Context, line func(string)) error
+	// UpgradeLink installs the package's link in the distribution, if the
+	// distribution has another, and says whether it did. The link does not
+	// run; the distribution keeps running.
+	UpgradeLink(ctx context.Context) (bool, error)
 }
 
 // Timing of the service. Tests shorten it.
@@ -75,13 +80,16 @@ type Timing struct {
 	DistressAt  time.Duration // how long the link must be down before fleetd hears of it
 	DistressGap time.Duration // the least time between two reports to fleetd
 	Busy        time.Duration // how long a restart waits for Run before saying that it is busy
+	Glance      time.Duration // how long htc-zygote's glance answers everybody before it is asked again
+	LinkRetry   time.Duration // how long after a failed check of the distribution's link it is checked again
 }
 
 // DefaultTiming is the service's.
 var DefaultTiming = Timing{
 	Report: 5 * time.Second, Reload: 30 * time.Second,
 	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute, Silent: 5 * time.Minute,
-	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second,
+	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second, Glance: 3 * time.Second,
+	LinkRetry: 10 * time.Minute,
 }
 
 // Service is the htc-wsl service.
@@ -113,6 +121,13 @@ type Service struct {
 	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
+
+	lastGlance    *glance.Glance // what htc-zygote last said for a glance
+	glanceTrouble string         // why htc-zygote last could not say, as logged
+	shared        sharedGlance   // htc-zygote's last glance, for everybody
+	glanceStale   time.Time      // a glance asked before this is out of date: a pause or resume came after
+	linkCurrent   bool           // the distribution's link is known to be the package's
+	linkRetry     time.Time      // when a failed check of the link may be made again
 
 	leave   chan leaveRequest   // Uninstall, to Run
 	leaving *leaveRequest       // what ended the link; Run's alone
@@ -434,11 +449,81 @@ func (s *Service) setStep(step string) {
 	s.mu.Unlock()
 }
 
+// linkUpgradeTime bounds the check, and the copy, of the distribution's
+// link.
+const linkUpgradeTime = 2 * time.Minute
+
+// upgradeLink has the distribution's link be the package's, before the link
+// starts: a newer package keeps the distribution, which has the link of the
+// package that imported it. Once that is known it is not checked again
+// until the service starts again, as it does for a new package. What fails
+// is logged, and the link that is there runs; the check is not made again
+// for Timing.LinkRetry. An Uninstall or a restart that comes meanwhile
+// stops the check, and upgradeLink returns errLeaving or errRestarted.
+func (s *Service) upgradeLink(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		current, retry := s.linkCurrent, s.linkRetry
+		s.mu.Unlock()
+		if current || time.Now().Before(retry) {
+			return nil
+		}
+		s.setStep("checking the distribution's htc-wsl-link")
+		uctx, cancel := context.WithTimeout(ctx, linkUpgradeTime)
+		type result struct {
+			replaced bool
+			err      error
+		}
+		done := make(chan result, 1)
+		go func() {
+			replaced, err := s.P.UpgradeLink(uctx)
+			done <- result{replaced, err}
+		}()
+		var res result
+		select {
+		case res = <-done:
+			cancel()
+		case req := <-s.leave:
+			cancel()
+			<-done
+			s.leaving = &req
+			return errLeaving
+		case req := <-s.restart:
+			cancel()
+			<-done
+			if s.forceRestart(ctx, req, nil, nil) {
+				return errRestarted
+			}
+			continue // refused: check again
+		}
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case res.err != nil:
+			s.logf("keeping the distribution's htc-wsl-link, which may be older than htc-wsl: %v; it is checked again in %v",
+				res.err, s.Timing.LinkRetry)
+			s.mu.Lock()
+			s.linkRetry = time.Now().Add(s.Timing.LinkRetry)
+			s.mu.Unlock()
+			return nil
+		case res.replaced:
+			s.logf("replaced the distribution's htc-wsl-link with the package's")
+		}
+		s.mu.Lock()
+		s.linkCurrent = true
+		s.mu.Unlock()
+		return nil
+	}
+}
+
 // runLink runs the link once, until it ends.
 func (s *Service) runLink(ctx context.Context) (err error) {
 	s.setStep("reading the settings and checking the distribution")
 	settings, files, err := s.load(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.upgradeLink(ctx); err != nil {
 		return err
 	}
 	s.setStep("starting the distribution")
@@ -797,12 +882,23 @@ func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) 
 
 // command has the link run a command, and passes on each line it prints.
 func (s *Service) command(ctx context.Context, name string, line func(string)) (int, error) {
+	return s.commandAs(ctx, name, "", line)
+}
+
+// commandAs is command for the person at the screen whose Windows account
+// has the SID screen, if it is not empty: one of link.ScreenCommands.
+func (s *Service) commandAs(ctx context.Context, name, screen string, line func(string)) (int, error) {
 	w := &waiter{lines: make(chan string, 256), exit: make(chan int, 1)}
 	s.mu.Lock()
 	c := s.conn
 	if c == nil {
 		s.mu.Unlock()
 		return 0, errors.New("the distribution is not running")
+	}
+	if screen != "" && !s.linkCurrent {
+		// An older link would run the command as root.
+		s.mu.Unlock()
+		return 0, errors.New("the distribution's htc-wsl-link may be older than htc-wsl, and cannot be given the person at the screen")
 	}
 	s.nextID++
 	id := strconv.Itoa(s.nextID)
@@ -813,7 +909,11 @@ func (s *Service) command(ctx context.Context, name string, line func(string)) (
 		delete(s.waiters, id)
 		s.mu.Unlock()
 	}
-	if err := c.send(wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Command", name)); err != nil {
+	r := wsl.NewReport(wsl.KindCommand).Set("Id", id).Set("Command", name)
+	if screen != "" {
+		r.Set("Screen", screen)
+	}
+	if err := c.send(r); err != nil {
 		forget()
 		return 0, err
 	}

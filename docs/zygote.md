@@ -259,7 +259,7 @@ Always: this cannot be turned off. The events are:
 | `agent.restarted` | The agent ended to start again, with why: its engine was stuck, or staff asked |
 | `agent.goroutines` | Staff asked for the stacks of the agent's goroutines, which went into its log |
 | `config.changed`, `config.refused` | The knobs of the settings that changed, such as `ZYGOTE_ALLOW_GPUS`, not their values |
-| `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known |
+| `owner.paused`, `owner.resumed` | With the user ID of the person who signed in or called `sudo`, if known, or the SID of the Windows account at the screen |
 | `instructions.received` | Release and update by digest, and the names of changed values |
 | `release.accepted`, `.refused`, `.switched`, `.proven`, `.rolled_back` | |
 | `update.installed`, `.proven`, `.refused`, `.rolled_back` | Updates of `htc-zygote` |
@@ -760,6 +760,14 @@ that user records it. A resume there lifts only a pause made there, by any
 user at the screen; a pause made with `sudo htc-zygote pause` stays until
 `sudo htc-zygote resume`, which also tries a failed release again. The status
 says who paused.
+
+On a Windows PC the htc-wsl service speaks for the person at the screen, whom
+it names by their Windows account's SID: `htc-zygote pause -screen SID` and
+`resume -screen SID` are a pause and resume there, and the trail records them
+as `screen:SID`. `htc-zygote glance -screen SID` prints the status that the
+console socket gives that account, as JSON. `htc-zygote glance` prints root's,
+which names the account that paused at the screen in `screen_pauser`; the
+service asks for it once for everybody.
 
 `htc-zygote connect -service URL -for UID`, as root, changes nothing if the
 Mac is connected to another fleet, by the agent's word or, if it does not

@@ -766,7 +766,7 @@ func (a *Agent) whenUpdated() <-chan struct{} {
 func (a *Agent) setPaused(paused bool, who string) error {
 	a.trail.owner(paused, who)
 	err := a.store.update(func(s *State) {
-		s.Paused, s.ScreenPause = paused, 0
+		s.Paused, s.ScreenPause, s.ScreenPauser = paused, 0, ""
 		if !paused {
 			s.Failed = nil // worth another try
 		}
@@ -780,11 +780,14 @@ func (a *Agent) setPaused(paused bool, who string) error {
 // errPausedByRoot answers a resume from the screen of a pause that root made.
 var errPausedByRoot = errors.New("an administrator paused this machine, and only an administrator can resume it")
 
-// pauseFromScreen is the switch of uid, the user at the screen. A pause
-// made by root stays root's. A resume lifts only a pause made at the screen,
-// by whichever user, and leaves a release that was given up on as it is.
-// The switch changes only if the components can be told of it.
-func (a *Agent) pauseFromScreen(paused bool, uid int) error {
+// pauseFromScreen is the switch of uid, the user at the screen.
+func (a *Agent) pauseFromScreen(paused bool, uid int) error { return a.pauseAt(paused, atUID(uid)) }
+
+// pauseAt is the switch of who is at the screen. A pause made by root stays
+// root's. A resume lifts only a pause made at the screen, by whichever user,
+// and leaves a release that was given up on as it is. The switch changes
+// only if the components can be told of it.
+func (a *Agent) pauseAt(paused bool, who screen) error {
 	refused, changed := false, false
 	var told error
 	err := a.store.update(func(s *State) {
@@ -800,9 +803,9 @@ func (a *Agent) pauseFromScreen(paused bool, uid int) error {
 		}
 		changed = true
 		if paused {
-			s.Paused, s.ScreenPause = true, uid
+			s.Paused, s.ScreenPause, s.ScreenPauser = true, who.uid, who.name
 		} else {
-			s.Paused, s.ScreenPause = false, 0
+			s.Paused, s.ScreenPause, s.ScreenPauser = false, 0, ""
 		}
 	})
 	switch {
@@ -813,9 +816,13 @@ func (a *Agent) pauseFromScreen(paused bool, uid int) error {
 	case !changed:
 		return err
 	}
-	a.trail.owner(paused, "uid:"+strconv.Itoa(uid))
+	actor := "uid:" + strconv.Itoa(who.uid)
+	if who.name != "" {
+		actor = "screen:" + who.name
+	}
+	a.trail.owner(paused, actor)
 	a.engine.wake()
-	a.log.Info("the user at the screen changed the switch", "paused", paused, "uid", uid)
+	a.log.Info("the user at the screen changed the switch", "paused", paused, "who", actor)
 	return err
 }
 
@@ -1062,7 +1069,7 @@ func PauseStopped(ctx context.Context, cfg *Config, who string) error {
 	if err != nil {
 		return err
 	}
-	if err := st.update(func(s *State) { s.Paused, s.ScreenPause = true, 0 }); err != nil {
+	if err := st.update(func(s *State) { s.Paused, s.ScreenPause, s.ScreenPauser = true, 0, "" }); err != nil {
 		return fmt.Errorf("could not save the pause: %w", err)
 	}
 	// Without a trail the owner can still pause.

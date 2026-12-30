@@ -293,7 +293,7 @@ func TestGlance(t *testing.T) {
 			"The machine has not passed its self-test.", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			g := glance(&c.o, 501)
+			g := glanceOf(&c.o, atUID(501))
 			if g.State != c.state || g.Reason != c.reason || g.Connected != c.connected {
 				t.Errorf("%+v", g)
 			}
@@ -307,7 +307,7 @@ func TestGlance(t *testing.T) {
 		})
 	}
 	o := with(func(o *Overview) { o.ServiceProblem = "connection refused" })
-	if g := glance(&o, 501); g.Note != "The fleet cannot be reached at the moment." || g.State != GlanceLending {
+	if g := glanceOf(&o, atUID(501)); g.Note != "The fleet cannot be reached at the moment." || g.State != GlanceLending {
 		t.Errorf("%+v", g)
 	}
 }
@@ -479,6 +479,110 @@ func TestScreenPause(t *testing.T) {
 		root("/resume")
 		if s := paused(); s.Failed != nil {
 			t.Errorf("root's resume kept %+v", s.Failed)
+		}
+	})
+}
+
+func TestPausedBy(t *testing.T) {
+	const ann, bob = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+	for _, c := range []struct {
+		pause  int
+		pauser string
+		who    screen
+		want   string
+	}{
+		{0, "", atUID(501), PausedByAdministrator},
+		{0, "", named(ann), PausedByAdministrator},
+		{501, "", atUID(501), PausedByYou},
+		{501, "", atUID(502), PausedByOther},
+		{501, "", named(ann), PausedByOther},
+		{-1, ann, named(ann), PausedByYou},
+		{-1, ann, named(bob), PausedByOther},
+		{-1, ann, atUID(501), PausedByOther},
+		// An older version dropped the name.
+		{-1, "", named(ann), PausedByOther},
+		{-1, "", atUID(0), PausedByOther},
+	} {
+		if got := pausedBy(c.pause, c.pauser, c.who); got != c.want {
+			t.Errorf("pausedBy(%d, %q, %+v) = %q, want %q", c.pause, c.pauser, c.who, got, c.want)
+		}
+	}
+}
+
+// Root speaks for a Windows account at the screen, which htc-wsl names: the
+// account's pause is its own, and is lifted as one made at the screen.
+func TestScreenPauseNamed(t *testing.T) {
+	const ann, bob = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+	inWorld(t, func(t *testing.T, w *world) {
+		w.want(sample("1"))
+		w.start(0)
+		w.until("version 1", 5*time.Minute, func() bool { return w.runs("ep", "1") })
+		root := func(method, path string) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			w.agent.Control(func() {}).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+			return rec
+		}
+		paused := func() State { return w.agent.store.get() }
+		glanceAs := func(name string) Glance {
+			w.until("the engine has the switch", 5*time.Minute, func() bool {
+				return w.agent.overview().Status.OwnerPaused == paused().Paused
+			})
+			rec := root(http.MethodGet, "/glance?screen="+name)
+			var g Glance
+			if err := json.NewDecoder(rec.Body).Decode(&g); rec.Code != http.StatusOK || err != nil {
+				t.Fatalf("glance: %d %v", rec.Code, err)
+			}
+			return g
+		}
+
+		if rec := root(http.MethodPost, "/pause?screen="+ann); rec.Code != http.StatusNoContent {
+			t.Fatalf("pause: %d %s", rec.Code, rec.Body)
+		}
+		if s := paused(); !s.Paused || s.ScreenPause != -1 || s.ScreenPauser != ann {
+			t.Errorf("%+v", s)
+		}
+		if g := glanceAs(ann); g.PausedBy != PausedByYou || g.Reason != "Paused by you." {
+			t.Errorf("%+v", g)
+		}
+		if g := glanceAs(bob); g.PausedBy != PausedByOther || g.ScreenPauser != "" {
+			t.Errorf("%+v", g)
+		}
+		// Root's own glance names the account, for the htc-wsl service.
+		if g := glanceAs(""); g.PausedBy != PausedByOther || g.ScreenPauser != ann {
+			t.Errorf("root's glance: %+v", g)
+		} else if mine, other := g.For(ann), g.For(bob); mine != glanceAs(ann) || other != glanceAs(bob) {
+			t.Errorf("For: %+v, %+v", mine, other)
+		}
+		if g := w.agent.glanceFor(501); g.PausedBy != PausedByOther {
+			t.Errorf("a Mac user: %+v", g)
+		}
+		if rec := root(http.MethodPost, "/resume?screen="+bob); rec.Code != http.StatusNoContent || paused().Paused {
+			t.Errorf("another account did not resume: %d %+v", rec.Code, paused())
+		}
+		if s := paused(); s.ScreenPauser != "" || s.ScreenPause != 0 {
+			t.Errorf("after the resume: %+v", s)
+		}
+
+		// Root's pause stays root's.
+		root(http.MethodPost, "/pause?by=uid:0")
+		if rec := root(http.MethodPost, "/resume?screen="+ann); rec.Code != http.StatusForbidden || !paused().Paused {
+			t.Errorf("resumed root's pause: %d", rec.Code)
+		}
+		if g := glanceAs(ann); g.PausedBy != PausedByAdministrator {
+			t.Errorf("%+v", g)
+		}
+		if g := glanceAs(""); g.PausedBy != PausedByAdministrator || g.ScreenPauser != "" {
+			t.Errorf("root's glance: %+v", g)
+		}
+		root(http.MethodPost, "/resume?by=uid:0")
+
+		for _, bad := range []string{"a%20b", "S-1-5%0A", strings.Repeat("1", maxScreenName+1)} {
+			if rec := root(http.MethodPost, "/pause?screen="+bad); rec.Code != http.StatusBadRequest || paused().Paused {
+				t.Errorf("screen=%s: %d", bad, rec.Code)
+			}
+			if rec := root(http.MethodGet, "/glance?screen="+bad); rec.Code != http.StatusBadRequest {
+				t.Errorf("glance screen=%s: %d", bad, rec.Code)
+			}
 		}
 	})
 }

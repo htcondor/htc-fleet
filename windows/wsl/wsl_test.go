@@ -411,3 +411,24 @@ func TestInstallConf(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+func TestValidSID(t *testing.T) {
+	for s, want := range map[string]bool{
+		"S-1-5-18": true,
+		"S-1-5-21-1004336348-1177238915-682003330-1001": true,
+		"":                                       false,
+		"S-1-":                                   false,
+		"S-1-5-":                                 false,
+		"S-1-5--18":                              false,
+		"s-1-5-18":                               false,
+		"S-1-5-18\t":                             false,
+		"-screen":                                false,
+		"S-1-5-1a":                               false,
+		"S-1-" + strings.Repeat("1-", 100) + "1": false,
+		"S-1-123456789012345678901":              false,
+	} {
+		if got := ValidSID(s); got != want {
+			t.Errorf("ValidSID(%q) = %v", s, got)
+		}
+	}
+}

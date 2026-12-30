@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/htcondor/htc-fleet/api"
+	"github.com/htcondor/htc-fleet/internal/glance"
 )
 
 // ConsoleSocket is where the person at the screen asks how the machine is,
@@ -206,58 +207,52 @@ func consoleHandler(a consoleAgent, consoleUser func() (int, error)) http.Handle
 
 // The states of a Glance.
 const (
-	GlanceLending      = "lending"
-	GlancePaused       = "paused"
-	GlanceNotWorking   = "not-working"
-	GlanceNotConnected = "not-connected"
-	GlanceWaiting      = "waiting" // for staff to approve the machine
+	GlanceLending      = glance.Lending
+	GlancePaused       = glance.Paused
+	GlanceNotWorking   = glance.NotWorking
+	GlanceNotConnected = glance.NotConnected
+	GlanceWaiting      = glance.Waiting
 )
 
 // Glance is how the machine stands, in a few plain words, for the person at
 // the screen.
-type Glance struct {
-	Service     string `json:"service,omitempty"`
-	Connected   bool   `json:"connected"`
-	State       string `json:"state"`
-	Reason      string `json:"reason"`
-	Note        string `json:"note,omitempty"` // something wrong that does not stop the work
-	MachinePage string `json:"machine_page,omitempty"`
-	// EnrolledElsewhere is the service that the machine is connected to
-	// while Service has yet to say that it knows the machine.
-	EnrolledElsewhere string `json:"enrolled_elsewhere,omitempty"`
-	// WaitsAt is the service whose staff the machine waits for, if it
-	// waits.
-	WaitsAt string `json:"waits_at,omitempty"`
-	// PausedBy says who made the owner's pause, if there is one:
-	// PausedByYou, PausedByOther or PausedByAdministrator.
-	PausedBy string `json:"paused_by,omitempty"`
-	// Connecting is the enrollment that root started for this user, if
-	// there is one.
-	Connecting *Connecting `json:"connecting,omitempty"`
-}
+type Glance = glance.Glance
 
 // Who made the owner's pause, as a Glance says.
 const (
-	PausedByYou           = "you"
-	PausedByOther         = "another-user" // at the screen
-	PausedByAdministrator = "administrator"
+	PausedByYou           = glance.PausedByYou
+	PausedByOther         = glance.PausedByOther
+	PausedByAdministrator = glance.PausedByAdministrator
 )
 
 // Connecting is where an enrollment that runs on its own stands.
-type Connecting struct {
-	Code    string    `json:"code,omitempty"`
-	Link    string    `json:"link,omitempty"` // where to enter the code
-	Expires time.Time `json:"expires,omitzero"`
-	// AcceptedBy is set once the owner accepted the machine and staff have
-	// to approve it.
-	AcceptedBy string `json:"accepted_by,omitempty"`
-	Note       string `json:"note,omitempty"`
-	Failed     string `json:"failed,omitempty"`
-	Done       bool   `json:"done,omitempty"`
+type Connecting = glance.Connecting
+
+// screen is who is at the screen: a user of this system, or on a Windows PC
+// an account that root names for the htc-wsl service, by its SID.
+type screen struct {
+	uid  int    // -1 for a named account
+	name string // empty for a user of this system
 }
 
-// glance makes an Overview plain, for uid at the screen.
-func glance(o *Overview, uid int) Glance {
+// atUID is the user of this system with uid at the screen.
+func atUID(uid int) screen { return screen{uid: uid} }
+
+// named is the account that root names at the screen.
+func named(name string) screen { return screen{uid: -1, name: name} }
+
+// rootGlance is root's glance, without an account of its own: it names the
+// account at the screen that paused, if root named one.
+func rootGlance(o *Overview) Glance {
+	g := glanceOf(o, atUID(0))
+	if g.PausedBy == PausedByOther {
+		g.ScreenPauser = o.ScreenPauser
+	}
+	return g
+}
+
+// glanceOf makes an Overview plain, for who is at the screen.
+func glanceOf(o *Overview, who screen) Glance {
 	g := Glance{Service: o.Service, Connected: o.Enrolled && !o.Revoked, EnrolledElsewhere: o.EnrolledElsewhere, WaitsAt: o.WaitsAt}
 	if g.Connected && o.HostID != "" && strings.HasPrefix(o.Service, "https://") {
 		g.MachinePage = strings.TrimRight(o.Service, "/") + "/machines/" + o.HostID
@@ -278,9 +273,8 @@ func glance(o *Overview, uid int) Glance {
 	case !o.Enrolled:
 		set(GlanceNotConnected, "this machine is not connected to a fleet")
 	case o.Status.OwnerPaused:
-		g.PausedBy = pausedBy(o.ScreenPause, uid)
-		set(GlancePaused, map[string]string{PausedByAdministrator: "paused by an administrator", PausedByYou: "paused by you",
-			PausedByOther: "paused by another user of this machine"}[g.PausedBy])
+		g.PausedBy = pausedBy(o.ScreenPause, o.ScreenPauser, who)
+		set(GlancePaused, glance.PausedReasons[g.PausedBy])
 	case o.DockerProblem != "":
 		set(GlanceNotWorking, "the programs that run jobs cannot be started")
 	case o.Idle != "":
@@ -307,13 +301,14 @@ func glance(o *Overview, uid int) Glance {
 	return g
 }
 
-// pausedBy says who made the owner's pause for uid at the screen: root if
-// screenPause is zero, or the user at the screen who made it.
-func pausedBy(screenPause, uid int) string {
-	switch screenPause {
-	case 0:
+// pausedBy says who made the owner's pause for who is at the screen: root
+// if screenPause is zero, or else the user at the screen with that uid, or
+// the account named screenPauser.
+func pausedBy(screenPause int, screenPauser string, who screen) string {
+	switch {
+	case screenPause == 0:
 		return PausedByAdministrator
-	case uid:
+	case screenPauser != "" && screenPauser == who.name, screenPauser == "" && who.name == "" && screenPause == who.uid:
 		return PausedByYou
 	}
 	return PausedByOther
@@ -471,7 +466,7 @@ func (c *connecting) view() *Connecting {
 // glanceFor is the Glance that uid sees.
 func (a *Agent) glanceFor(uid int) Glance {
 	o := a.overview()
-	g := glance(&o, uid)
+	g := glanceOf(&o, atUID(uid))
 	a.mu.Lock()
 	c := a.connecting
 	a.mu.Unlock()

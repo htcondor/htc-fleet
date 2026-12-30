@@ -16,6 +16,7 @@ import (
 const usage = `usage: htc-wsl COMMAND
 
   status            what the PC is doing, and its settings
+  glance            how the PC stands for you, as JSON (the tray icon asks it)
   pause, resume     stop and start lending the PC
   enroll, key       as htc-zygote's
   logs              the end of htc-wsl's log
