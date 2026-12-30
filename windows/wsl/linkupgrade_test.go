@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,14 +85,19 @@ func TestUpgradedLink(t *testing.T) {
 // TestLinkUpgradeScript runs the script with sh, on a link in a directory of
 // the test's own.
 func TestLinkUpgradeScript(t *testing.T) {
+	args := UpgradeLinkArgs("d")
+	if args[len(args)-1] != LinkProgram || args[5] != "/bin/sh" {
+		t.Fatalf("%q", args)
+	}
+	// The script runs in the distribution. A Windows sh, such as Git's, takes
+	// Windows paths that the script does not.
+	if runtime.GOOS == "windows" {
+		t.Skip("the script runs in the distribution, not on Windows")
+	}
 	for _, p := range []string{"sh", "sha256sum", "cut", "sync"} {
 		if _, err := exec.LookPath(p); err != nil {
 			t.Skipf("no %s here", p)
 		}
-	}
-	args := UpgradeLinkArgs("d")
-	if args[len(args)-1] != LinkProgram || args[5] != "/bin/sh" {
-		t.Fatalf("%q", args)
 	}
 	script := args[7]
 	dir := t.TempDir()
