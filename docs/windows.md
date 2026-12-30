@@ -77,6 +77,39 @@ cannot tell, no job uses the GPU. A PC with two NVIDIA GPUs lends neither.
 The GPU needs NVIDIA's driver for Windows. `htc-wsl status` shows what
 Windows sees of the GPU.
 
+## The icon
+
+HTC Fleet's icon in the notification area, by the clock, shows how the PC
+stands. Windows starts it when you sign in; it may be among the hidden icons
+under the arrow. The Start menu's HTC Fleet starts it again after you quit it.
+Its badge says:
+
+| Badge | |
+|---|---|
+| Check | Lending: the PC takes jobs while nobody uses it |
+| Pause | Paused: no jobs start until somebody resumes |
+| Exclamation mark | Not working: something stops the PC from lending; the menu says what |
+| Clock | Waiting for the fleet's staff to approve the PC |
+| Cross | Not connected to a fleet, or the service is not running |
+
+Point at it to see the state and why. Click it for the menu:
+
+| Item | |
+|---|---|
+| The first lines | The state, why, and what to do about it |
+| Connect this PC… | Connect the PC to the fleet, as setup's Connect this PC; Windows asks for an administrator |
+| Pause lending | Jobs leave, and no more start until you resume |
+| Resume lending | Lend the PC again |
+| Open machine page | The PC's page on the fleet, in your browser |
+| Open at sign-in | Uncheck it and the icon no longer starts when you sign in |
+| Quit HTC Fleet | Close the icon; the PC lends as before |
+
+Pause lending and Resume lending show for whoever may pause and resume, as
+below. The icon runs without administrator rights, so its pause is a pause
+at the screen, even for an administrator. After `htc-wsl pause` as
+administrator, the menu offers no Resume lending; `htc-wsl resume` as
+administrator ends that pause.
+
 ## Commands
 
 In a terminal:

@@ -115,18 +115,18 @@ The secrets:
 
 ### The Windows MSI
 
-`windows-stage` builds `htc-wsl.exe` and the distribution with `make windows`;
+`windows-stage` builds `htc-wsl.exe`, `htc-fleet-tray.exe` and the distribution with `make windows`;
 its summary shows their SHA-256 digests. `windows-msi` builds the MSI from them
 on Windows with WiX 5, as `htc-fleet-wsl-VERSION-x64-unsigned.msi`, and the
 setup program around it, `htc-fleet-setup-VERSION-x64-unsigned.exe`, with the
-release keys of `keys/`; its summary shows the SHA-256 of the MSI, of the two
+release keys of `keys/`; its summary shows the SHA-256 of the MSI, of the three
 files and of the setup program.
 
 `windows-sign` runs only when the repository variable `WINDOWS_SIGNING` is
 `true`, in `release-signing`, after `approve`. It checks out the
-release's commit, takes the two files from `windows-stage` after checking them
+release's commit, takes the three files from `windows-stage` after checking them
 against those digests, and signs with Azure Artifact Signing, each file before
-the next one packs it: `htc-wsl.exe`, the MSI, the setup program's engine
+the next one packs it: `htc-wsl.exe` and `htc-fleet-tray.exe`, the MSI, the setup program's engine
 (`wix burn detach` and `reattach`), then the setup program. Each signature
 must be valid and timestamped. The release gets
 `htc-fleet-wsl-VERSION-x64.msi` and `htc-fleet-setup-VERSION-x64.exe`, and not

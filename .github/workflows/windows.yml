@@ -59,7 +59,7 @@ jobs:
       - run: go test -count=1 -v ./windows/... ./installer/...
 
   build:
-    name: Build htc-wsl and the distribution
+    name: Build htc-wsl, the tray and the distribution
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -75,6 +75,7 @@ jobs:
           name: windows
           path: |
             bin/windows/htc-wsl.exe
+            bin/windows/htc-fleet-tray.exe
             bin/windows/htc-fleet-wsl.tar.gz
           if-no-files-found: error
           retention-days: 7
@@ -235,6 +236,8 @@ jobs:
           if ((Test-Path $profileKey) -or (Test-Path $userDir)) { $left += "the profile $userDir" }
           if (Test-Path "$env:ProgramFiles\htc-fleet") { $left += "$env:ProgramFiles\htc-fleet" }
           if (Test-Path $data) { $left += $data }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'HTC Fleet') { $left += 'the tray in the Run key' }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\HTC Fleet.lnk") { $left += 'the tray in the Start menu' }
           if ($left) {
             foreach ($dir in $data, $userDir, "$env:ProgramFiles\htc-fleet") {
               if (Test-Path $dir) { "== $dir"; Get-ChildItem $dir -Recurse -Force -ErrorAction Continue | Select-Object -First 200 -ExpandProperty FullName }
@@ -380,6 +383,8 @@ jobs:
           if ((Test-Path $profileKey) -or (Test-Path $userDir)) { $left += "the profile $userDir" }
           if (Test-Path "$env:ProgramFiles\htc-fleet") { $left += "$env:ProgramFiles\htc-fleet" }
           if (Test-Path $data) { $left += $data }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'HTC Fleet') { $left += 'the tray in the Run key' }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\HTC Fleet.lnk") { $left += 'the tray in the Start menu' }
           if ((Get-ItemProperty 'HKLM:\SOFTWARE\HTC Fleet' -ErrorAction SilentlyContinue).Program) { $left += 'where the setup program finds htc-wsl.exe' }
           if (Get-ChildItem HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { $_.DisplayName -eq 'HTC Fleet' }) {
             $left += 'HTC Fleet in Settings, Apps'

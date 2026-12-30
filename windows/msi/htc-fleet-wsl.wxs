@@ -1,6 +1,7 @@
 <!--
-  htc-fleet for Windows: htc-wsl.exe, its service, and the distribution's
-  root file system. build.ps1 builds it with WiX 5:
+  htc-fleet for Windows: htc-wsl.exe, its service, the distribution's root
+  file system, and the tray icon htc-fleet-tray.exe. build.ps1 builds it with
+  WiX 5:
 
     msiexec /i htc-fleet-wsl-v1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
 
@@ -31,6 +32,15 @@
           <!-- Where the setup program finds htc-wsl.exe, to run "htc-wsl connect" as an administrator at its end. -->
           <RegistryValue Root="HKLM" Key="SOFTWARE\HTC Fleet" Name="Program" Type="string" Value="[#HtcWsl]" />
         </Component>
+        <!-- The tray icon: it starts at every sign-in with -signin, and from the Start menu without. -->
+        <Component Id="Tray" Bitness="always64">
+          <File Id="Tray" Source="$(BinDir)\htc-fleet-tray.exe" KeyPath="yes">
+            <Shortcut Id="TrayShortcut" Directory="ProgramMenuFolder" Name="HTC Fleet" WorkingDirectory="INSTALLFOLDER"
+                      Description="Shows whether this PC is lent to its fleet." />
+          </File>
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="HTC Fleet" Type="string"
+                         Value="&quot;[#Tray]&quot; -signin" />
+        </Component>
         <Component Id="RootFS" Bitness="always64">
           <File Id="RootFS" Source="$(BinDir)\htc-fleet-wsl.tar.gz" KeyPath="yes" />
         </Component>
@@ -39,9 +49,11 @@
         </Component>
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="Main">
       <ComponentRef Id="Program" />
+      <ComponentRef Id="Tray" />
       <ComponentRef Id="RootFS" />
       <ComponentRef Id="License" />
     </Feature>

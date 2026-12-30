@@ -91,7 +91,7 @@ func Unregister(ctx context.Context, out io.Writer) error {
 		_, _ = fmt.Fprintf(&said, "could not start the service: %v\n", err)
 	}
 	code, err := ControlContext(ctx, service.Uninstall, io.MultiWriter(out, &said))
-	for errors.Is(err, errNotRunning) && ctx.Err() == nil {
+	for errors.Is(err, ErrNotRunning) && ctx.Err() == nil {
 		// Until the service has started and named its pipe.
 		t := time.NewTimer(time.Second)
 		select {
