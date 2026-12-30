@@ -80,3 +80,61 @@ type Connecting struct {
 	Failed     string `json:"failed,omitempty"`
 	Done       bool   `json:"done,omitempty"`
 }
+
+// Switch is what the person who asked may do with the owner's switch.
+type Switch int
+
+// The switches that a Glance offers.
+const (
+	SwitchNone Switch = iota
+	SwitchPause
+	SwitchResume
+)
+
+// Waits says whether the machine waits for a fleet's staff to approve it.
+func (g *Glance) Waits() bool { return !g.Connected && g.State == Waiting }
+
+// WaitingFleet is the fleet whose staff the machine waits for, while it
+// waits.
+func (g *Glance) WaitingFleet() string {
+	switch {
+	case !g.Waits():
+		return ""
+	case g.WaitsAt != "":
+		return g.WaitsAt
+	}
+	return g.Service
+}
+
+// OffersConnect says whether to offer to connect the machine: not one that
+// is connected, that waits for staff, or that waits for the fleet in its
+// settings to answer.
+func (g *Glance) OffersConnect() bool { return !g.Connected && !g.Waits() && g.EnrolledElsewhere == "" }
+
+// OfferedSwitch is the switch to offer: none on a machine that is not
+// connected, that an administrator paused, or whose switch is off for the
+// person who asked.
+func (g *Glance) OfferedSwitch() Switch {
+	switch {
+	case !g.Connected || g.SwitchOff != "" || g.PausedBy == PausedByAdministrator:
+		return SwitchNone
+	case g.PausedBy == "":
+		return SwitchPause
+	}
+	return SwitchResume
+}
+
+// Title is the state in a word or two.
+func (g *Glance) Title() string {
+	switch g.State {
+	case Lending:
+		return "Lending"
+	case Paused:
+		return "Paused"
+	case NotWorking:
+		return "Not working"
+	case Waiting:
+		return "Waiting for approval"
+	}
+	return "Not connected"
+}

@@ -1,6 +1,62 @@
 package glance
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestOffers(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		g       Glance
+		connect bool
+		sw      Switch
+		waiting string
+		title   string
+	}{
+		{"new", Glance{State: NotConnected}, true, SwitchNone, "", "Not connected"},
+		{"lending", Glance{Connected: true, State: Lending}, false, SwitchPause, "", "Lending"},
+		{"paused by you", Glance{Connected: true, State: Paused, PausedBy: PausedByYou}, false, SwitchResume, "", "Paused"},
+		{"paused by another", Glance{Connected: true, State: Paused, PausedBy: PausedByOther}, false, SwitchResume, "", "Paused"},
+		{"paused by an administrator", Glance{Connected: true, State: Paused, PausedBy: PausedByAdministrator}, false, SwitchNone, "", "Paused"},
+		{"switch off", Glance{Connected: true, State: Lending, SwitchOff: "Only administrators may."}, false, SwitchNone, "", "Lending"},
+		{"waits", Glance{Service: "https://a.test", State: Waiting}, false, SwitchNone, "https://a.test", "Waiting for approval"},
+		{"waits at another", Glance{Service: "https://a.test", WaitsAt: "https://b.test", State: Waiting}, false, SwitchNone, "https://b.test", "Waiting for approval"},
+		{"enrolled elsewhere", Glance{State: NotConnected, EnrolledElsewhere: "https://b.test"}, false, SwitchNone, "", "Not connected"},
+		{"not working", Glance{Connected: true, State: NotWorking}, false, SwitchPause, "", "Not working"},
+		{"unknown state", Glance{State: "sleeping"}, true, SwitchNone, "", "Not connected"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.g.OffersConnect(); got != c.connect {
+				t.Errorf("OffersConnect = %v", got)
+			}
+			if got := c.g.OfferedSwitch(); got != c.sw {
+				t.Errorf("OfferedSwitch = %v", got)
+			}
+			if got := c.g.WaitingFleet(); got != c.waiting {
+				t.Errorf("WaitingFleet = %q", got)
+			}
+			if got := c.g.Title(); got != c.title {
+				t.Errorf("Title = %q", got)
+			}
+		})
+	}
+}
+
+// The JSON is the console socket's, which the Mac app reads.
+func TestJSON(t *testing.T) {
+	g := Glance{Service: "https://a.test", Connected: true, State: Paused, Reason: "Paused by you.", PausedBy: PausedByYou,
+		MachinePage: "https://a.test/machines/h1"}
+	data, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"service":"https://a.test","connected":true,"state":"paused","reason":"Paused by you.",` +
+		`"machine_page":"https://a.test/machines/h1","paused_by":"you"}`
+	if string(data) != want {
+		t.Errorf("%s", data)
+	}
+}
 
 func TestFor(t *testing.T) {
 	const ann, bob = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
