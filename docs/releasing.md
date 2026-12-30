@@ -96,7 +96,13 @@ notarytool key file from the secrets; the step that runs `make-pkg` gets only
 the identities' names, the key file and its IDs.
 
 If the Mac package fails, the rest is attached to the release and the
-publishing job fails. The secrets:
+publishing job fails. Re-running the failed jobs (`gh run rerun --failed RUN`)
+signs the update again with the Mac package, attaches it, and pushes
+`htc-fleetd` again under the same tag. The update's builds, and so its digest,
+stay the same: Macs waiting for the version are offered it, and other machines
+are not offered it again. A service deployed by tag alone keeps the first
+image; deploy it by digest (see [In a container](fleetd.md#in-a-container)).
+The secrets:
 
 | Secret | |
 |---|---|

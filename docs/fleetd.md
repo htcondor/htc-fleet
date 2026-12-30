@@ -71,6 +71,11 @@ FLEETD_TRUSTED_PROXIES = 10.0.0.0/8
 with the addresses of your proxy. `htc-fleetd healthcheck` reads the
 configuration to find the service, and exits 0 if it is well.
 
+A release's image can be pushed again under the same tag, when the release
+gets its Mac package late. Run the image by digest, `TAG@sha256:...`, and
+follow the tag's digest: with Flux image automation, give the ImagePolicy
+`digestReflectionPolicy: Always` and an `interval`.
+
 ### TLS and proxies
 
 Browsers and hosts must use https. Either name a certificate with
