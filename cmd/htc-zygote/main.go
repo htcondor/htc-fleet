@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,6 +52,10 @@ Used by the installer, packages, systemd and launchd:
   connect -service URL -for UID              Set up the agent for the service if it is
                                              not, and start an enrollment that user UID
                                              follows in the Mac app
+  glance [-screen NAME]                      Print how this machine stands, as JSON, for the
+                                             Windows account whose SID is NAME
+  pause -screen NAME, resume -screen NAME    Pause or resume for that account, as the person
+                                             at the screen (htc-wsl-link runs these)
   package-files DIR                          Write the files a package needs
   enrolled                                   Exit with status 0 if this machine is enrolled
   run                                        Be the agent
@@ -84,6 +89,7 @@ func run(args []string) error {
 	fs.StringVar(&f.service, "service", "", "")
 	fs.StringVar(&f.keys, "release-keys", "", "")
 	fs.IntVar(&f.forUID, "for", -1, "")
+	fs.StringVar(&f.screen, "screen", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -138,7 +144,7 @@ func run(args []string) error {
 	}
 	command, ok := map[string]func(context.Context, *agent.Config, flags, []string) error{
 		"run": runAgent, "status": status, "enrolled": enrolled, "pause": pause, "resume": resume, "enroll": enroll,
-		"key": key, "logs": logs, "policy": policy, "remove": remove,
+		"key": key, "logs": logs, "policy": policy, "remove": remove, "glance": glanceCommand,
 	}[args[0]]
 	if !ok && args[0] != "install" && args[0] != "connect" {
 		fs.Usage()
@@ -206,7 +212,7 @@ func settingsFor(command, goos string, starting func(), load func() (*agent.Conf
 }
 
 type flags struct {
-	config, service, keys           string
+	config, service, keys, screen   string
 	json, follow, yes, keepSettings bool
 	forUID                          int
 }
@@ -617,7 +623,25 @@ func person() string {
 	return "uid:" + strconv.Itoa(os.Getuid())
 }
 
-func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
+// screenQuery is the query that names the account at the screen, if f
+// names one.
+func screenQuery(f flags) string {
+	if f.screen == "" {
+		return ""
+	}
+	return "screen=" + url.QueryEscape(f.screen)
+}
+
+func pause(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
+	if q := screenQuery(f); q != "" {
+		resp, err := ask(ctx, cfg, http.MethodPost, "/pause?"+q)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		fmt.Println("Paused.")
+		return nil
+	}
 	resp, err := ask(ctx, cfg, http.MethodPost, "/pause?by="+person())
 	if agent.NotRunning(err) {
 		if err := agent.PauseStopped(ctx, cfg, person()); err != nil {
@@ -635,14 +659,36 @@ func pause(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
 	return nil
 }
 
-func resume(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error {
-	resp, err := ask(ctx, cfg, http.MethodPost, "/resume?by="+person())
+func resume(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
+	path := "/resume?by=" + person()
+	if q := screenQuery(f); q != "" {
+		path = "/resume?" + q
+	}
+	resp, err := ask(ctx, cfg, http.MethodPost, path)
 	if err != nil {
 		return err
 	}
 	_ = resp.Body.Close()
 	fmt.Println("Resumed.")
 	return nil
+}
+
+// glanceCommand prints the agent's Glance on one line.
+func glanceCommand(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {
+	path := "/glance"
+	if q := screenQuery(f); q != "" {
+		path += "?" + q
+	}
+	resp, err := ask(ctx, cfg, http.MethodGet, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var g agent.Glance
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&g); err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(g)
 }
 
 func status(ctx context.Context, cfg *agent.Config, f flags, _ []string) error {

@@ -29,6 +29,11 @@ type State struct {
 	// made there; zero if root made it. An older version drops it when it
 	// writes the state, and the pause is then root's.
 	ScreenPause int `json:"screen_pause,omitempty"`
+	// ScreenPauser is the account at the screen that paused, when root named
+	// it rather than a user of this system: on a Windows PC, the SID of the
+	// Windows account for which the htc-wsl service paused. ScreenPause is
+	// then -1, which an older version takes for another user's pause.
+	ScreenPauser string `json:"screen_pauser,omitempty"`
 
 	// MaxEpoch is the highest epoch of a release signed by one of the
 	// machine's own keys that has run here. Before Epochs it was of any

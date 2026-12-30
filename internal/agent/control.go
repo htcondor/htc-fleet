@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,9 @@ type Overview struct {
 	// ScreenPause is the user at the screen who paused the machine, if the
 	// owner's pause was made there.
 	ScreenPause int `json:"screen_pause,omitempty"`
+	// ScreenPauser is the account that root named, if the owner's pause was
+	// made for one: see State.
+	ScreenPauser string `json:"screen_pauser,omitempty"`
 	// Awaiting is set while staff have yet to approve the machine, and
 	// afterwards if they did not.
 	Awaiting *Awaiting `json:"awaiting,omitempty"`
@@ -81,7 +85,7 @@ func (a *Agent) overview() Overview {
 	o.AuditWaiting, o.LogsWaiting, o.SendProblem = a.sender.state()
 	o.Status.AgentProblem = a.engine.dog.trouble()
 	if s.Paused {
-		o.ScreenPause = s.ScreenPause
+		o.ScreenPause, o.ScreenPauser = s.ScreenPause, s.ScreenPauser
 	}
 	o.ReleaseKeys = a.engine.keys.keys(a.cfg.origins[knobReleaseKeys], time.Now())
 	if !a.contact.IsZero() {
@@ -121,8 +125,42 @@ func (a *Agent) Control(stop func()) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(a.overview())
 	})
-	mux.HandleFunc("POST /pause", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(true, r.FormValue("by"))) })
-	mux.HandleFunc("POST /resume", func(w http.ResponseWriter, r *http.Request) { answer(w, a.setPaused(false, r.FormValue("by"))) })
+	// With screen, root speaks for an account at the screen that it names,
+	// as the htc-wsl service does for the person at a Windows PC.
+	mux.HandleFunc("GET /glance", func(w http.ResponseWriter, r *http.Request) {
+		who := atUID(0)
+		if name := r.FormValue("screen"); name != "" {
+			if !validScreenName(name) {
+				http.Error(w, "screen names no account", http.StatusBadRequest)
+				return
+			}
+			who = named(name)
+		}
+		o := a.overview()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(glanceOf(&o, who))
+	})
+	switchTo := func(paused bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name := r.FormValue("screen")
+			if name == "" {
+				answer(w, a.setPaused(paused, r.FormValue("by")))
+				return
+			}
+			if !validScreenName(name) {
+				http.Error(w, "screen names no account", http.StatusBadRequest)
+				return
+			}
+			err := a.pauseAt(paused, named(name))
+			if errors.Is(err, errPausedByRoot) {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			answer(w, err)
+		}
+	}
+	mux.HandleFunc("POST /pause", switchTo(true))
+	mux.HandleFunc("POST /resume", switchTo(false))
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, nil)
 		stop()
@@ -232,3 +270,18 @@ func Dial(cfg *Config) *http.Client {
 func NotRunning(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
 }
+
+// validScreenName says whether root may name an account at the screen so: a
+// Windows SID, or a name of that kind, of letters, digits and hyphens.
+func validScreenName(name string) bool {
+	if name == "" || len(name) > maxScreenName {
+		return false
+	}
+	return strings.IndexFunc(name, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-'
+	}) < 0
+}
+
+// maxScreenName is the longest name of an account at the screen; a SID is
+// at most 184 characters.
+const maxScreenName = 200
