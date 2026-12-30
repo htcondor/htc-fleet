@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -45,19 +46,25 @@ func rootFS(t *testing.T, files ...[2]string) []byte {
 func TestReadLink(t *testing.T) {
 	for _, name := range []string{"usr/lib/htc-wsl/htc-wsl-link", "./usr/lib/htc-wsl/htc-wsl-link"} {
 		fs := rootFS(t, [2]string{"usr/", ""}, [2]string{"usr/lib/htc-wsl/htc-zygote", "zygote"}, [2]string{name, "the link"})
-		got, err := ReadLink(bytes.NewReader(fs))
+		got, err := ReadLink(t.Context(), bytes.NewReader(fs))
 		if err != nil || string(got) != "the link" {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
-	if _, err := ReadLink(bytes.NewReader(rootFS(t, [2]string{"usr/lib/htc-wsl/htc-zygote", "zygote"}))); err == nil {
+	if _, err := ReadLink(t.Context(), bytes.NewReader(rootFS(t, [2]string{"usr/lib/htc-wsl/htc-zygote", "zygote"}))); err == nil {
 		t.Error("found a link in a root file system without one")
 	}
-	if _, err := ReadLink(bytes.NewReader(rootFS(t, [2]string{"usr/lib/htc-wsl/htc-wsl-link/", ""}))); err == nil {
+	if _, err := ReadLink(t.Context(), bytes.NewReader(rootFS(t, [2]string{"usr/lib/htc-wsl/htc-wsl-link/", ""}))); err == nil {
 		t.Error("took a directory")
 	}
-	if _, err := ReadLink(strings.NewReader("not gzip")); err == nil {
+	if _, err := ReadLink(t.Context(), strings.NewReader("not gzip")); err == nil {
 		t.Error("read a link from what is not a gzipped tar")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	fs := rootFS(t, [2]string{"usr/lib/htc-wsl/htc-wsl-link", "the link"})
+	if _, err := ReadLink(ctx, bytes.NewReader(fs)); !errors.Is(err, context.Canceled) {
+		t.Errorf("read with its context ended: %v", err)
 	}
 }
 
@@ -89,6 +96,12 @@ func TestLinkUpgradeScript(t *testing.T) {
 	if args[len(args)-1] != LinkProgram || args[5] != "/bin/sh" {
 		t.Fatalf("%q", args)
 	}
+	// wsl.exe takes each argument on one line.
+	for _, a := range args {
+		if strings.ContainsAny(a, "\r\n") {
+			t.Errorf("an argument of wsl.exe has a line break: %q", a)
+		}
+	}
 	// The script runs in the distribution. A Windows sh, such as Git's, takes
 	// Windows paths that the script does not.
 	if runtime.GOOS == "windows" {
@@ -100,7 +113,11 @@ func TestLinkUpgradeScript(t *testing.T) {
 		}
 	}
 	script := args[7]
-	dir := t.TempDir()
+	// A space in the path, for the script's quoting.
+	dir := filepath.Join(t.TempDir(), "a dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(dir, "htc-wsl-link")
 	run := func(data []byte, digest string) (bool, error) {
 		cmd := exec.CommandContext(t.Context(), "sh", "-c", script, "sh", digest, link) //nolint:gosec // the script under test

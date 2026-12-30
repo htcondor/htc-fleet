@@ -3,6 +3,7 @@ package wsl
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,9 +17,9 @@ import (
 const MaxLink = 64 << 20
 
 // ReadLink reads the link from the distribution's root file system, a
-// gzipped tar: the program that the package carries.
-func ReadLink(rootfs io.Reader) ([]byte, error) {
-	zr, err := gzip.NewReader(rootfs)
+// gzipped tar: the program that the package carries. It stops when ctx ends.
+func ReadLink(ctx context.Context, rootfs io.Reader) ([]byte, error) {
+	zr, err := gzip.NewReader(ctxReader{ctx, rootfs})
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +54,19 @@ func ReadLink(rootfs io.Reader) ([]byte, error) {
 	}
 }
 
+// ctxReader reads until its context ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
 // Digest is the SHA-256 of data, in hexadecimal.
 func Digest(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -64,21 +78,23 @@ func Digest(data []byte) string {
 // $1: it writes the new one beside the link at $2, checks its digest, syncs
 // it and renames it over the link. A link that runs keeps running; the new
 // one runs when the service next starts it. It prints "current" or
-// "replaced".
-const linkUpgrade = `set -e
-link=$2
-tmp=${link%/*}/.htc-wsl-link.new
-have=$(sha256sum $link 2>/dev/null | cut -c1-64)
-if [ x$have = x$1 ]; then cat >/dev/null; echo current; exit 0; fi
-rm -f $tmp
-cat >$tmp
-got=$(sha256sum $tmp | cut -c1-64)
-if [ x$got != x$1 ]; then rm -f $tmp; echo received a link with the digest $got; exit 3; fi
-chmod 0755 $tmp
-sync $tmp
-mv -f $tmp $link
-sync ${link%/*} || true
-echo replaced`
+// "replaced". It is one line: wsl.exe passes it as one argument.
+var linkUpgrade = strings.Join([]string{
+	`set -e`,
+	`link="$2"`,
+	`tmp="${link%/*}/.htc-wsl-link.new"`,
+	`have=$(sha256sum "$link" 2>/dev/null | cut -c1-64)`,
+	`if [ "x$have" = "x$1" ]; then cat >/dev/null; echo current; exit 0; fi`,
+	`rm -f "$tmp"`,
+	`cat >"$tmp"`,
+	`got=$(sha256sum "$tmp" | cut -c1-64)`,
+	`if [ "x$got" != "x$1" ]; then rm -f "$tmp"; echo received a link with the digest "$got"; exit 3; fi`,
+	`chmod 0755 "$tmp"`,
+	`sync "$tmp"`,
+	`mv -f "$tmp" "$link"`,
+	`sync "${link%/*}" || true`,
+	`echo replaced`,
+}, "; ")
 
 // UpgradeLinkArgs are wsl.exe's arguments to install, from its standard
 // input, the link whose digest is digest, unless the distribution has it.

@@ -40,6 +40,15 @@ type Platform struct {
 	load     loadMeter
 	metered  string // what was last logged of the network's cost
 	vmSaid   string // what was last logged of finding the virtual machine
+	link     rootLink
+}
+
+// rootLink is the link that UpgradeLink last read from the root file
+// system, and which version of that file it was.
+type rootLink struct {
+	size    int64
+	modTime time.Time
+	data    []byte
 }
 
 var _ service.Platform = (*Platform)(nil)
@@ -181,12 +190,7 @@ func (w *Platform) Link(ctx context.Context) (service.Conn, error) {
 // distribution, unless the distribution has it: wsl.exe, as htc-fleet, runs
 // a shell script as root that takes the link on its standard input.
 func (w *Platform) UpgradeLink(ctx context.Context) (bool, error) {
-	f, err := os.Open(w.P.RootFS)
-	if err != nil {
-		return false, err
-	}
-	data, err := wsl.ReadLink(f)
-	_ = f.Close()
+	data, err := w.rootLink(ctx)
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", w.P.RootFS, err)
 	}
@@ -201,6 +205,34 @@ func (w *Platform) UpgradeLink(ctx context.Context) (bool, error) {
 	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.CombinedOutput()
 	return wsl.UpgradedLink(string(out), err)
+}
+
+// rootLink is the link in the root file system, read again only once the
+// file has changed: reading it decompresses most of the file.
+func (w *Platform) rootLink(ctx context.Context) ([]byte, error) {
+	f, err := os.Open(w.P.RootFS)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	l := w.link
+	w.mu.Unlock()
+	if l.data != nil && l.size == info.Size() && l.modTime.Equal(info.ModTime()) {
+		return l.data, nil
+	}
+	data, err := wsl.ReadLink(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	w.link = rootLink{size: info.Size(), modTime: info.ModTime(), data: data}
+	w.mu.Unlock()
+	return data, nil
 }
 
 // Unregister has htc-zygote leave the fleet, and removes the distribution
