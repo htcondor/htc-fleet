@@ -219,6 +219,10 @@ type AuditFilter struct {
 	From   time.Time
 	To     time.Time
 	Failed bool // only what did not succeed, or where a trail is not whole
+	// Shown limits Actor, Text and the order by actor to what somebody who
+	// is not staff is shown of the service's entries: who acted by their
+	// name, or Somebody, and not their principal or address.
+	Shown bool
 
 	Sort      string // "at", "actor", "event" or "host"; "at" if empty
 	Ascending bool
@@ -229,15 +233,58 @@ type AuditFilter struct {
 	After *AuditEntry
 }
 
-// auditSources are the two tables with the same columns, in the order of
-// auditColumns.
-var auditSources = []struct{ name, columns, table, text string }{
-	{"service", `0 AS source, id, at, actor, actor_name, peer, event, action, outcome, host_id AS host, detail, fields,
-		CASE actor_name WHEN '' THEN actor ELSE actor_name END AS who, '' AS target, '' AS stream, 0 AS seq, 0 AS claimed, 0 AS received, '' AS problem, '' AS raw`, "audit",
-		"event || ' ' || action || ' ' || actor || ' ' || actor_name || ' ' || host_id || ' ' || detail || ' ' || peer"},
-	{"machine", `1 AS source, id, at, actor, '' AS actor_name, peer, event, '' AS action, outcome, host_id AS host, detail, '' AS fields,
-		actor AS who, target, stream, seq, claimed_at AS claimed, received_at AS received, problem, raw`, "trail",
-		"event || ' ' || actor || ' ' || host_id || ' ' || target || ' ' || detail || ' ' || peer || ' ' || problem"},
+// Somebody is who acted, as people who are not staff are shown an entry
+// whose actor has no name.
+const Somebody = "somebody"
+
+// auditSource is one of the two tables, whose columns come in the same order.
+// Each expression is there as staff see it and then, if that differs, as
+// Shown admits.
+type auditSource struct {
+	name, table     string
+	head, tail      string // the columns before and after who
+	who, shown      string // who acted
+	text, shownText string // what words are looked for in
+	// What Actor is looked for in, any of them.
+	actor, shownActor []string
+}
+
+// pick is one of an expression and what Shown admits of it, which is the
+// same if that is empty.
+func pick[T string | []string](shown bool, all, admitted T) T {
+	if shown && len(admitted) > 0 {
+		return admitted
+	}
+	return all
+}
+
+func (src *auditSource) columns(shown bool) string {
+	return src.head + ", " + pick(shown, src.who, src.shown) + " AS who, " + src.tail
+}
+
+const shownWho = `CASE actor_name WHEN '' THEN '` + Somebody + `' ELSE actor_name END`
+
+var auditSources = []auditSource{
+	{
+		name: "service", table: "audit",
+		head:       `0 AS source, id, at, actor, actor_name, peer, event, action, outcome, host_id AS host, detail, fields`,
+		tail:       `'' AS target, '' AS stream, 0 AS seq, 0 AS claimed, 0 AS received, '' AS problem, '' AS raw`,
+		who:        `CASE actor_name WHEN '' THEN actor ELSE actor_name END`,
+		shown:      shownWho,
+		text:       "event || ' ' || action || ' ' || actor || ' ' || actor_name || ' ' || host_id || ' ' || detail || ' ' || peer",
+		shownText:  "event || ' ' || action || ' ' || " + shownWho + " || ' ' || host_id || ' ' || detail",
+		actor:      []string{"actor", "actor_name"},
+		shownActor: []string{shownWho},
+	},
+	{
+		// A machine's record is shown as it came, to whoever may see it.
+		name: "machine", table: "trail",
+		head:  `1 AS source, id, at, actor, '' AS actor_name, peer, event, '' AS action, outcome, host_id AS host, detail, '' AS fields`,
+		tail:  `target, stream, seq, claimed_at AS claimed, received_at AS received, problem, raw`,
+		who:   "actor",
+		text:  "event || ' ' || actor || ' ' || host_id || ' ' || target || ' ' || detail || ' ' || peer || ' ' || problem",
+		actor: []string{"actor"},
+	},
 }
 
 func like(s string) string {
@@ -256,11 +303,12 @@ func (f *AuditFilter) where(source int) (string, []any) {
 		add(`host_id IN (SELECT id FROM hosts WHERE id = ? OR label LIKE ? ESCAPE '\')`, f.Host, like(f.Host))
 	}
 	if f.Actor != "" {
-		if source == 0 {
-			add(`(actor LIKE ? ESCAPE '\' OR actor_name LIKE ? ESCAPE '\')`, like(f.Actor), like(f.Actor))
-		} else {
-			add(`actor LIKE ? ESCAPE '\'`, like(f.Actor))
+		in := pick(f.Shown, src.actor, src.shownActor)
+		ors, a := make([]string, len(in)), make([]any, len(in))
+		for i, expr := range in {
+			ors[i], a[i] = "("+expr+`) LIKE ? ESCAPE '\'`, like(f.Actor)
 		}
+		add("("+strings.Join(ors, " OR ")+")", a...)
 	}
 	if len(f.Events) > 0 {
 		a := make([]any, len(f.Events))
@@ -270,7 +318,7 @@ func (f *AuditFilter) where(source int) (string, []any) {
 		add("event IN (?"+strings.Repeat(",?", len(a)-1)+")", a...)
 	}
 	for _, word := range strings.Fields(f.Text) {
-		add("("+src.text+`) LIKE ? ESCAPE '\'`, like(word))
+		add("("+pick(f.Shown, src.text, src.shownText)+`) LIKE ? ESCAPE '\'`, like(word))
 	}
 	if !f.From.IsZero() {
 		add("at >= ?", millis(f.From))
@@ -316,7 +364,7 @@ func (s *Store) AuditLog(ctx context.Context, f AuditFilter) ([]AuditEntry, erro
 	var args []any
 	f.sources(func(i int) {
 		cond, a := f.where(i)
-		parts = append(parts, "SELECT "+auditSources[i].columns+" FROM "+auditSources[i].table+" WHERE "+cond)
+		parts = append(parts, "SELECT "+auditSources[i].columns(f.Shown)+" FROM "+auditSources[i].table+" WHERE "+cond)
 		args = append(args, a...)
 	})
 	if len(parts) == 0 {

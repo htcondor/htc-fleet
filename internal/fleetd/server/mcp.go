@@ -377,7 +377,7 @@ func (s *Server) mcpMachineAudit(ctx context.Context, c *mcpCall, in mcpAuditIn)
 	if page > maxAuditPages || len(in.Event) > 50 {
 		return mcpAuditOut{}, toolError("page or event is out of range")
 	}
-	f := store.AuditFilter{HostID: q.host.ID, Events: in.Event, Limit: limit, Offset: (page - 1) * limit}
+	f := store.AuditFilter{HostID: q.host.ID, Events: in.Event, Shown: !q.staff, Limit: limit, Offset: (page - 1) * limit}
 	log, err := s.store.AuditLog(ctx, f)
 	var entries []webAuditEntry
 	if err == nil {
