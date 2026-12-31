@@ -664,8 +664,9 @@ A reader needs both. Without `ALLOW_AUDIT_FLEETD` and `ALLOW_AUDIT`, the level
 
 The reader takes every file in `SEC_PASSWORD_DIRECTORY` for a signing key, so
 machines' pool tokens authenticate to it. The service does not start if
-`ALLOW_READ` or a level that implies `READ`, `ALLOW_AUDIT_FLEETD` or
-`ALLOW_AUDIT` admits the identity of a pool token from any address.
+`ALLOW_READ`, `ALLOW_AUDIT_FLEETD` or `ALLOW_AUDIT` admits the identity of a
+pool token from any address. It warns if a level that implies `READ` admits
+it, or an entry that names only a host or a network.
 
 ### What machines send
 
