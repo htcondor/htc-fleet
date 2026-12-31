@@ -8,19 +8,19 @@ distribution of its own, `htc-fleet`, and leave when somebody comes back.
 This needs Windows 11, version 22H2 or later, x64, with virtualization on in
 the firmware ([how](https://aka.ms/enablevirtualization)).
 
-Download the setup program, `htc-fleet-setup-VERSION-x64-unsigned.exe`, from
-the fleet's Add a machine page, which shows the fleet's address too; each
-release of htc-fleet has it as well. It is not signed yet, so Windows may
-warn before it runs it: click More info, then Run anyway. Windows asks for an
-administrator. Paste or type the fleet's address, such as
-`https://fleet.example.org`, and click Install. Setup installs WSL if it is missing, or if it is
+Download the setup program, `htc-fleet-setup-VERSION-x64.exe`, from the
+fleet's Add a machine page, which shows the fleet's address too; each release
+of htc-fleet has it as well. Paste or type the fleet's address, such as
+`https://fleet.example.org` or `fleet.example.org`, and click Next: setup
+shows the address it will use, or says what is wrong with it. Click Install,
+and Windows asks for an administrator. Setup installs WSL if it is missing, or if it is
 installed only for you from the Microsoft Store, and turns on Virtual Machine
 Platform; if Windows must restart, setup carries on after you sign in again.
 At the end, click Connect this PC: a window waits for the PC to be ready, then
 opens the fleet's page in your browser. Sign in there and check that it shows
 the same code as the window. The window's Open the fleet's page opens it
-again, and it shows the address to open on another device. To upgrade, run a newer setup program and leave
-the address empty.
+again, and it shows the address to open on another device. To upgrade, run a
+newer setup program and click Install: the PC keeps its fleet.
 
 Or, in PowerShell, run as administrator:
 
@@ -152,8 +152,8 @@ still ends, and `C:\ProgramData\htc-fleet\log\remove.log` and an error from
 The setup program installs silently, and removes HTC Fleet the same way:
 
 ```
-htc-fleet-setup-1.2.3-x64-unsigned.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
-htc-fleet-setup-1.2.3-x64-unsigned.exe /uninstall /quiet
+htc-fleet-setup-1.2.3-x64.exe SERVICE=https://fleet.example.org /quiet /norestart /log setup.log
+htc-fleet-setup-1.2.3-x64.exe /uninstall /quiet
 ```
 
 It exits with 3010 when Windows must restart for WSL, and carries on after
@@ -163,7 +163,7 @@ Add a machine page shows both command lines, with the fleet's address and
 keys, under For IT:
 
 ```
-msiexec /i htc-fleet-wsl-1.2.3-x64-unsigned.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
+msiexec /i htc-fleet-wsl-1.2.3-x64.msi /qn FLEETD_URL=https://fleet.example.org FLEET_RELEASE_KEYS=ml-dsa-87:...
 ```
 
 `htc-wsl key` prints the PC's key for the service's
