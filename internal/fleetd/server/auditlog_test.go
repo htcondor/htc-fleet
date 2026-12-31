@@ -459,3 +459,102 @@ func TestLogLimitsAreConfigured(t *testing.T) {
 		t.Errorf("%d bytes are kept", m.Logs[0].Bytes)
 	}
 }
+
+// An owner's audit view searches only what it shows: who acted by name, and
+// nothing that only staff see. Staff search everything.
+func TestOwnerAuditSearchesWhatItShows(t *testing.T) {
+	f, _ := newAppFleet(t)
+	olive, stan := f.owner(), f.staff()
+	h := f.joined(olive, "one")
+	id := h.Token.HostID
+	sam := store.Actor{Principal: "https://idp.example.org,sam", Name: "Sam Example", Peer: "192.0.2.10"}
+	nora := store.Actor{Principal: "https://idp.example.org,nora", Peer: "192.0.2.11"}
+	for _, a := range []store.Actor{sam, nora} {
+		if err := f.srv.store.Audit(t.Context(), a, store.MachineSuspended, id, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one := "/machines/" + id + "/audit"
+	find := func(p *browser, key, value string) *webAuditPage {
+		t.Helper()
+		return p.auditPage(one, url.Values{key: {value}, "event": {store.MachineSuspended.Name}})
+	}
+
+	for _, c := range []struct {
+		key, value string
+		staff      bool // whether staff find it
+	}{
+		{"q", "192.0.2.10", true}, {"q", "192.0.2", true}, {"q", "idp.example.org,sam", true}, {"q", "nora", true},
+		{"actor", "idp.example.org", true}, {"actor", "nora", true}, {"actor", "192.0.2.11", false},
+	} {
+		if p := find(olive, c.key, c.value); p.Total != 0 || len(p.Entries) != 0 {
+			t.Errorf("the owner finds %s=%q: %d, %+v", c.key, c.value, p.Total, p.Entries)
+		}
+		if p := find(stan, c.key, c.value); (p.Total != 0) != c.staff {
+			t.Errorf("staff do not find %s=%q", c.key, c.value)
+		}
+	}
+	for _, c := range []struct{ key, value, who string }{
+		{"q", "Sam Example", "Sam Example"}, {"actor", "sam ex", "Sam Example"}, {"q", "somebody", store.Somebody}, {"actor", "somebody", store.Somebody},
+	} {
+		p := find(olive, c.key, c.value)
+		if p.Total != 1 || len(p.Entries) != 1 || p.Entries[0].Who != c.who || p.Entries[0].Principal != "" || p.Entries[0].Address != "" {
+			t.Errorf("the owner finds %s=%q: %d, %+v", c.key, c.value, p.Total, p.Entries)
+		}
+	}
+
+	// Who has no name is somebody to the owner, and their principal to staff.
+	who := func(p *browser) []string {
+		var out []string
+		for _, e := range p.auditPage(one, url.Values{"event": {store.MachineSuspended.Name}, "sort": {"actor"}, "order": {"asc"}}).Entries {
+			out = append(out, e.Who)
+		}
+		return out
+	}
+	if got := who(olive); !slices.Equal(got, []string{"Sam Example", store.Somebody}) {
+		t.Errorf("as the owner: %q", got)
+	}
+	if got := who(stan); !slices.Equal(got, []string{nora.Principal, "Sam Example"}) {
+		t.Errorf("as staff: %q", got)
+	}
+	var audit mcpAuditOut
+	session := f.mcpSession(f.connectApp(olive).Access)
+	if e := call(t, session, "machine_audit", map[string]any{"id": id, "event": []string{store.MachineSuspended.Name}}, &audit); e != "" ||
+		len(audit.Entries) != 2 || audit.Entries[0].Who != store.Somebody || audit.Entries[1].Who != "Sam Example" {
+		t.Errorf("as the owner, by MCP: %s %+v", e, audit)
+	}
+
+	// The download is the same as the page.
+	status, text := olive.request("GET", webPrefix+one+"/export?q=192.0.2", nil)
+	if status != 200 || strings.TrimSpace(text) != "" {
+		t.Errorf("%d, %q", status, text)
+	}
+	status, text = olive.request("GET", webPrefix+one+"/export?q=somebody", nil)
+	if status != 200 || strings.Contains(text, nora.Principal) || strings.Contains(text, "192.0.2.11") || !strings.Contains(text, `"who":"somebody"`) {
+		t.Errorf("%d, %q", status, text)
+	}
+}
+
+// A value set by somebody without a name is shown to the owner as set by
+// somebody, and to staff by principal.
+func TestNamelessSetterAsOwnerSees(t *testing.T) {
+	f := newFleet(t)
+	olive := f.owner()
+	nora := f.signInAs("https://idp.example.org,nora", "", "nora@example.org", "staff")
+	id := f.joined(olive, "one").Token.HostID
+	nora.set(200, id, map[string]any{"a": "staff"})
+	setBy := func(b *browser) (string, *webPerson) {
+		for _, s := range b.machine(id).Settings {
+			if s.Name == "a" {
+				return s.SetBy, s.SetByWho
+			}
+		}
+		return "", nil
+	}
+	if by, p := setBy(olive); by != store.Somebody || p == nil || *p != (webPerson{Name: store.Somebody}) {
+		t.Errorf("as the owner: %q, %+v", by, p)
+	}
+	if by, p := setBy(nora); by != "https://idp.example.org,nora" || p == nil || p.Principal != "https://idp.example.org,nora" {
+		t.Errorf("as staff: %q, %+v", by, p)
+	}
+}

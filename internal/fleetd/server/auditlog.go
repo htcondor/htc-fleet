@@ -96,11 +96,13 @@ const (
 
 var errFilter = errors.New("the filter cannot be used")
 
-// auditFilter reads a filter from a query. With a host, only what is about
-// that one is seen.
-func auditFilter(q url.Values, hostID string) (store.AuditFilter, int, error) {
-	f := store.AuditFilter{HostID: hostID, Source: q.Get("source"), Host: q.Get("machine"), Actor: q.Get("actor"), Text: q.Get("q"),
-		Events: q["event"], Failed: q.Get("failed") != "", Sort: q.Get("sort"), Ascending: q.Get("order") == "asc", Limit: auditPage}
+// auditFilter reads a filter from a query for r: with a host, only what is
+// about that one is seen, and somebody who is not staff finds only by what
+// they are shown.
+func auditFilter(q url.Values, r *request) (store.AuditFilter, int, error) {
+	f := store.AuditFilter{HostID: r.scope(), Source: q.Get("source"), Host: q.Get("machine"), Actor: q.Get("actor"), Text: q.Get("q"),
+		Events: q["event"], Failed: q.Get("failed") != "", Shown: !r.staff, Sort: q.Get("sort"), Ascending: q.Get("order") == "asc",
+		Limit: auditPage}
 	if len(f.Text) > 200 || len(f.Host) > 200 || len(f.Actor) > 200 || len(f.Events) > 50 {
 		return f, 0, errFilter
 	}
@@ -147,7 +149,7 @@ func (q *request) scope() string {
 
 // webAudit shows the audit log: the service's entries and what machines sent.
 func (s *Server) webAudit(w http.ResponseWriter, r *http.Request, q *request) {
-	f, page, err := auditFilter(r.URL.Query(), q.scope())
+	f, page, err := auditFilter(r.URL.Query(), q)
 	if err != nil {
 		badFilter(w)
 		return
@@ -188,7 +190,10 @@ func (s *Server) auditPage(ctx context.Context, f store.AuditFilter, q *request)
 }
 
 // webEntries is the log as a person may see it, with the machines' names.
-// Only staff see where others were and what identifies them.
+// Only staff see where others were and what identifies them; anybody else
+// sees who acted by their name, or as Somebody. What else an entry about a
+// machine holds is the machine's and its owner's, as the machine's page
+// shows them.
 func (s *Server) webEntries(ctx context.Context, log []store.AuditEntry, q *request) ([]webAuditEntry, error) {
 	out := make([]webAuditEntry, len(log))
 	var ids, principals []string
@@ -220,7 +225,7 @@ func (s *Server) webEntries(ctx context.Context, log []store.AuditEntry, q *requ
 			out[i].WhoPerson = &p
 		}
 		if !q.staff {
-			out[i].Principal, out[i].Address = "", ""
+			out[i].Who, out[i].Principal, out[i].Address = display(log[i].Actor.Name, store.Somebody), "", ""
 		}
 	}
 	return out, nil
@@ -234,7 +239,7 @@ const (
 // webAuditExport writes everything that a filter admits, newest first, as
 // lines of JSON.
 func (s *Server) webAuditExport(w http.ResponseWriter, r *http.Request, q *request) {
-	f, _, err := auditFilter(r.URL.Query(), q.scope())
+	f, _, err := auditFilter(r.URL.Query(), q)
 	if err != nil {
 		badFilter(w)
 		return

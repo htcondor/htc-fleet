@@ -38,7 +38,7 @@ func (p people) show(q *request, principal, name string) webPerson {
 		out.Email, out.EPPN = who.Email, who.EPPN
 	}
 	if !q.staff && (q.session == nil || q.session.Principal != principal) {
-		return webPerson{Name: display(out.Name, "somebody")}
+		return webPerson{Name: display(out.Name, store.Somebody)}
 	}
 	return out
 }

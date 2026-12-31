@@ -628,7 +628,10 @@ that joined from one (`fleet.machine.authorized`, with `Basis` `list`).
 
 The Audit log page shows what the service recorded and what machines say about
 themselves, and can download either as JSON lines. A machine's owner sees what
-is about that machine.
+is about that machine, with who acted shown by name, or as "somebody" if they
+have none, and without their principal or network address; the search and the
+filter by who acted look only at what the owner is shown. A machine's own
+records are shown as they came.
 
 The service records every change and who made it, and sign-ins, refusals, steps
 of enrollment, tokens, updates and commits. An entry is written in the same

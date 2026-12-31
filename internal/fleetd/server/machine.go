@@ -85,8 +85,16 @@ func settings(a *assignment, own map[string]store.Value, who people, q *request)
 			v.Own, v.SetBy, v.SetAt = &o.Value, o.SetBy, timeOrNil(o.SetAt)
 			v.Removable = v.Editable || !o.ByStaff
 			if o.SetByPrincipal != "" {
-				p := who.show(q, o.SetByPrincipal, o.SetBy)
+				// Who set it is kept by name, or by principal if they had none.
+				name := o.SetBy
+				if name == o.SetByPrincipal {
+					name = ""
+				}
+				p := who.show(q, o.SetByPrincipal, name)
 				v.SetByWho = &p
+				if !staff {
+					v.SetBy = display(p.Name, p.Principal)
+				}
 			}
 		}
 		return v
