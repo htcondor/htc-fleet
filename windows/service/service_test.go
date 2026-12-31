@@ -383,6 +383,13 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 	t.Helper()
 	logs := &logBuffer{}
 	s := New(f, log.New(logs, "", 0))
+	run(t, s)
+	return s, logs
+}
+
+// run runs s, with short times, until the test ends.
+func run(t *testing.T, s *Service) {
+	t.Helper()
 	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: 20 * time.Millisecond, Backoff: time.Millisecond,
 		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour,
 		Busy: 20 * time.Millisecond}
@@ -396,7 +403,6 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 		cancel()
 		<-done
 	})
-	return s, logs
 }
 
 const baseConf = "FLEETD_URL = https://fleet.example.org\nFLEET_POOL = pool.example.org\n"
@@ -434,6 +440,100 @@ func TestServiceReports(t *testing.T) {
 			t.Errorf("the link started %d times", f.links)
 		}
 	})
+}
+
+// A line logged by any part of htc-wsl, with the logger alone, goes to the
+// log it was given and to the distribution's log, with the time and the
+// prefix only in the first.
+func TestServiceLogReachesLink(t *testing.T) {
+	f := newFake(t, baseConf)
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "htc-wsl: ", log.LUTC|log.Ldate))
+	run(t, s)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	s.Log.Printf("wsl.exe: %s", "a line from Windows")
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the line in the distribution", fileHas(logFile, "wsl.exe: a line from Windows"))
+	if !fileHas(logFile, "\nwsl.exe: a line from Windows\n")() {
+		data, _ := os.ReadFile(logFile) //nolint:gosec // a test's file
+		t.Errorf("the distribution's log:\n%s", data)
+	}
+	day := time.Now().UTC().Format("2006/01/02")
+	if !strings.Contains(logs.String(), "htc-wsl: "+day+" wsl.exe: a line from Windows\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// Lines logged while the link does not run wait for it, the last
+// maxBacklog of them, and follow once it runs.
+func TestServiceLogBacklog(t *testing.T) {
+	f := newFake(t, baseConf)
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "", 0))
+	for i := range maxBacklog + 10 {
+		s.Log.Printf("early %03d", i)
+	}
+	s.mu.Lock()
+	n, first := len(s.backlog), s.backlog[0]
+	s.mu.Unlock()
+	if n != maxBacklog || !strings.HasSuffix(first, " early 010") {
+		t.Errorf("%d lines wait, the first %q", n, first)
+	}
+	if !strings.Contains(logs.String(), "early 000\n") || !strings.Contains(logs.String(), "early 209\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+	run(t, s)
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the lines in the distribution", fileHas(logFile, "early 209"))
+	data, _ := os.ReadFile(logFile) //nolint:gosec // a test's file
+	if !strings.Contains(string(data), "while the distribution was down: ") ||
+		!strings.Contains(string(data), " early 010\n") || strings.Contains(string(data), " early 009\n") {
+		t.Errorf("the distribution's log:\n%s", data)
+	}
+}
+
+// recordConn is a link that reads from r, and records what it is sent.
+type recordConn struct {
+	io.Reader
+	mu   sync.Mutex
+	sent bytes.Buffer
+}
+
+func (c *recordConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sent.Write(p)
+}
+
+func (c *recordConn) Close() error { return nil }
+func (c *recordConn) Wait() error  { return nil }
+
+func (c *recordConn) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sent.String()
+}
+
+// The distribution's own lines go into the log, and not back to it.
+func TestServiceLogNotEchoed(t *testing.T) {
+	logs := &logBuffer{}
+	s := New(newFake(t, baseConf), log.New(logs, "", 0))
+	var from bytes.Buffer
+	if err := wsl.NewReport(wsl.KindLog).Set("Line", "from the distribution").Encode(&from); err != nil {
+		t.Fatal(err)
+	}
+	c := &recordConn{Reader: &from}
+	s.conn = &linkConn{conn: c}
+	if err := s.read(c, make(chan linkState, 1), make(chan struct{}, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read: %v", err)
+	}
+	s.Log.Printf("from Windows")
+	if !strings.Contains(logs.String(), "distribution: from the distribution\n") || !strings.Contains(logs.String(), "from Windows\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if sent := c.String(); strings.Contains(sent, "from the distribution") || !strings.Contains(sent, "Line = from Windows") {
+		t.Errorf("sent to the distribution:\n%s", sent)
+	}
 }
 
 // The distribution starts again for a new wsl.conf only once no job runs,

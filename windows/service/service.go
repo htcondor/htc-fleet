@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,13 +95,17 @@ var DefaultTiming = Timing{
 
 // Service is the htc-wsl service.
 type Service struct {
-	P      Platform
+	P Platform
+	// Log is the service's log. New has each of its lines go to the log it
+	// was given and on to the distribution's log, which htc-zygote sends to
+	// fleetd as the log of windows.
 	Log    *log.Logger
 	Timing Timing
 	// Distress, if set, tells fleetd when the link stays down.
 	Distress func(ctx context.Context, s *wsl.Settings, problem string) error
 
-	poke chan struct{}
+	poke  chan struct{}
+	local *log.Logger // the log New was given, alone: for lines only Windows keeps
 
 	mu        sync.Mutex
 	settings  *wsl.Settings
@@ -186,11 +191,30 @@ func (c *linkConn) send(r *wsl.Report) error {
 	return r.Encode(c.conn)
 }
 
-// New makes the service.
+// New makes the service. From then on, each line logged to logger, by any
+// part of htc-wsl, also goes to the distribution's log: logger is the
+// service's alone.
 func New(p Platform, logger *log.Logger) *Service {
-	return &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
+	s := &Service{P: p, Log: logger, Timing: DefaultTiming, poke: make(chan struct{}, 1),
 		waiters: map[string]*waiter{}, sent: make(chan struct{}), leave: make(chan leaveRequest),
 		restart: make(chan restartRequest)}
+	s.local = log.New(logger.Writer(), logger.Prefix(), logger.Flags())
+	// The line goes on without the time and the prefix, which local adds.
+	logger.SetOutput(passOn{s})
+	logger.SetPrefix("")
+	logger.SetFlags(0)
+	return s
+}
+
+// passOn is the output of the service's log: it writes each line to the
+// log New was given, and passes it on to the distribution's log.
+type passOn struct{ s *Service }
+
+func (p passOn) Write(b []byte) (int, error) {
+	line := strings.TrimSuffix(string(b), "\n")
+	err := p.s.local.Output(2, line)
+	p.s.pass(line)
+	return len(b), err
 }
 
 // Poke has the service send the owner's and the host's reports now, for
@@ -202,10 +226,15 @@ func (s *Service) Poke() {
 	}
 }
 
-// logf logs a line, and passes it on to the distribution's log.
+// logf logs a line, which the log passes on to the distribution's log.
 func (s *Service) logf(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	s.Log.Print(line)
+	s.Log.Printf(format, args...)
+}
+
+// pass passes a line of the log on to the distribution's log: at once while
+// the link runs, or once it runs again. It takes s.mu, so nothing logs
+// while holding s.mu.
+func (s *Service) pass(line string) {
 	s.mu.Lock()
 	c := s.conn
 	if c == nil {
@@ -222,13 +251,13 @@ func (s *Service) logf(format string, args ...any) {
 // come before htc-zygote reads it.
 func (s *Service) logNext(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
-	s.Log.Print(line)
+	s.local.Print(line)
 	s.mu.Lock()
 	s.keep(line)
 	s.mu.Unlock()
 }
 
-// keep keeps a line for the next link. s.mu is held.
+// keep keeps a line for the next link, the last maxBacklog. s.mu is held.
 func (s *Service) keep(line string) {
 	s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
 	if len(s.backlog) > maxBacklog {
@@ -848,7 +877,8 @@ func (s *Service) read(conn Conn, states chan linkState, heard chan<- struct{}) 
 			states <- st
 		case wsl.KindLog:
 			line, _ := r.Get("Line")
-			s.Log.Printf("distribution: %s", line)
+			// Only here: the line came from the distribution's log.
+			s.local.Printf("distribution: %s", line)
 		case wsl.KindResult:
 			id, _ := r.Get("Id")
 			s.mu.Lock()

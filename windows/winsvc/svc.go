@@ -90,15 +90,14 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 		return true, 1
 	}
 	logger := log.New(lf, "", log.LstdFlags|log.LUTC)
-	logger.Printf("htc-wsl starting")
 	key, err := service.ReportingKey(filepath.Join(h.p.State, "reporting.key"))
 	if err != nil {
-		logger.Printf("the reporting key: %v", err)
+		logger.Printf("htc-wsl starting: the reporting key: %v", err)
 		return true, 2
 	}
 	plat, err := NewPlatform(h.p, logger, key)
 	if err != nil {
-		logger.Printf("%v", err)
+		logger.Printf("htc-wsl starting: %v", err)
 		return true, 3
 	}
 	defer plat.Close()
@@ -106,6 +105,8 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 	d := &service.Distresser{Key: key, Machine: plat.Machine, Client: &http.Client{Timeout: time.Minute},
 		Logs: func() []string { lines, _ := tail(h.p.Log, 50); return lines }}
 	s.Distress = d.Send
+	// Since New, each line of logger also goes to fleetd.
+	logger.Printf("htc-wsl starting")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
