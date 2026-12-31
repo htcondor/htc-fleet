@@ -326,15 +326,23 @@ func TestWindowsOwner(t *testing.T) {
 	if got := windowsOwnerOf(t, nil, false); got != nil {
 		t.Errorf("not WSL: %v", got)
 	}
-	unknown := append([]field{{"OwnerIdleSeconds", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil}, {"NetworkMetered", nil}}, noGPU()...)
+	unknown := append([]field{{"OwnerIdleSeconds", nil}, {"OwnerUnseenReason", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", nil},
+		{"NetworkMetered", nil}}, noGPU()...)
 	for _, c := range []struct {
 		text *string
 		want []field
 	}{
 		{s("OwnerIdleSeconds = 600\nOwnerLoad = 0.25\nOwnerOnBattery = False\nNetworkMetered = True\nSessions = 1\nTime = 95.5\n"),
-			append([]field{{"OwnerIdleSeconds", int64(600)}, {"OwnerLoad", 0.25}, {"OwnerOnBattery", false}, {"NetworkMetered", true}}, noGPU()...)},
+			append([]field{{"OwnerIdleSeconds", int64(600)}, {"OwnerUnseenReason", nil}, {"OwnerLoad", 0.25}, {"OwnerOnBattery", false},
+				{"NetworkMetered", true}}, noGPU()...)},
 		{s("OwnerIdleSeconds = 0\nOwnerLoad = undefined\nOwnerOnBattery = True\nTime = 99\n"),
-			append([]field{{"OwnerIdleSeconds", int64(0)}, {"OwnerLoad", nil}, {"OwnerOnBattery", true}, {"NetworkMetered", nil}}, noGPU()...)},
+			append([]field{{"OwnerIdleSeconds", int64(0)}, {"OwnerUnseenReason", nil}, {"OwnerLoad", nil}, {"OwnerOnBattery", true},
+				{"NetworkMetered", nil}}, noGPU()...)},
+		// A session that htc-wsl cannot see: why, from a newer htc-wsl.
+		{s("OwnerIdleSeconds = undefined\nOwnerUnseenReason = the session of PC\\alice does not report its input\nOwnerLoad = 0.25\n" +
+			"OwnerOnBattery = False\nNetworkMetered = False\nTime = 99\n"),
+			append([]field{{"OwnerIdleSeconds", nil}, {"OwnerUnseenReason", `the session of PC\alice does not report its input`},
+				{"OwnerLoad", 0.25}, {"OwnerOnBattery", false}, {"NetworkMetered", false}}, noGPU()...)},
 		// Missing, old or from the future is unknown.
 		{nil, unknown}, {s("OwnerIdleSeconds = 600\nTime = 80\n"), unknown}, {s("OwnerIdleSeconds = 600\nTime = 101\n"), unknown},
 		{s("OwnerIdleSeconds = 600\n"), unknown}, {s("OwnerIdleSeconds = 600\nTime = soon\n"), unknown},
@@ -441,6 +449,10 @@ func TestPresence(t *testing.T) {
 		{report(false, int64(399), int64(0)), 314, ""},
 		{report(false, int64(400), int64(0)), 315, "the owner is away: idle for 400 s, nothing on the GPU"},
 		{report(true, nil, nil), 320, "the owner is here: jobs are paused, their activity cannot be seen"},
+		{append(report(false, nil, int64(0)), field{"OwnerUnseenReason", `the session of PC\alice does not report its input`}), 325, ""},
+		{report(false, int64(900), int64(0)), 900, "the owner is away: idle for 900 s, nothing on the GPU"},
+		{append(report(false, nil, int64(0)), field{"OwnerUnseenReason", `the session of PC\alice does not report its input`}), 905,
+			`the owner is here: their activity cannot be seen: the session of PC\alice does not report its input`},
 		{[]field{{"OwnerPaused", false}, {"OwnerGpuProcs", int64(0)}, {"OwnerIdleSeconds", int64(900)}, {"OwnerOnBattery", true}}, 1000, ""},
 	} {
 		if got := p.update(c.fields, c.now); got != c.want {
@@ -450,7 +462,8 @@ func TestPresence(t *testing.T) {
 }
 
 func TestUnknowns(t *testing.T) {
-	got := unknowns([]field{{"OwnerPaused", true}, {"OwnerLoad", nil}, {"HostUtcOffset", nil}, {"Time", "5"}})
+	// OwnerUnseenReason is missing whenever everything can be seen.
+	got := unknowns([]field{{"OwnerPaused", true}, {"OwnerUnseenReason", nil}, {"OwnerLoad", nil}, {"HostUtcOffset", nil}, {"Time", "5"}})
 	if !reflect.DeepEqual(got, []string{"HostUtcOffset", "OwnerLoad"}) {
 		t.Errorf("%v", got)
 	}
@@ -472,7 +485,7 @@ func TestTheOwnersUseOfTheGPU(t *testing.T) {
 	const base = "OwnerIdleSeconds = 600\nTime = 99\n"
 	gpu := func(text string) map[string]any {
 		out := map[string]any{}
-		for _, f := range windowsOwnerOf(t, s(base+text), true)[4:] {
+		for _, f := range windowsOwnerOf(t, s(base+text), true)[5:] {
 			out[f.name] = f.value
 		}
 		return out

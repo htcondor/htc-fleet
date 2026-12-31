@@ -119,7 +119,7 @@ The lines without a setting are fixed. Once no job runs, a changed `wsl.conf` re
 
 "Owner" is whoever uses the PC, at its screen or over Remote Desktop.
 
-`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. Every second it reads `GetLastInputInfo` and tells the service over the service's named pipe; the service files each report under the session of the token that sent it. Every 5 seconds it also asks `SHQueryUserNotificationState`, which answers only in the user's session, and reports `FullScreen = True` for `QUNS_BUSY` (a full-screen program, or presentation settings), `QUNS_RUNNING_D3D_FULL_SCREEN` and `QUNS_PRESENTATION_MODE`. A helper ends a minute after the service is gone.
+`htc-wsl session` runs in every connected session with a user, started by the service on the session's desktop with the user's token, and again if it ends. The service logs each helper that starts, cannot start (with the error) or ends (with its exit status), the sessions that cannot be listed, and a report from a session that it does not follow, and passes those lines on to the distribution's log and so to fleetd; a line that recurs is logged again at most every 30 minutes, with how many times it was left out. Every second it reads `GetLastInputInfo` and tells the service over the service's named pipe; the service files each report under the session of the token that sent it. Every 5 seconds it also asks `SHQueryUserNotificationState`, which answers only in the user's session, and reports `FullScreen = True` for `QUNS_BUSY` (a full-screen program, or presentation settings), `QUNS_RUNNING_D3D_FULL_SCREEN` and `QUNS_PRESENTATION_MODE`. A helper ends a minute after the service is gone.
 
 The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists them with `WTSEnumerateSessions` every 5 seconds:
 
@@ -127,7 +127,7 @@ The service follows sessions through `SERVICE_CONTROL_SESSIONCHANGE` and lists t
 |---|---|
 | Input in any session | its age is the owner's idle time |
 | A session that appears | input |
-| An unlocked, connected session with no report for 10 seconds | the owner is here |
+| An unlocked, connected session with no report for 10 seconds since its last report or its arrival, or sessions that cannot be listed | cannot be seen: `OwnerIdleSeconds` is `undefined` and `OwnerUnseenReason` says why, unless the owner is known to be here |
 | A locked or disconnected session | signed in, not using the PC |
 | Windows shutting down | the owner is here |
 | Signed in, with `ZYGOTE_WSL_WHILE_LOGGED_IN = False` | the owner is here |
@@ -162,7 +162,7 @@ FleetGPUMemoryMB = 0
 Time = 81234.56
 ```
 
-The GPU's lines are in [The GPU](#the-gpu). `Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
+The GPU's lines are in [The GPU](#the-gpu). `OwnerUnseenReason`, only when `OwnerIdleSeconds` is `undefined`, says why, such as `the session of PC\user does not report its input`; `owner-probe` adds it to the `unseen` reason, which makes jobs leave and fleetd show that whether the owner uses the PC cannot be seen, not that the owner uses it. An older service leaves it out, and the reason is then only that the owner's activity cannot be seen. `Time` is the distribution's uptime when the file was written. The link deletes the file when its standard input closes. In `chtc-wsl` releases, `watch` reads this file in place of the desktop, the terminals and the GPU. A missing file, or one 15 seconds old, counts as the owner being here. `owner-probe` decides as on Linux, makes jobs leave on `OwnerOnBattery`, and starts none on `NetworkMetered`. The distribution's own network does not count.
 
 ## The GPU
 

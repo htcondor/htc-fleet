@@ -251,11 +251,7 @@ func TestDecide(t *testing.T) {
 	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{idle}}, s); o.IdleSeconds != 1800 || o.Reason != "" {
 		t.Errorf("idle: %+v", o)
 	}
-	silent := Session{ID: 4, User: "carol", Input: now.Add(-30 * time.Minute), Reported: now.Add(-time.Minute)}
-	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{idle, silent}}, s); o.IdleSeconds != 0 ||
-		!strings.Contains(o.Reason, "carol") {
-		t.Errorf("silent: %+v", o)
-	}
+	silent := Session{ID: 4, User: `PC\carol`, Input: now.Add(-30 * time.Minute), Reported: now.Add(-time.Minute)}
 	locked := silent
 	locked.Locked = true
 	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{locked}}, s); o.IdleSeconds != 1800 {
@@ -287,6 +283,44 @@ func TestDecide(t *testing.T) {
 	}
 	if r := (Owner{Metered: true}).Report(); !strings.Contains(r.Text(), "\nNetworkMetered = True\n") {
 		t.Error(r.Text())
+	}
+}
+
+// A session in use whose helper is silent cannot be seen: jobs stay off, as
+// IdleSeconds -1 says, and the reason names the session, but the owner does
+// not count as here.
+func TestDecideSilentHelper(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	s := &Settings{WhileLoggedIn: true}
+	boot := now.Add(-time.Hour)
+	active := Session{ID: 2, User: "alice", Input: now.Add(-20 * time.Second), Reported: now.Add(-time.Second)}
+	idle := Session{ID: 3, User: "bob", Input: now.Add(-30 * time.Minute), Reported: now}
+	silent := Session{ID: 4, User: `PC\carol`, Input: now.Add(-30 * time.Minute), Reported: now.Add(-time.Minute)}
+	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{idle, silent}}, s); o.IdleSeconds != -1 || o.Reason != "" ||
+		o.Unseen != `the session of PC\carol does not report its input` {
+		t.Errorf("silent: %+v", o)
+	} else if r := o.Report().Text(); !strings.Contains(r, "OwnerIdleSeconds = undefined\n") ||
+		!strings.Contains(r, "\nOwnerUnseenReason = the session of PC\\carol does not report its input\n") {
+		t.Errorf("silent's report: %s", r)
+	}
+	// An owner who is known to be here is here, whatever cannot be seen.
+	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{active, silent}}, s); o.IdleSeconds != 20 || o.Reason == "" ||
+		o.Unseen != "" {
+		t.Errorf("active and silent: %+v", o)
+	}
+	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{silent}, Leaving: true}, s); o.IdleSeconds != 0 ||
+		o.Reason != "Windows is shutting down" || o.Unseen != "" {
+		t.Errorf("leaving and silent: %+v", o)
+	}
+	// A session that has just arrived has until Silent for its helper's
+	// first report, and its arrival is input.
+	arrived := Session{ID: 5, User: `PC\dave`, Arrived: now.Add(-5 * time.Second)}
+	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{arrived}}, s); o.IdleSeconds != 5 || o.Unseen != "" {
+		t.Errorf("arrived: %+v", o)
+	}
+	arrived.Arrived = now.Add(-time.Minute)
+	if o := Decide(Inputs{Now: now, Boot: boot, Sessions: []Session{arrived}}, s); o.IdleSeconds != -1 || !strings.Contains(o.Unseen, "dave") {
+		t.Errorf("arrived, never reported: %+v", o)
 	}
 }
 

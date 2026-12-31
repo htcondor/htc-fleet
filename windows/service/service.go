@@ -82,6 +82,7 @@ type Timing struct {
 	Busy        time.Duration // how long a restart waits for Run before saying that it is busy
 	Glance      time.Duration // how long htc-zygote's glance answers everybody before it is asked again
 	LinkRetry   time.Duration // how long after a failed check of the distribution's link it is checked again
+	Repeat      time.Duration // how long Note leaves out a line it said; 0 leaves out none
 }
 
 // DefaultTiming is the service's.
@@ -89,7 +90,7 @@ var DefaultTiming = Timing{
 	Report: 5 * time.Second, Reload: 30 * time.Second,
 	Backoff: 5 * time.Second, MaxBackoff: 5 * time.Minute, Steady: 2 * time.Minute, Silent: 5 * time.Minute,
 	DistressAt: 15 * time.Minute, DistressGap: 6 * time.Hour, Busy: 5 * time.Second, Glance: 3 * time.Second,
-	LinkRetry: 10 * time.Minute,
+	LinkRetry: 10 * time.Minute, Repeat: 30 * time.Minute,
 }
 
 // Service is the htc-wsl service.
@@ -114,6 +115,7 @@ type Service struct {
 	heard     time.Time // when a link last said something
 	reported  time.Time // when a link last said whether jobs run
 	reason    string    // why the owner counts as here, as last logged
+	unseen    string    // why whether the owner is here cannot be told, as last logged
 	known     bool      // whether reason is known yet
 	gpu       wsl.GPU   // the owner's use of the GPU, as last reported
 	nextID    int
@@ -121,6 +123,7 @@ type Service struct {
 	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
+	noted     notes         // what Note said, and when
 
 	lastGlance    *glance.Glance // what htc-zygote last said for a glance
 	glanceTrouble string         // why htc-zygote last could not say, as logged
@@ -215,6 +218,59 @@ func (s *Service) logf(format string, args ...any) {
 	if c != nil {
 		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
 	}
+}
+
+// Note logs a line, and passes it on to the distribution's log, as logf
+// does, unless it said the same line within Timing.Repeat: what fails over
+// and over, such as a session's helper, is said once, then again at most
+// every Timing.Repeat with how many times it was left out. Platform's code
+// may call it from any goroutine.
+func (s *Service) Note(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	s.mu.Lock()
+	line, ok := s.noted.pass(line, time.Now(), s.Timing.Repeat)
+	s.mu.Unlock()
+	if ok {
+		s.logf("%s", line)
+	}
+}
+
+// notes are the lines that Note said, and when.
+type notes map[string]*noted
+
+// noted is when Note last said a line, and how many times it left it out
+// since.
+type noted struct {
+	at     time.Time
+	missed int
+}
+
+// pass is the line to log, and whether to log it: a line said within every
+// before is left out, and one said again after that says how many times it
+// was. Lines not said for twice every are forgotten.
+func (n *notes) pass(line string, now time.Time, every time.Duration) (string, bool) {
+	if every <= 0 {
+		return line, true
+	}
+	if *n == nil {
+		*n = notes{}
+	}
+	for l, x := range *n {
+		if now.Sub(x.at) > 2*every {
+			delete(*n, l)
+		}
+	}
+	x, ok := (*n)[line]
+	if ok && now.Sub(x.at) < every {
+		x.missed++
+		return "", false
+	}
+	out := line
+	if ok && x.missed > 0 {
+		out = fmt.Sprintf("%s (%d more times since %s)", line, x.missed, x.at.UTC().Format("15:04:05 UTC"))
+	}
+	(*n)[line] = &noted{at: now}
+	return out, true
 }
 
 // logNext logs a line, and passes it on to the distribution's log when the
@@ -636,14 +692,17 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 func (s *Service) reports(settings *wsl.Settings) []*wsl.Report {
 	owner := s.P.Owner(settings)
 	s.mu.Lock()
-	changed := !s.known || owner.Reason != s.reason
-	s.reason, s.known, s.gpu = owner.Reason, true, owner.GPU
+	changed := !s.known || owner.Reason != s.reason || owner.Unseen != s.unseen
+	s.reason, s.unseen, s.known, s.gpu = owner.Reason, owner.Unseen, true, owner.GPU
 	s.mu.Unlock()
 	if changed {
-		if owner.Reason == "" {
-			s.logf("the owner is away; jobs may run")
-		} else {
+		switch {
+		case owner.Reason != "":
 			s.logf("the owner is here: %s", owner.Reason)
+		case owner.Unseen != "":
+			s.logf("whether the owner is here cannot be seen, so no job runs: %s", owner.Unseen)
+		default:
+			s.logf("the owner is away; jobs may run")
 		}
 	}
 	out := []*wsl.Report{owner.Report()}

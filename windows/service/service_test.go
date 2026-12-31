@@ -76,6 +76,7 @@ type fake struct {
 	zygoteOld   bool          // htc-zygote has neither glance nor -screen
 	statusJSON  string        // what htc-zygote status -json prints
 	upgradeEnds []error       // why each UpgradeLink that waited ended
+	owner       *wsl.Owner    // what Owner returns, if not the default
 }
 
 type fakeConn struct {
@@ -283,6 +284,12 @@ func (f *fake) VMCurrent() error {
 func (f *fake) Places() wsl.Places { return f.places }
 
 func (f *fake) Owner(*wsl.Settings) wsl.Owner {
+	f.mu.Lock()
+	o := f.owner
+	f.mu.Unlock()
+	if o != nil {
+		return *o
+	}
 	return wsl.Owner{IdleSeconds: 600, Load: 0.25, Sessions: 1, GPU: wsl.GPU{OK: true, Lent: true, Measured: true,
 		IdleSeconds: 1834, TotalMemoryMB: 12288, Load: 0.07, LoadPeak: 0.31, Engine: "3D", MemoryMB: 612}}
 }
@@ -1898,5 +1905,87 @@ func TestParseGlance(t *testing.T) {
 		if _, ok := parseGlance(c.lines); ok != c.ok {
 			t.Errorf("parseGlance(%q) = %v", c.lines, ok)
 		}
+	}
+}
+
+// An owner who cannot be seen is neither here nor away: the log, the
+// distribution's log and status say which session cannot be seen, and the
+// report says so for the link.
+func TestServiceOwnerUnseen(t *testing.T) {
+	f := newFake(t, baseConf)
+	const why = `the session of PC\alice does not report its input`
+	f.owner = &wsl.Owner{IdleSeconds: -1, Load: 0.25, Sessions: 1, Unseen: why}
+	s, logs := start(t, f)
+	eventually(t, "the owner", fileHas(filepath.Join(f.lp.Run, "owner"), "OwnerUnseenReason = "+why))
+	if !fileHas(filepath.Join(f.lp.Run, "owner"), "OwnerIdleSeconds = undefined")() {
+		t.Error("the owner's idle time is known")
+	}
+	const line = "whether the owner is here cannot be seen, so no job runs: " + why
+	eventually(t, "the log in the distribution", fileHas(filepath.Join(f.lp.Run, "log"), line))
+	if strings.Contains(logs.String(), "the owner is here:") || strings.Contains(logs.String(), "the owner is away") {
+		t.Errorf("log:\n%s", logs)
+	}
+	c := newClient(t, s, Client{})
+	eventually(t, "status", func() bool {
+		lines, _ := c.do("status")
+		return slices.Contains(lines, "Owner: cannot be seen ("+why+")")
+	})
+}
+
+// Note says a line once, then again only after Timing.Repeat, with how many
+// times it left it out; another line is said at once.
+func TestNotesLeaveOutRepeats(t *testing.T) {
+	var n notes
+	t0 := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	const every = 30 * time.Minute
+	const failed = "starting the helper in session 2, of PC\\alice: WTSQueryUserToken: Access is denied."
+	for _, c := range []struct {
+		line string
+		at   time.Duration
+		want string
+		ok   bool
+	}{
+		{failed, 0, failed, true},
+		{failed, 5 * time.Second, "", false},
+		{"started the helper in session 3, of PC\\bob", 6 * time.Second, "started the helper in session 3, of PC\\bob", true},
+		{failed, 10 * time.Second, "", false},
+		{failed, 29 * time.Minute, "", false},
+		{failed, 30 * time.Minute, failed + " (3 more times since 12:00:00 UTC)", true},
+		{failed, 31 * time.Minute, "", false},
+		// A line not said for twice Repeat is forgotten, with what was left out.
+		{failed, 2 * time.Hour, failed, true},
+	} {
+		got, ok := n.pass(c.line, t0.Add(c.at), every)
+		if got != c.want || ok != c.ok {
+			t.Errorf("at %v: %q, %v; want %q, %v", c.at, got, ok, c.want, c.ok)
+		}
+	}
+	if len(n) != 1 {
+		t.Errorf("kept %d lines", len(n))
+	}
+	// Without Repeat, every line is said.
+	var all notes
+	for range 2 {
+		if _, ok := all.pass(failed, t0, 0); !ok {
+			t.Error("left out a line without Repeat")
+		}
+	}
+}
+
+// Note logs here and passes the line on, leaving out repeats.
+func TestServiceNote(t *testing.T) {
+	logs := &logBuffer{}
+	s := New(newFake(t, baseConf), log.New(logs, "", 0))
+	for range 3 {
+		s.Note("reading the sessions: %v", "WTSEnumerateSessions: failed")
+	}
+	if got := strings.Count(logs.String(), "reading the sessions: WTSEnumerateSessions: failed"); got != 1 {
+		t.Errorf("logged %d times:\n%s", got, logs)
+	}
+	s.mu.Lock()
+	backlog := slices.Clone(s.backlog)
+	s.mu.Unlock()
+	if len(backlog) != 1 || !strings.HasSuffix(backlog[0], " reading the sessions: WTSEnumerateSessions: failed") {
+		t.Errorf("kept for the link: %q", backlog)
 	}
 }

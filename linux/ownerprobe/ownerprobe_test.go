@@ -820,3 +820,33 @@ func TestOnlyWhereTheGPUIsSharedDoJobsWithItWait(t *testing.T) {
 		t.Errorf("dropped: %q", out)
 	}
 }
+
+// A session that htc-wsl cannot see keeps jobs off as unseen, not as the
+// owner, and JobsReason names it; an older htc-wsl says only that the
+// activity cannot be seen, and the reason means nothing beside a known idle
+// time.
+func TestWindowsSaysWhatCannotBeSeen(t *testing.T) {
+	in := inputs{
+		disk:  5000,
+		env:   testLimits("JOB_NETWORK", "nat"),
+		fault: func(string) string { return "" },
+		now:   at(0, 12, 0, cst),
+	}
+	const base = "OwnerPaused = False\nOwnerGpuProcs = 0\nOwnerLoad = 0.5\nHostMemAvailableMb = 5000\nHostUtcOffset = -21600\n"
+	in.seen = seenByWatch(base+"OwnerIdleSeconds = undefined\nOwnerUnseenReason = the session of PC\\alice does not report its input\n", true)
+	out, d, err := answer(in)
+	want := "the owner's activity cannot be seen: the session of PC/alice does not report its input"
+	if err != nil || d.mayStart || !d.mustLeave || !strings.Contains(out, "\nJobsBlockedBy = \"unseen\"\n") ||
+		!strings.Contains(out, "\nJobsBlockedReason = \""+want+"\"\n") || !strings.Contains(out, "\nOwnerBack = True\n") ||
+		strings.Contains(out, "OwnerUnseenReason") {
+		t.Errorf("unseen: %q, %+v, %v", out, d, err)
+	}
+	in.seen = seenByWatch(base+"OwnerIdleSeconds = undefined\n", true)
+	if _, d, _ := answer(in); !d.mustLeave || d.why != "the owner's activity cannot be seen" {
+		t.Errorf("an older htc-wsl: %+v", d)
+	}
+	in.seen = seenByWatch(base+"OwnerIdleSeconds = 1000\nOwnerUnseenReason = the session of PC\\alice does not report its input\n", true)
+	if _, d, _ := answer(in); !d.mayStart {
+		t.Errorf("seen: %+v", d)
+	}
+}
