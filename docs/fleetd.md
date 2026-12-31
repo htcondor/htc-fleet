@@ -1349,6 +1349,15 @@ more than a day behind. Until the machine
 itself reports again, its state is "Windows problem". The machine's page
 shows the reports, with the end of the Windows service's log.
 
+A reporting key is bound to one machine that is not revoked. A machine
+that gives a key that another such machine has does not get it, and its
+events say so, once; htc-fleetd logs it with both machines. Once the other
+machine is revoked, the machine's next report binds the key, and a PC that
+enrolls again as a new machine after its old one was revoked takes its key
+along. A report signed with a key that a database of an earlier version
+bound to more than one machine is refused, and logged, until all but one
+of them are revoked.
+
 ## Development
 
 The web interface is in `web/`, a static export of a Next.js application, and is

@@ -52,7 +52,7 @@ func (s *Server) apiDistress(w http.ResponseWriter, r *http.Request, _ *request)
 		apiError(w, http.StatusForbidden, "unknown_key", "no machine here has this key, or it did not sign this")
 	}
 	h, err := s.store.HostByReportingKey(r.Context(), u.Key())
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrKeyShared) {
 		unknown()
 		return
 	}
