@@ -43,7 +43,7 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
           <p className="mb-2 break-words">
             {u.stopped_reason}. Not offered since {dateTime(u.stopped_at)}.
           </p>
-          <p className="mb-2">Resumed, it goes on without the machines that failed. Update now on a machine's page has one try again.</p>
+          <p className="mb-2">Resumed, it goes on without the machines that failed. Update now, on the page of one of them, has it try again.</p>
           <ErrorText error={error} />
           <button type="button" className="btn" disabled={pending} onClick={onResume}>
             Resume the update
