@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/glance"
@@ -390,6 +392,13 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 	t.Helper()
 	logs := &logBuffer{}
 	s := New(f, log.New(logs, "", 0))
+	run(t, s)
+	return s, logs
+}
+
+// run runs s, with short times, until the test ends.
+func run(t *testing.T, s *Service) {
+	t.Helper()
 	s.Timing = Timing{Report: 10 * time.Millisecond, Reload: 20 * time.Millisecond, Backoff: time.Millisecond,
 		MaxBackoff: 5 * time.Millisecond, Steady: time.Hour, Silent: time.Hour, DistressAt: time.Hour, DistressGap: time.Hour,
 		Busy: 20 * time.Millisecond}
@@ -403,7 +412,6 @@ func start(t *testing.T, f *fake) (*Service, *logBuffer) {
 		cancel()
 		<-done
 	})
-	return s, logs
 }
 
 const baseConf = "FLEETD_URL = https://fleet.example.org\nFLEET_POOL = pool.example.org\n"
@@ -441,6 +449,247 @@ func TestServiceReports(t *testing.T) {
 			t.Errorf("the link started %d times", f.links)
 		}
 	})
+}
+
+// A line logged by any part of htc-wsl, with the logger alone, goes to the
+// log it was given and to the distribution's log, with the time and the
+// prefix only in the first.
+func TestServiceLogReachesLink(t *testing.T) {
+	f := newFake(t, baseConf)
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "htc-wsl: ", log.LUTC|log.Ldate))
+	run(t, s)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	s.Log.Printf("wsl.exe: %s", "a line from Windows")
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the line in the distribution", fileHas(logFile, "wsl.exe: a line from Windows"))
+	if data, _ := os.ReadFile(logFile); !slices.Contains(strings.Split(string(data), "\n"), "wsl.exe: a line from Windows") { //nolint:gosec // a test's file
+		t.Errorf("the distribution's log:\n%s", data)
+	}
+	day := time.Now().UTC().Format("2006/01/02")
+	if !strings.Contains(logs.String(), "htc-wsl: "+day+" wsl.exe: a line from Windows\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+}
+
+// Lines logged while the link does not run wait for it, the last
+// maxBacklog of them, and follow once it runs.
+func TestServiceLogBacklog(t *testing.T) {
+	f := newFake(t, baseConf)
+	logs := &logBuffer{}
+	s := New(f, log.New(logs, "", 0))
+	for i := range maxBacklog + 10 {
+		s.Log.Printf("early %03d", i)
+	}
+	s.mu.Lock()
+	n, first := len(s.backlog), s.backlog[0]
+	s.mu.Unlock()
+	if n != maxBacklog || !strings.HasSuffix(first, " early 010") {
+		t.Errorf("%d lines wait, the first %q", n, first)
+	}
+	if !strings.Contains(logs.String(), "early 000\n") || !strings.Contains(logs.String(), "early 209\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+	run(t, s)
+	// Lines logged once the link runs follow the backlog.
+	eventually(t, "the link", statusHas(s, "Distribution: running"))
+	s.Log.Printf("late")
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the lines in the distribution", fileHas(logFile, "late\n"))
+	data, _ := os.ReadFile(logFile) //nolint:gosec // a test's file
+	text := string(data)
+	if !strings.Contains(text, "while the distribution was down: ") || !strings.Contains(text, " early 010\n") ||
+		strings.Contains(text, " early 009\n") || strings.Index(text, " early 209\n") > strings.Index(text, "late\n") {
+		t.Errorf("the distribution's log:\n%s", data)
+	}
+}
+
+// recordConn is a link that reads from r, and records what it is sent.
+type recordConn struct {
+	io.Reader
+	mu   sync.Mutex
+	sent bytes.Buffer
+}
+
+func (c *recordConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sent.Write(p)
+}
+
+func (c *recordConn) Close() error { return nil }
+func (c *recordConn) Wait() error  { return nil }
+
+func (c *recordConn) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sent.String()
+}
+
+// attach has s use conn as its running link, and ends it with the test.
+func attach(t *testing.T, s *Service, conn Conn) *linkConn {
+	t.Helper()
+	c := newLinkConn(conn)
+	s.mu.Lock()
+	s.conn = c
+	s.mu.Unlock()
+	go s.sendLines(c)
+	t.Cleanup(func() {
+		_ = conn.Close()
+		s.down(c)
+		within(t, "sendLines to return", c.done)
+	})
+	return c
+}
+
+// within waits for done, failing after a while.
+func within(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// The distribution's own lines go into the log, and not back to it.
+func TestServiceLogNotEchoed(t *testing.T) {
+	logs := &logBuffer{}
+	s := New(newFake(t, baseConf), log.New(logs, "", 0))
+	var from bytes.Buffer
+	if err := wsl.NewReport(wsl.KindLog).Set("Line", "from the distribution").Encode(&from); err != nil {
+		t.Fatal(err)
+	}
+	c := &recordConn{Reader: &from}
+	attach(t, s, c)
+	if err := s.read(c, make(chan linkState, 1), make(chan struct{}, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read: %v", err)
+	}
+	s.Log.Printf("from Windows")
+	if !strings.Contains(logs.String(), "distribution: from the distribution\n") || !strings.Contains(logs.String(), "from Windows\n") {
+		t.Errorf("log:\n%s", logs)
+	}
+	eventually(t, "the line from Windows", func() bool { return strings.Contains(c.String(), "Line = from Windows") })
+	if sent := c.String(); strings.Contains(sent, "from the distribution") {
+		t.Errorf("sent to the distribution:\n%s", sent)
+	}
+}
+
+// stuckConn is a link that never reads what it is sent, until it is closed.
+type stuckConn struct {
+	io.Reader
+	w *io.PipeWriter
+}
+
+func newStuckConn() *stuckConn {
+	_, w := io.Pipe()
+	return &stuckConn{Reader: strings.NewReader(""), w: w}
+}
+
+func (c *stuckConn) Write(p []byte) (int, error) { return c.w.Write(p) }
+func (c *stuckConn) Close() error                { return c.w.Close() }
+func (c *stuckConn) Wait() error                 { return nil }
+
+// Logging does not wait for a link that does not read: the lines wait for
+// the next link, the last maxBacklog of them, in order.
+func TestServiceLogLinkNotReading(t *testing.T) {
+	logs := &logBuffer{}
+	s := New(newFake(t, baseConf), log.New(logs, "", 0))
+	conn := newStuckConn()
+	c := attach(t, s, conn)
+	// sendLines holds one queue at most, which it cannot send; the next
+	// overflows.
+	const n = 2*maxQueue + 10
+	logged := make(chan struct{})
+	go func() {
+		for i := range n {
+			s.Log.Printf("line %03d", i)
+		}
+		close(logged)
+	}()
+	within(t, "the lines to be logged", logged)
+	if !strings.Contains(logs.String(), fmt.Sprintf("line %03d\n", n-1)) {
+		t.Errorf("log:\n%s", logs)
+	}
+	s.mu.Lock()
+	waiting := len(s.backlog)
+	s.mu.Unlock()
+	if waiting == 0 {
+		t.Error("no line waits for the next link")
+	}
+
+	// Once the link ends, every line that was not sent waits for the next.
+	_ = conn.Close()
+	s.down(c)
+	within(t, "sendLines to return", c.done)
+	s.mu.Lock()
+	backlog := slices.Clone(s.backlog)
+	s.mu.Unlock()
+	if len(backlog) != maxBacklog {
+		t.Fatalf("%d lines wait", len(backlog))
+	}
+	for i, l := range backlog {
+		if want := fmt.Sprintf(" line %03d", n-maxBacklog+i); !strings.HasSuffix(l, want) {
+			t.Fatalf("waiting line %d is %q, not ...%q", i, l, want)
+		}
+	}
+}
+
+// The lines reach the distribution in the order they were logged.
+func TestServiceLogOrder(t *testing.T) {
+	f := newFake(t, baseConf)
+	s, _ := start(t, f)
+	eventually(t, "the state", statusHas(s, "Jobs running: 0"))
+	const n = 300
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range n {
+			s.Log.Printf("ordered %03d", i)
+		}
+	})
+	wg.Wait()
+	logFile := filepath.Join(f.lp.Run, "log")
+	eventually(t, "the last line", fileHas(logFile, fmt.Sprintf("ordered %03d", n-1)))
+	data, _ := os.ReadFile(logFile) //nolint:gosec // a test's file
+	var got []string
+	for l := range strings.Lines(string(data)) {
+		if strings.HasPrefix(l, "ordered ") {
+			got = append(got, strings.TrimSpace(l))
+		}
+	}
+	if len(got) != n {
+		t.Fatalf("%d lines reached the distribution", len(got))
+	}
+	for i, l := range got {
+		if want := fmt.Sprintf("ordered %03d", i); l != want {
+			t.Fatalf("line %d is %q, not %q", i, l, want)
+		}
+	}
+}
+
+// A line too long for the link is cut, and says so; the log keeps it whole.
+func TestServiceLogClip(t *testing.T) {
+	logs := &logBuffer{}
+	s := New(newFake(t, baseConf), log.New(logs, "", 0))
+	c := &recordConn{Reader: strings.NewReader("")}
+	attach(t, s, c)
+	long := strings.Repeat("é", 300<<10) // two bytes each: past wsl.MaxReport
+	s.Log.Print(long)
+	s.Log.Print("after")
+	eventually(t, "the line after", func() bool { return strings.Contains(c.String(), "Line = after") })
+	if !strings.Contains(logs.String(), long+"\n") {
+		t.Error("the log lost the long line")
+	}
+	dec := wsl.NewDecoder(strings.NewReader(c.String()))
+	r, err := dec.Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _ := r.Get("Line")
+	if want := fmt.Sprintf(" ... (%d more bytes)", len(long)-maxLine); len(line) > maxLine+len(want) ||
+		!strings.HasSuffix(line, want) || !strings.HasPrefix(line, "éé") || !utf8.ValidString(line) {
+		t.Errorf("sent a line of %d bytes ending %q", len(line), line[max(0, len(line)-40):])
+	}
 }
 
 // The distribution starts again for a new wsl.conf only once no job runs,

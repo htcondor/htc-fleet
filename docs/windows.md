@@ -120,7 +120,7 @@ In a terminal:
 | `glance` | How the PC stands for you, as JSON |
 | `pause` | Jobs leave, and no more start until you resume |
 | `resume` | Lend the PC again |
-| `logs` | The end of the log |
+| `logs` | The end of the log, which also reaches fleetd as the log `windows` |
 | `connect` | Wait for the PC to be ready, then connect it to the fleet |
 | `enroll` | Connect the PC, if the installer did not |
 | `restart` | Restart the distribution and htc-zygote, without restarting Windows; running containers stop. While jobs run, or while it is not known whether they do, it asks for `-force` |
