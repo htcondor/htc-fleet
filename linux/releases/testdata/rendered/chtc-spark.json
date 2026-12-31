@@ -370,6 +370,11 @@
           "template": "@ep.machine.conf"
         },
         {
+          "path": "condor.d/15-host.conf",
+          "template": "",
+          "layer": "host"
+        },
+        {
           "path": "condor.d/20-policy.conf",
           "template": "@ep.policy.conf"
         },
@@ -435,5 +440,5 @@
       "job_label": "edu.wisc.chtc.htc-ep.job=true"
     }
   ],
-  "min_zygote": "v0.1.0"
+  "min_zygote": "v0.1.1-rc.18"
 }

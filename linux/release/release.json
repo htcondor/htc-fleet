@@ -3,7 +3,7 @@
   "name": "chtc-spark",
   "version": "@VERSION@",
   "epoch": 0,
-  "min_zygote": "v0.1.0",
+  "min_zygote": "v0.1.1-rc.18",
   "networks": [
     {
       "name": "htc-ep",
@@ -250,6 +250,10 @@
         {
           "path": "condor.d/10-machine.conf",
           "template": "@ep.machine.conf"
+        },
+        {
+          "path": "condor.d/15-host.conf",
+          "layer": "host"
         },
         {
           "path": "condor.d/20-policy.conf",

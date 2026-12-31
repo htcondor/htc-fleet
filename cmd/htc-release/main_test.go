@@ -204,6 +204,27 @@ func TestMinZygote(t *testing.T) {
 	}
 }
 
+// render fills in the host layer with -host-id, and leaves it empty without.
+func TestRenderHostID(t *testing.T) {
+	d := filepath.Join(t.TempDir(), "r")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(d, "release.json"), `{"format": 2, "name": "r", "version": "1", "epoch": 0, "min_zygote": "v0.1.1-rc.18",
+		"components": [{"name": "app", "image": "example.org/app@sha256:`+strings.Repeat("a", 64)+`", "network": "none",
+		"config_dir": "/etc/app", "files": [{"path": "host.conf", "layer": "host"}]}]}`)
+	must(t, "check", d)
+	if out := must(t, "render", "-host-id", "h-7kq2m9xw4c", d); !strings.Contains(out, `FLEET_HOST_ID = h-7kq2m9xw4c\n`) {
+		t.Errorf("with -host-id:\n%s", out)
+	}
+	if out := must(t, "render", d); strings.Contains(out, "FLEET_HOST_ID") {
+		t.Errorf("without -host-id:\n%s", out)
+	}
+	if _, err := do(t, "render", "-host-id", "h 1", d); err == nil {
+		t.Error("a malformed identifier is taken")
+	}
+}
+
 func readTestKey(t *testing.T, path string) *mldsa.PrivateKey {
 	t.Helper()
 	key, err := readKey(path)

@@ -101,6 +101,51 @@ func TestPlanLayers(t *testing.T) {
 	}
 }
 
+// The host layer has the identifier that the service sends, and a new one
+// is another plan, whose container is replaced.
+func TestPlanHostLayer(t *testing.T) {
+	key, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := knobbed()
+	r.Components[0].Files = append(r.Components[0].Files, release.File{Path: "condor.d/15-host.conf", Layer: release.LayerHost})
+	e, err := release.Sign(r, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := release.Keys([]*mldsa.PublicKey{key.PublicKey()})
+	allow := &Policy{Images: []string{"reg.test/"}, HostNetwork: true, DockerSocket: true}
+	plan := func(id string) *plan {
+		t.Helper()
+		p, err := makePlan(&api.Desired{Release: e, HostID: id}, trust, allow, nil, "linux/amd64", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b, none := plan("h-aaaaaaaaaa"), plan("h-bbbbbbbbbb"), plan("")
+	if got := a.rel.Components[0].Files[3].Template; got != "# Written by htc-zygote: the machine's identifier at the service.\nFLEET_HOST_ID = h-aaaaaaaaaa\n" {
+		t.Errorf("host layer %q", got)
+	}
+	if got := none.rel.Components[0].Files[3].Template; got != "# Written by htc-zygote: the machine's identifier at the service.\n" {
+		t.Errorf("host layer without an identifier %q", got)
+	}
+	if a.key == b.key || a.key == none.key {
+		t.Error("the plan's key does not cover the identifier")
+	}
+	if a.parts["ep"].hash == b.parts["ep"].hash {
+		t.Error("a new identifier does not replace the container")
+	}
+	if _, err := makePlan(&api.Desired{Release: e, HostID: "h-1\nSTART = True"}, trust, allow, nil, "linux/amd64", ""); err == nil ||
+		!strings.Contains(err.Error(), "cannot be filled in") {
+		t.Errorf("a malformed identifier: %v", err)
+	}
+	if !slices.Contains(release.Features, release.FeatureHostID) {
+		t.Error("the host layer is not among the features reported")
+	}
+}
+
 func TestReportsReleaseFormats(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		running(w)

@@ -149,8 +149,8 @@ func TestNothingIsLeftToFillIn(t *testing.T) {
 	for _, variant := range variants {
 		out, rel := write(t, testImages[0], variant)
 		eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3}, variant)
-		// The ep's AppArmor profile has userns, and the ep has docker_jobs.
-		eq(t, rel["min_zygote"], "v0.1.0", variant)
+		// The ep has the host layer.
+		eq(t, rel["min_zygote"], "v0.1.1-rc.18", variant)
 		images := map[any]bool{}
 		for _, c := range components(rel) {
 			images[c["image"]] = true
@@ -767,6 +767,13 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 		}
 		eq(t, outbound, wantOutbound, variant)
 		eq(t, paths[len(paths)-3:], []string{beforeRelease, "condor.d/90-release.conf", "condor.d/91-users.conf"}, variant)
+		// The machine's identifier comes after the common file, which makes it STARTD_NAME, and
+		// a new one replaces the container.
+		eq(t, paths[:3], []string{"condor.d/05-common.conf", "condor.d/10-machine.conf", "condor.d/15-host.conf"}, variant)
+		eq(t, []any{files[2]["layer"], truth(files[2]["reload"])}, []any{"host", false}, variant)
+		if !regexp.MustCompile(`(?m)^STARTD_NAME = \$\(FLEET_HOST_ID\)$`).MatchString(readFile(t, filepath.Join(out, "ep.common.conf"))) {
+			t.Errorf("%v: ep.common.conf does not name the startd after the machine's identifier", variant)
+		}
 		var lastPaths []any
 		var lastLayers []any
 		for _, f := range files[len(files)-8:] {
@@ -811,7 +818,7 @@ func TestTheMacRelease(t *testing.T) {
 	out, rel := write(t, "", "chtc-mac")
 	eq(t, []any{rel["name"], rel["platform"], rel["format"]}, []any{"chtc-mac", "darwin/arm64", 2})
 	eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3})
-	eq(t, rel["min_zygote"], "v0.1.1-rc.17")
+	eq(t, rel["min_zygote"], "v0.1.1-rc.18")
 	if _, ok := rel["networks"]; ok {
 		t.Error("chtc-mac has networks")
 	}
@@ -820,6 +827,15 @@ func TestTheMacRelease(t *testing.T) {
 	eq(t, having(rel, func(c m) bool { _, ok := c["image"]; return ok }), []string{})
 	eq(t, component(rel, "condor")["after"], []string{"guard"})
 	eq(t, component(rel, "condor")["token_file"], "/private/var/htc-mac/tokens.d/pool")
+	// The machine's identifier, which 00-common.conf makes STARTD_NAME, is written beside
+	// pool.conf; a new one restarts HTCondor.
+	var hostFiles []any
+	for _, f := range component(rel, "condor")["files"].([]any) { //nolint:forcetypeassert // a list
+		if f := obj(f); f["layer"] == "host" {
+			hostFiles = append(hostFiles, []any{f["path"], truth(f["reload"])})
+		}
+	}
+	eq(t, hostFiles, []any{[]any{"host.conf", false}})
 	vars := obj(rel["variables"])
 	eq(t, slices.Sorted(maps.Keys(vars)), []string{"AllowedJobs", "CCB_OUTBOUND_NEXT_HOP", "CONDOR_HOST", "HTC_EP_ALLOWED_USERS", "USE_OUTBOUND_CCB"})
 	eq(t, obj(vars["AllowedJobs"])["type"], "expr")

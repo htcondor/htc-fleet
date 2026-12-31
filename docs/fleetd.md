@@ -273,6 +273,29 @@ A token stays valid until it expires, also after its machine is revoked. The
 machine's page lists the identifiers of its tokens, for use in
 `SEC_TOKEN_REVOCATION_EXPR`.
 
+A machine's startd is named after its identifier here, the `{host}` of its
+token's identity: a release's `host` layer sets `FLEET_HOST_ID`, and the
+execution point's configuration makes it `STARTD_NAME`. Slots are
+`slot1@<id>@<host>`, and the startd `<id>@<host>`. With this on the central
+manager, the collector takes an ad authenticated with a machine's token only if
+its `Name` has that machine's identifier:
+
+```
+FLEET_TOKEN_IDENTITY_RE = ^([A-Za-z0-9._-]+)@pool[.]example[.]org$
+COLLECTOR_REQUIREMENTS = ($(COLLECTOR_REQUIREMENTS:True)) && \
+    (regexp("$(FLEET_TOKEN_IDENTITY_RE)", AuthenticatedIdentity ?: "") =!= True || \
+     regexps("^(slot[0-9_]+@)?([^@]+)@", Name ?: "", "\2") =?= \
+     regexps("$(FLEET_TOKEN_IDENTITY_RE)", AuthenticatedIdentity, "\1"))
+```
+
+`FLEET_TOKEN_IDENTITY_RE` must follow `FLEETD_POOL_TOKEN_IDENTITY`, as the
+collector records it in `AuthenticatedIdentity`: `([A-Za-z0-9._-]+)` for
+`{host}` and `[.]` for each dot. For `fleet-{host}@pool.example.org` it is
+`^fleet-([A-Za-z0-9._-]+)@pool[.]example[.]org$`. `\1` and `\2` have one
+backslash. Ads of other identities are taken as before. Put it after any other
+`COLLECTOR_REQUIREMENTS`. The ads of a machine whose release has no `host`
+layer are refused.
+
 ### Advertising machines
 
 Off by default. htc-fleetd can send an ad for each machine to the collectors of
@@ -375,8 +398,8 @@ identity of its token, `FLEETD_POOL_TOKEN_IDENTITY`, which the collector
 records as `AuthenticatedIdentity`. Such a machine is looked for only at a
 collector that has sent an ad with the identity of one of htc-fleetd's tokens
 since htc-fleetd started. Another machine is known by its host name: an ad
-whose `Machine`, or host in `Name`, begins with the first part of the
-machine's host name, whole or followed by `-`.
+whose `Machine`, or host in `Name` after its last `@`, begins with the first
+part of the machine's host name, whole or followed by `-`.
 
 A machine that the collector lacks in two rounds in a row has a problem, such
 as "cm.example.org has no ad from this machine." If the machine's HTCondor

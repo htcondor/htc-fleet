@@ -33,7 +33,9 @@ const usage = `Usage:
                                                       uses needs
   htc-release sign -key KEYFILE DIR                   print the signed release, with its
                                                       min_zygote signed beside it
-  htc-release render [-set name=value]... DIR         print the release with values filled in
+  htc-release render [-set name=value]... [-host-id ID] DIR
+                                                      print the release with values filled in,
+                                                      and ID in its host layer
   htc-release verify -pub PUBFILE [-endorsement FILE]... [-fleet URL] FILE
                                                       check a signed release and print it; it
                                                       may be signed by a key that an
@@ -87,6 +89,7 @@ func run(args []string) error {
 	fleet := fs.String("fleet", "", "")
 	days := fs.Int("days", 365, "")
 	note := fs.String("note", "", "")
+	hostID := fs.String("host-id", "", "")
 	var endorsements []string
 	fs.Func("endorsement", "", func(s string) error { endorsements = append(endorsements, s); return nil })
 	values := map[string]string{}
@@ -134,7 +137,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		out, err := r.Render(values)
+		out, err := r.RenderLayers(release.Layers{Profile: values, HostID: *hostID})
 		if err != nil {
 			return err
 		}

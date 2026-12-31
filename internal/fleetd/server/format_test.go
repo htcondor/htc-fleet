@@ -121,3 +121,59 @@ func TestFormatConfGoesToHostsThatReadIt(t *testing.T) {
 		t.Errorf("still held: %v", d.Values)
 	}
 }
+
+// A release with the host layer is sent with the machine's identifier, which
+// the machine's page shows in the layer; one without it is sent none. A
+// machine that does not know the layer keeps its previous configuration.
+func TestHostLayerHasTheMachinesIdentifier(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	knows, old := f.joined(stan, "knows"), f.joined(stan, "old")
+	reportFormats(t, knows, f.desired(knows), release.Formats)
+	old.Features = []string{release.FeatureReport, release.FeatureDNS, release.FeatureDockerJobs}
+	reportFormats(t, old, f.desired(old), release.Formats)
+
+	f.commit(map[string]any{
+		"releases/k1.json":      knobRelease(),
+		"profiles/default.json": nil,
+		"profiles/default.conf": "FLEET_RELEASE = k/1\n",
+	})
+	f.srv.Sync(t.Context())
+	k1 := f.desired(knows)
+	if k1.Release == nil || k1.HostID != "" {
+		t.Fatalf("without the host layer: %+v", k1)
+	}
+	reportFormats(t, old, f.desired(old), release.Formats)
+
+	k2 := knobRelease()
+	k2.Version = "2"
+	k2.Components[0].Files = append(k2.Components[0].Files, release.File{Path: "15-host.conf", Layer: release.LayerHost})
+	f.commit(map[string]any{
+		"releases/k2.json":      k2,
+		"profiles/default.conf": "FLEET_RELEASE = k/2\n",
+	})
+	f.srv.Sync(t.Context())
+	id := knows.Token.HostID
+	d := f.desired(knows)
+	if d.HostID != id {
+		t.Fatalf("host_id %q, want %q", d.HostID, id)
+	}
+	reportFormats(t, knows, d, release.Formats)
+	var host string
+	for _, c := range stan.machine(id).Rendered {
+		for _, file := range c.Files {
+			if strings.HasSuffix(file.Path, "/15-host.conf") {
+				host = file.Text
+			}
+		}
+	}
+	if host != "# Written by htc-zygote: the machine's identifier at the service.\nFLEET_HOST_ID = "+id+"\n" {
+		t.Errorf("host layer %q", host)
+	}
+	if d := f.desired(old); d.Release.Digest() != k1.Release.Digest() || d.HostID != "" {
+		t.Errorf("a machine without the host layer was sent it: %+v", d)
+	}
+	if m := stan.machine(old.Token.HostID); !strings.Contains(m.Held, "k 2") {
+		t.Errorf("held %q", m.Held)
+	}
+}

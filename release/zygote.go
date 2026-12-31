@@ -95,6 +95,7 @@ const (
 	// apparmor_parser cannot parse it, as in Ubuntu 22.04.
 	zygoteUserns     = "v0.1.0-rc.19"
 	zygoteDockerJobs = "v0.1.0"
+	zygoteHostID     = "v0.1.1-rc.18"
 )
 
 // ZygoteNeeded is the oldest htc-zygote that runs the release, as far as
@@ -140,6 +141,9 @@ func (r *Release) ZygoteNeeded() (version, why string) {
 		if c.DockerJobs != nil {
 			need(zygoteDockerJobs, "the Docker socket for the jobs of component "+c.Name)
 		}
+	}
+	if r.UsesHostID() {
+		need(zygoteHostID, "the host layer")
 	}
 	return version, why
 }

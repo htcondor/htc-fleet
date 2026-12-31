@@ -342,6 +342,7 @@ func (h *Host) StatusFor(d *api.Desired) (*api.Status, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.HostID = d.HostID
 	full, err := r.RenderLayers(l)
 	if err != nil {
 		return nil, err

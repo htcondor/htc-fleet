@@ -386,3 +386,62 @@ func TestContinuedValue(t *testing.T) {
 		t.Errorf("a backslash within: %v", err)
 	}
 }
+
+// The host layer has the machine's identifier at the service, or nothing
+// without one. Hosts from before it are not sent a release that has it.
+func TestHostLayer(t *testing.T) {
+	r := knobbed()
+	if r.UsesHostID() || slices.Contains(r.Needs(), FeatureHostID) {
+		t.Error("a release without the host layer uses it")
+	}
+	r.Components[0].Files = append(r.Components[0].Files, File{Path: "condor.d/15-host.conf", Layer: LayerHost})
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.UsesHostID() || !slices.Contains(r.Needs(), FeatureHostID) {
+		t.Error("the host layer is not used")
+	}
+	if v, why := r.ZygoteNeeded(); v != "v0.1.1-rc.18" || why != "the host layer" {
+		t.Errorf("needs %q for %q", v, why)
+	}
+	hop := map[string]string{"CCB_OUTBOUND_NEXT_HOP": "wss://ccb.example.org/x"}
+	for id, want := range map[string]string{
+		"h-7kq2m9xw4c": "# Written by htc-zygote: the machine's identifier at the service.\nFLEET_HOST_ID = h-7kq2m9xw4c\n",
+		"":             "# Written by htc-zygote: the machine's identifier at the service.\n",
+	} {
+		out, err := r.RenderLayers(Layers{Profile: hop, HostID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := files(out)["condor.d/15-host.conf"]; got != want {
+			t.Errorf("%q: %q", id, got)
+		}
+	}
+	for _, id := range []string{"h-1\nSTART = True", "h 1", "$(FULL_HOSTNAME)", "h@x", strings.Repeat("h", 65)} {
+		if _, err := r.RenderLayers(Layers{Profile: hop, HostID: id}); err == nil || !strings.Contains(err.Error(), "the machine's identifier") {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+
+	reload := knobbed()
+	reload.Components[0].Files = append(reload.Components[0].Files, File{Path: "condor.d/15-host.conf", Layer: LayerHost, Reload: true})
+	if err := reload.Validate(); err == nil || !strings.Contains(err.Error(), "the host layer is not reloaded") {
+		t.Errorf("reload: %v", err)
+	}
+	twice := knobbed()
+	twice.Components[0].Files = append(twice.Components[0].Files,
+		File{Path: "condor.d/15-host.conf", Layer: LayerHost}, File{Path: "condor.d/16-host.conf", Layer: LayerHost})
+	if err := twice.Validate(); err == nil || !strings.Contains(err.Error(), "a second file for layer host") {
+		t.Errorf("twice: %v", err)
+	}
+	declared := knobbed()
+	declared.Variables[HostIDVariable] = Variable{Type: "string", Default: ptr("")}
+	if err := declared.Validate(); err == nil || !strings.Contains(err.Error(), "variable name FLEET_HOST_ID") {
+		t.Errorf("declared: %v", err)
+	}
+	first := sample()
+	first.Components[1].Files = append(first.Components[1].Files, File{Path: "host.conf", Layer: LayerHost})
+	if err := first.Validate(); err == nil || !strings.Contains(err.Error(), "a layer needs format 2") {
+		t.Errorf("format 1: %v", err)
+	}
+}

@@ -329,8 +329,9 @@ func shortName(name string) string {
 }
 
 // match returns the machines whose ads a collector sent. A machine known by
-// name matches an ad whose Machine, or the host in its Name, begins with the
-// first part of the machine's host name, whole or followed by '-'.
+// name matches an ad whose Machine, or the host in its Name, after the last
+// '@', begins with the first part of the machine's host name, whole or
+// followed by '-'.
 func (p *poolChecker) match(addr string, ads []*classad.ClassAd, hs []*poolHost) map[string]bool {
 	present := map[string]bool{}
 	byName := map[string][]string{}
@@ -352,8 +353,7 @@ func (p *poolChecker) match(addr string, ads []*classad.ClassAd, hs []*poolHost)
 			names = append(names, m)
 		}
 		if n, ok := ad.EvaluateAttrString("Name"); ok {
-			_, host, _ := strings.Cut(n, "@")
-			names = append(names, host)
+			names = append(names, nameHost(n))
 		}
 		for _, n := range names {
 			short, _, _ := strings.Cut(strings.ToLower(n), ".")
@@ -367,6 +367,12 @@ func (p *poolChecker) match(addr string, ads []*classad.ClassAd, hs []*poolHost)
 		}
 	}
 	return present
+}
+
+// nameHost is the host in an ad's Name, after the last '@': slot1@host,
+// slot1@id@host and id@host all name host.
+func nameHost(name string) string {
+	return name[strings.LastIndex(name, "@")+1:]
 }
 
 // collectorName is a collector as the page shows it: its host alone, if
