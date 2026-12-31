@@ -2,6 +2,7 @@ package server
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,6 +37,8 @@ func (s *Server) zygoteFix(h *store.Host, need string) string {
 			return "It updates itself, but the update to " + st.update.Version + " is stopped."
 		case snap == nil || !snap.Fleet.Updates.For(h.Profile):
 			return "It updates itself, but it is not included in the update to " + st.update.Version + "."
+		case slices.Contains(st.rollout.Excused, h.ID) && s.offer(h) == nil:
+			return "It updates itself, but it could not install " + st.update.Version + "; Update now tries again."
 		}
 		return "It updates itself to " + st.update.Version + "."
 	}

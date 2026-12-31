@@ -122,7 +122,7 @@ func testUpdateNow(t *testing.T) {
 
 	// Not while the update is stopped.
 	waiting := queued[2]
-	must(t, f.srv.store.StopUpdate(ctx, st.rollout, "testing"))
+	must(t, f.srv.store.StopUpdate(ctx, st.rollout, "testing", nil))
 	_, err := f.srv.readUpdate(ctx)
 	must(t, err)
 	expectRefused(t, olive, waiting, "update_stopped")

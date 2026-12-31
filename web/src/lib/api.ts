@@ -743,6 +743,9 @@ export interface Updates {
   off: number;
   no_package: number;
   failing: Impact[];
+  // Machines that could not install it when staff resumed it. They are
+  // offered it again only through Update now, and do not stop it again.
+  excused: Impact[];
 }
 
 // A team, as its viewer sees it. Others see only visible teams; a team's
