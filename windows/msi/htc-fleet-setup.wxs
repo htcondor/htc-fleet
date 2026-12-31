@@ -16,7 +16,8 @@
   Then "Connect this PC" runs "htc-wsl connect -window", as an administrator:
   a window, with no console.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Bundle Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
           UpgradeCode="{25F58966-81DE-4696-AEA6-6338902FA2D3}" AboutUrl="https://github.com/htcondor/htc-fleet">
     <BootstrapperApplication>
@@ -33,6 +34,10 @@
 
     <!-- The fleet's address. It is kept for after a restart. -->
     <Variable Name="SERVICE" bal:Overridable="yes" Persisted="yes" />
+    <!-- For the window's checks of the address (setup-theme.xml): whether the PC has a fleet already, and a
+         quotation mark, which Burn's conditions cannot write. -->
+    <util:FileSearch Variable="FleetSetUp" Path="[CommonAppDataFolder]htc-fleet\config.d\00-install.conf" Result="exists" />
+    <Variable Name="QuoteMark" Value="&quot;" />
     <!-- 4 when the window shows: prepare then shows why it stops. -->
     <SetVariable Id="SetupUILevel" Variable="SetupUILevel" Value="[WixBundleUILevel]" Type="numeric" />
 
