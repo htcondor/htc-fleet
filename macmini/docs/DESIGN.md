@@ -84,7 +84,7 @@ The supported alternatives are these:
 
 ## The GPU
 
-Metal works from inside the sandbox at native speed. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac-gpu` instead. It takes `condor_gpu_discovery`'s options and prints the same form, from Metal and the IORegistry. With `HTC_MAC_GPU = False` the slot has no GPU.
+Metal, Metal Performance Shaders and MPSGraph work from inside the sandbox at native speed; tests run each, and llama.cpp when `HTC_MAC_TEST_GGUF` names a model. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac-gpu` instead. It takes `condor_gpu_discovery`'s options and prints the same form, from Metal and the IORegistry. With `HTC_MAC_GPU = False` the slot has no GPU.
 
 The slot advertises one GPU, `GPU-apple0`, with these properties:
 
