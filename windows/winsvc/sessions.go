@@ -19,12 +19,19 @@ import (
 type tracker struct {
 	mu       sync.Mutex
 	sessions map[uint32]*wsl.Session
-	helpers  map[uint32]windows.Handle
+	helpers  map[uint32]helper
 	leaving  bool
 }
 
+// helper is a session's running helper, and the session's user when it
+// started.
+type helper struct {
+	process windows.Handle
+	user    string
+}
+
 func newTracker() *tracker {
-	return &tracker{sessions: map[uint32]*wsl.Session{}, helpers: map[uint32]windows.Handle{}}
+	return &tracker{sessions: map[uint32]*wsl.Session{}, helpers: map[uint32]helper{}}
 }
 
 // refresh reads Windows' sessions, and returns them.
@@ -76,15 +83,18 @@ func (t *tracker) refresh(now time.Time) ([]wsl.Session, error) {
 	return out, nil
 }
 
-// input is a helper's report.
-func (t *tracker) input(id uint32, r wsl.HelperReport, now time.Time) {
+// input is a helper's report. It says whether the session is one that the
+// service follows.
+func (t *tracker) input(id uint32, r wsl.HelperReport, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if s, ok := t.sessions[id]; ok {
+	s, ok := t.sessions[id]
+	if ok {
 		s.Input = now.Add(-r.Idle)
 		s.Reported = now
 		s.FullScreen, s.FullScreenKnown = r.FullScreen, r.FullScreenKnown
 	}
+	return ok
 }
 
 // list is the sessions as last refreshed, with their helpers' reports.
@@ -98,13 +108,17 @@ func (t *tracker) list() []wsl.Session {
 	return out
 }
 
-// startHelpers starts the helper in each session that has none running.
+// startHelpers starts the helper in each session that has none running,
+// and logs each helper that ended, each that started and each that could
+// not, once it no longer holds the tracker.
 func (t *tracker) startHelpers(log func(string, ...any)) {
+	var lines []string
+	say := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	for id, h := range t.helpers {
-		if ev, _ := windows.WaitForSingleObject(h, 0); ev != uint32(windows.WAIT_TIMEOUT) {
-			_ = windows.CloseHandle(h)
+		if ev, _ := windows.WaitForSingleObject(h.process, 0); ev != uint32(windows.WAIT_TIMEOUT) {
+			say("the helper in session %d, of %s, ended: %s", id, h.user, ended(h.process))
+			_ = windows.CloseHandle(h.process)
 			delete(t.helpers, id)
 		}
 	}
@@ -114,11 +128,25 @@ func (t *tracker) startHelpers(log func(string, ...any)) {
 		}
 		h, err := startHelper(id)
 		if err != nil {
-			log("starting the helper in session %d: %v", id, err)
+			say("starting the helper in session %d, of %s: %v", id, s.User, err)
 			continue
 		}
-		t.helpers[id] = h
+		say("started the helper in session %d, of %s", id, s.User)
+		t.helpers[id] = helper{process: h, user: s.User}
 	}
+	t.mu.Unlock()
+	for _, l := range lines {
+		log("%s", l)
+	}
+}
+
+// ended is how a process that ended ended.
+func ended(process windows.Handle) string {
+	var code uint32
+	if err := windows.GetExitCodeProcess(process, &code); err != nil {
+		return fmt.Sprintf("its exit status cannot be read: %v", err)
+	}
+	return exitStatus(code).Error()
 }
 
 // stopHelpers ends the helpers, which otherwise end when their session
@@ -127,8 +155,8 @@ func (t *tracker) stopHelpers() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for id, h := range t.helpers {
-		_ = windows.TerminateProcess(h, 0)
-		_ = windows.CloseHandle(h)
+		_ = windows.TerminateProcess(h.process, 0)
+		_ = windows.CloseHandle(h.process)
 		delete(t.helpers, id)
 	}
 }

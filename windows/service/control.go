@@ -382,6 +382,8 @@ func (s *Service) status() []string {
 	}
 	switch {
 	case !s.known:
+	case s.reason == "" && s.unseen != "":
+		out = append(out, "Owner: cannot be seen ("+s.unseen+")")
 	case s.reason == "":
 		out = append(out, "Owner: away")
 	default:

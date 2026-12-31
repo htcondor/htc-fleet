@@ -70,7 +70,7 @@ func FullScreen(sessions []Session) (bool, string) {
 // Owner is who is using the PC, as the link writes it to /run/htc-wsl/owner.
 type Owner struct {
 	// IdleSeconds is how long nobody has used the PC, or -1 if it cannot be
-	// told, which counts as somebody using it now.
+	// told, which keeps jobs off as somebody using it would.
 	IdleSeconds int
 	Load        float64 // processors that Windows keeps busy outside the virtual machine; -1 if unknown
 	OnBattery   bool    // only when battery power keeps jobs off
@@ -78,10 +78,14 @@ type Owner struct {
 	Sessions    int
 	Reason      string // why the owner counts as here, for the log; empty if away
 	GPU         GPU    // the owner's use of the GPU
+	// Unseen is why whether the owner is here cannot be told, with
+	// IdleSeconds -1; empty if it can be, or if the owner is here.
+	Unseen string
 }
 
-// Silent is how long a session's helper may go without a report before the
-// session counts as in use.
+// Silent is how long a session's helper may go without a report, since it
+// last reported or the session arrived, before whether the session is in use
+// cannot be told.
 const Silent = 10 * time.Second
 
 // Inputs are what the service saw besides the sessions.
@@ -134,7 +138,10 @@ func MeteredCost(cost uint32) bool {
 	return cost&(CostFixed|CostVariable|CostOverDataLimit|CostRoaming|CostApproachingDataLimit) != 0
 }
 
-// Decide works out the owner from what the service saw and the settings.
+// Decide works out the owner from what the service saw and the settings. A
+// session in use whose helper is silent makes the owner unseen, unless the
+// owner is known to be here: jobs stay off either way, and the reason says
+// which session cannot be seen.
 func Decide(in Inputs, s *Settings) Owner {
 	o := Owner{Load: in.Load, Sessions: len(in.Sessions), IdleSeconds: int(in.Now.Sub(in.Boot) / time.Second)}
 	here := func(why string) {
@@ -146,6 +153,7 @@ func Decide(in Inputs, s *Settings) Owner {
 	if o.IdleSeconds < 0 {
 		o.IdleSeconds = 0
 	}
+	unseen := ""
 	for _, ss := range in.Sessions {
 		if !s.WhileLoggedIn {
 			here(fmt.Sprintf("%s is signed in", name(ss)))
@@ -155,8 +163,14 @@ func Decide(in Inputs, s *Settings) Owner {
 		if ss.Input.After(last) {
 			last = ss.Input
 		}
-		if !ss.Locked && !ss.Disconnected && in.Now.Sub(ss.Reported) > Silent {
-			here(fmt.Sprintf("the session of %s does not report its input", name(ss)))
+		heard := ss.Reported
+		if ss.Arrived.After(heard) {
+			heard = ss.Arrived
+		}
+		if !ss.Locked && !ss.Disconnected && in.Now.Sub(heard) > Silent {
+			if unseen == "" {
+				unseen = fmt.Sprintf("the session of %s does not report its input", name(ss))
+			}
 			continue
 		}
 		if last.IsZero() {
@@ -179,6 +193,9 @@ func Decide(in Inputs, s *Settings) Owner {
 	o.Metered = in.Metered
 	if o.Reason == "" && o.IdleSeconds < 60 {
 		o.Reason = fmt.Sprintf("input %d s ago", o.IdleSeconds)
+	}
+	if o.Reason == "" && unseen != "" {
+		o.IdleSeconds, o.Unseen = -1, unseen
 	}
 	return o
 }
@@ -206,6 +223,9 @@ func (o Owner) Report() *Report {
 	r.Set("OwnerOnBattery", titleBool(o.OnBattery))
 	r.Set("NetworkMetered", titleBool(o.Metered))
 	r.Set("Sessions", strconv.Itoa(o.Sessions))
+	if o.Unseen != "" {
+		r.Set("OwnerUnseenReason", o.Unseen)
+	}
 	o.GPU.add(r)
 	return r
 }

@@ -345,8 +345,9 @@ var (
 )
 
 // seenByWatch is what the watcher reports, with undefined for what is not
-// known. A report that is not fresh says nothing. GPUMeasurementReason, text,
-// is apart: it goes into GpuJobsReason.
+// known. A report that is not fresh says nothing. GPUMeasurementReason and
+// OwnerUnseenReason, text, are apart: they go into GpuJobsReason, and into
+// JobsReason when OwnerIdleSeconds is undefined.
 func seenByWatch(text string, fresh bool) map[string]value {
 	lines := map[string]string{}
 	if fresh {
@@ -371,8 +372,10 @@ func seenByWatch(text string, fresh bool) map[string]value {
 			out[name] = decimalValue(f)
 		}
 	}
-	if reason := strings.TrimSpace(lines["GPUMeasurementReason"]); reason != "" && reason != "undefined" {
-		out["GPUMeasurementReason"] = value{text: reason}
+	for _, name := range []string{"GPUMeasurementReason", "OwnerUnseenReason"} {
+		if reason := strings.TrimSpace(lines[name]); reason != "" && reason != "undefined" {
+			out[name] = value{text: reason}
+		}
 	}
 	return out
 }
@@ -458,7 +461,11 @@ func reasons(seen map[string]value, disk int64, fault string, draining bool, lim
 	}
 
 	if !seen["OwnerPaused"].defined() || !idle.defined() || !gpu.defined() {
-		add(&leave, "unseen", "the owner's activity cannot be seen")
+		why := "the owner's activity cannot be seen"
+		if reason := seen["OwnerUnseenReason"]; reason.defined() && !idle.defined() {
+			why += ": " + reason.text
+		}
+		add(&leave, "unseen", why)
 	}
 	if seen["OwnerPaused"].truth() {
 		add(&leave, "owner", "jobs are paused")

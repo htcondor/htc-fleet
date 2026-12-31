@@ -103,6 +103,7 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 	}
 	defer plat.Close()
 	s := service.New(plat, logger)
+	plat.Note = s.Note
 	d := &service.Distresser{Key: key, Machine: plat.Machine, Client: &http.Client{Timeout: time.Minute},
 		Logs: func() []string { lines, _ := tail(h.p.Log, 50); return lines }}
 	s.Distress = d.Send

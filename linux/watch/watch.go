@@ -641,7 +641,14 @@ var gpuFields = []windowsField{
 }
 
 // windowsFields are all that watch takes from Windows' report.
-var windowsFields = append([]windowsField{{"OwnerIdleSeconds", whole}, {"OwnerLoad", fraction}, {"OwnerOnBattery", flag}, {"NetworkMetered", flag}}, gpuFields...)
+// OwnerUnseenReason says why OwnerIdleSeconds is undefined when htc-wsl can
+// tell: a session it cannot see. An older htc-wsl leaves it out.
+var windowsFields = append([]windowsField{{"OwnerIdleSeconds", whole}, {"OwnerUnseenReason", words}, {"OwnerLoad", fraction},
+	{"OwnerOnBattery", flag}, {"NetworkMetered", flag}}, gpuFields...)
+
+// reasonFields are values that say why others are unknown, and are missing
+// otherwise.
+var reasonFields = []string{"OwnerUnseenReason"}
 
 // parse is a value of Windows' report, or nil if it is missing or not of its
 // kind.
@@ -766,7 +773,11 @@ func (p *presence) update(fields []field, now float64) string {
 		why = append(why, "on battery power")
 	}
 	if idle == nil || gpu == nil {
-		why = append(why, "their activity cannot be seen")
+		unseen := "their activity cannot be seen"
+		if reason, ok := get(fields, "OwnerUnseenReason").(string); ok && idle == nil {
+			unseen += ": " + reason
+		}
+		why = append(why, unseen)
 	}
 	if n, ok := idle.(int64); ok && n < 60 {
 		why = append(why, fmt.Sprintf("active %d s ago", n))
@@ -876,7 +887,8 @@ func unknowns(fields []field) []string {
 	gpuOff := get(fields, "GPUMeasurementOK") != true
 	out := []string{}
 	for _, f := range fields {
-		if f.value == nil && !(gpuOff && slices.ContainsFunc(gpuFields, func(g windowsField) bool { return g.name == f.name })) {
+		if f.value == nil && !slices.Contains(reasonFields, f.name) &&
+			!(gpuOff && slices.ContainsFunc(gpuFields, func(g windowsField) bool { return g.name == f.name })) {
 			out = append(out, f.name)
 		}
 	}

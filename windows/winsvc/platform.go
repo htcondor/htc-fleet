@@ -28,6 +28,10 @@ type Platform struct {
 	P   Paths
 	Log *log.Logger
 	Key *mldsa.PrivateKey
+	// Note logs what the owner's sessions and their helpers do, and passes
+	// it on to fleetd, leaving out a line that recurs: service.Service's
+	// Note. NewPlatform sets it to Log's, which only logs here.
+	Note func(format string, args ...any)
 
 	tracker *tracker
 	power   *powerRequest
@@ -59,7 +63,7 @@ func NewPlatform(p Paths, logger *log.Logger, key *mldsa.PrivateKey) (*Platform,
 	if err != nil {
 		return nil, err
 	}
-	w := &Platform{P: p, Log: logger, Key: key, tracker: newTracker(), power: power, vm: &vmFinder{p: p}}
+	w := &Platform{P: p, Log: logger, Key: key, Note: logger.Printf, tracker: newTracker(), power: power, vm: &vmFinder{p: p}}
 	w.gpu = &gpuSampler{log: logger.Printf, vm: w.vm, tracker: w.tracker}
 	return w, nil
 }
@@ -302,10 +306,10 @@ func (w *Platform) Owner(s *wsl.Settings) wsl.Owner {
 	now := time.Now()
 	sessions, err := w.tracker.refresh(now)
 	if err != nil {
-		w.Log.Print(err)
-		return wsl.Owner{Load: -1, Reason: "the sessions cannot be read"}
+		w.Note("reading the sessions: %v", err)
+		return wsl.Owner{IdleSeconds: -1, Load: -1, Unseen: "the sessions cannot be read"}
 	}
-	w.tracker.startHelpers(w.Log.Printf)
+	w.tracker.startHelpers(w.Note)
 	battery, err := onBattery()
 	if err != nil {
 		battery = true // as if on battery: jobs stay off unless the setting allows them
@@ -350,7 +354,9 @@ func (w *Platform) Leaving() {
 
 // Input is a helper's report.
 func (w *Platform) Input(session uint32, r wsl.HelperReport) {
-	w.tracker.input(session, r, time.Now())
+	if !w.tracker.input(session, r, time.Now()) {
+		w.Note("a helper in session %d reports, but that session is not one with a user that the service follows", session)
+	}
 }
 
 // Host is Windows' networks.
