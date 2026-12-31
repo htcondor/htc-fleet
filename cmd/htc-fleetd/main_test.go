@@ -119,8 +119,9 @@ func TestCheckShippedConf(t *testing.T) {
 		t.Error(err)
 	}
 	// What the audit reader warns of does not fail the check.
-	if err := os.WriteFile(file, []byte(text+"FLEETD_COMMAND_LISTEN_ADDR = :9618\nALLOW_AUDIT = auditd@pool.example.org\n"+
-		"ALLOW_READ = auditd@pool.example.org, 192.0.2.0/24\n"), 0o600); err != nil { //nolint:gosec // in the test's own directory
+	warned := text + "FLEETD_COMMAND_LISTEN_ADDR = :9618\nALLOW_AUDIT = auditd@pool.example.org\n" +
+		"ALLOW_READ = auditd@pool.example.org, 192.0.2.0/24\n"
+	if err := os.WriteFile(file, []byte(warned), 0o600); err != nil { //nolint:gosec // in the test's own directory
 		t.Fatal(err)
 	}
 	if err := run([]string{"check", "-config", file}); err != nil {
