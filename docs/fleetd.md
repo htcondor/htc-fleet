@@ -281,7 +281,7 @@ manager, the collector takes an ad authenticated with a machine's token only if
 its `Name` has that machine's identifier:
 
 ```
-FLEET_TOKEN_IDENTITY_RE = ^([A-Za-z0-9._-]+)@pool[.]example[.]org$
+FLEET_TOKEN_IDENTITY_RE = ^(h-[a-z0-9]{10})@pool[.]example[.]org$
 COLLECTOR_REQUIREMENTS = ($(COLLECTOR_REQUIREMENTS:True)) && \
     (regexp("$(FLEET_TOKEN_IDENTITY_RE)", AuthenticatedIdentity ?: "") =!= True || \
      regexps("^(slot[0-9_]+@)?([^@]+)@", Name ?: "", "\2") =?= \
@@ -289,9 +289,10 @@ COLLECTOR_REQUIREMENTS = ($(COLLECTOR_REQUIREMENTS:True)) && \
 ```
 
 `FLEET_TOKEN_IDENTITY_RE` must follow `FLEETD_POOL_TOKEN_IDENTITY`, as the
-collector records it in `AuthenticatedIdentity`: `([A-Za-z0-9._-]+)` for
+collector records it in `AuthenticatedIdentity`: `(h-[a-z0-9]{10})` for
 `{host}` and `[.]` for each dot. For `fleet-{host}@pool.example.org` it is
-`^fleet-([A-Za-z0-9._-]+)@pool[.]example[.]org$`. `\1` and `\2` have one
+`^fleet-(h-[a-z0-9]{10})@pool[.]example[.]org$`. Identities of the same domain
+that it does not match are not affected. `\1` and `\2` have one
 backslash. Ads of other identities are taken as before. Put it after any other
 `COLLECTOR_REQUIREMENTS`. The ads of a machine whose release has no `host`
 layer are refused.
