@@ -15,6 +15,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/fleetd/store"
+	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 	"github.com/htcondor/htc-fleet/release"
 	"github.com/htcondor/htc-fleet/windows/distress"
 )
@@ -176,24 +177,27 @@ func TestDistress(t *testing.T) {
 	})
 }
 
-// An enrollment replaces the key, and a PC that comes back as another machine
-// takes its key along.
+// hostByKey is the machine that a reporting key's reports go to, or "".
+func (f *fleet) hostByKey(key *mldsa.PrivateKey) string {
+	f.t.Helper()
+	h, err := f.srv.store.HostByReportingKey(f.t.Context(), key.PublicKey())
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			f.t.Fatal(err)
+		}
+		return ""
+	}
+	return h.ID
+}
+
+// An enrollment replaces the key. A PC that comes back as another machine
+// takes its key along once the first machine is revoked.
 func TestReportingKeyEnrolledAgain(t *testing.T) {
 	f := newFleet(t)
 	owner := f.owner()
 	pc, key := f.windowsPC()
 	f.accept(owner, pc)
-	by := func(key *mldsa.PrivateKey) string {
-		h, err := f.srv.store.HostByReportingKey(t.Context(), key.PublicKey())
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				t.Fatal(err)
-			}
-			return ""
-		}
-		return h.ID
-	}
-	if by(key) != pc.Token.HostID {
+	if f.hostByKey(key) != pc.Token.HostID {
 		t.Error("the key is not bound")
 	}
 	_, next := newKey(t)
@@ -201,7 +205,7 @@ func TestReportingKeyEnrolledAgain(t *testing.T) {
 	if err := pc.Enroll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if by(key) != "" || by(next) != pc.Token.HostID {
+	if f.hostByKey(key) != "" || f.hostByKey(next) != pc.Token.HostID {
 		t.Error("the key of the second enrollment is not the one bound")
 	}
 	again := f.newHost("pc")
@@ -210,7 +214,73 @@ func TestReportingKeyEnrolledAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.accept(owner, again)
-	if by(next) != again.Token.HostID {
-		t.Error("the key is still the first machine's")
+	if f.hostByKey(next) != pc.Token.HostID {
+		t.Error("the key went to the second machine while the first has it")
+	}
+	if !slices.ContainsFunc(owner.machine(again.Token.HostID).Events, func(e webEvent) bool { return strings.Contains(e.Text, "another machine's") }) {
+		t.Error("the second machine's events do not say that its key is another's")
+	}
+	owner.post("/machines/"+pc.Token.HostID+"/revoke", map[string]any{})
+	if f.hostByKey(next) != "" {
+		t.Error("the key is still a revoked machine's")
+	}
+	if err := f.follows(again); err != nil {
+		t.Fatal(err)
+	}
+	if f.hostByKey(next) != again.Token.HostID {
+		t.Error("the key is not the second machine's after the first was revoked")
+	}
+}
+
+// A reporting key is bound to one machine: another that gives it does not
+// get it, and the first goes on getting its reports.
+func TestReportingKeyOneMachine(t *testing.T) {
+	f := newFleet(t)
+	f.withWindows()
+	owner, other := f.owner(), f.signIn("oscar", "members")
+	pc, key := f.windowsPC()
+	f.accept(owner, pc)
+	if err := f.follows(pc); err != nil {
+		t.Fatal(err)
+	}
+
+	// One that gives the key in its reports, and one that enrolls with it.
+	reports := f.joined(other, "reports")
+	reports.Machine.Host, reports.Machine.ReportingKey = release.HostWSL, pc.Machine.ReportingKey
+	if err := f.follows(reports); err != nil {
+		t.Fatal(err)
+	}
+	enrolls := f.newHost("enrolls")
+	enrolls.Machine = pc.Machine
+	if err := enrolls.Enroll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.accept(other, enrolls)
+	if err := f.follows(enrolls); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.hostByKey(key); got != pc.Token.HostID {
+		t.Errorf("the key's reports go to %q", got)
+	}
+	if status, text := f.distress(key, time.Now(), "down"); status != http.StatusNoContent {
+		t.Fatalf("a report: %d %s", status, text)
+	}
+	if m := owner.machine(pc.Token.HostID); len(m.Distress) != 1 {
+		t.Errorf("the first machine has %+v", m.Distress)
+	}
+	for name, h := range map[string]*testhost.Host{"reports": reports, "enrolls": enrolls} {
+		m := other.machine(h.Token.HostID)
+		if len(m.Distress) != 0 {
+			t.Errorf("%s has %+v", name, m.Distress)
+		}
+		var n int
+		for _, e := range m.Events {
+			if strings.Contains(e.Text, "another machine's") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s's events say %d times that its key is another's: %+v", name, n, m.Events)
+		}
 	}
 }

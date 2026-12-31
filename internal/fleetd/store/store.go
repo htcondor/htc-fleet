@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"slices"
@@ -42,6 +43,8 @@ type Store struct {
 
 	// Settings name the settings of the keys in UseKeys's errors.
 	Settings KeySettings
+	// Log has what staff should know of and no caller reports; nil is none.
+	Log *slog.Logger
 
 	maxContacts int
 	intake      *intakeStatements
@@ -54,6 +57,14 @@ type Store struct {
 	past   pastDays
 	owners ownerTotals
 	spans  spanTotals
+}
+
+// logger is Log, or one that drops everything.
+func (s *Store) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return s.Log
 }
 
 // Times are milliseconds since the epoch; 0 is no time.

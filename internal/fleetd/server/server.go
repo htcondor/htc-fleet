@@ -329,6 +329,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 	if s.store, err = store.Open(filepath.Join(cfg.DataDir, store.FileName), nil); err != nil {
 		return nil, err
 	}
+	s.store.Log = s.log
 	if err := s.store.SetAppointmentLimit(ctx, cfg.Enrollment.MaxAppointment.D()); err != nil {
 		return nil, errors.Join(err, s.store.Close())
 	}
