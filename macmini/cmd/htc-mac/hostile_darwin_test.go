@@ -73,7 +73,15 @@ func bare() []string { return []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"} }
 
 // run runs a command as a job would be and returns its output.
 func (b *bench) run(env []string, args ...string) (string, error) {
+	return b.runWith(nil, env, args...)
+}
+
+// runWith is run with stdin as the job's input.
+func (b *bench) runWith(stdin *os.File, env []string, args ...string) (string, error) {
 	cmd := exec.Command(b.wrapper, args...)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
 	cmd.Dir = b.job
 	cmd.Env = append(append(bare(), "_CONDOR_SCRATCH_DIR="+b.job), env...)
 	out, err := cmd.CombinedOutput()
@@ -103,7 +111,12 @@ func machNames(t *testing.T, file string) int {
 }
 
 func TestHostileJob(t *testing.T) {
-	b := newBench(t, config{GPU: true, MemoryMB: 1000})
+	t.Run("with the GPU", func(t *testing.T) { hostileJob(t, true) })
+	t.Run("without the GPU", func(t *testing.T) { hostileJob(t, false) })
+}
+
+func hostileJob(t *testing.T, gpu bool) {
+	b := newBench(t, config{GPU: gpu, MemoryMB: 1000})
 
 	// What belongs to others
 	victim := filepath.Join(b.dir, "victim")
@@ -152,8 +165,13 @@ func TestHostileJob(t *testing.T) {
 	control.Dir = b.job
 	control.Env = append(bare(), "PROBE_CONTROL=1", "PROBE_HOME="+home)
 	text, _ := control.CombinedOutput()
-	if n := strings.Count(string(text), "open "); n < 17 || strings.Contains(string(text), "blocked ") {
+	if n := strings.Count(string(text), "open "); n < 22 || strings.Contains(string(text), "blocked ") {
 		t.Fatalf("outside the sandbox:\n%s", text)
+	}
+	for line := range strings.Lines(string(text)) {
+		if what, ok := strings.CutPrefix(line, "absent "); ok {
+			t.Logf("not on this Mac, so not tried: %s", strings.TrimSpace(what))
+		}
 	}
 
 	names := filepath.Join(b.job, "names")
@@ -168,7 +186,10 @@ func TestHostileJob(t *testing.T) {
 	if !strings.Contains(report, "Mach services tried") {
 		t.Fatal("the probe did not finish")
 	}
-	allowed := []string{"mach: com.apple.MTLCompilerService"}
+	var allowed []string
+	if gpu {
+		allowed = append(allowed, "mach: com.apple.MTLCompilerService")
+	}
 	for line := range strings.Lines(report) {
 		if what, ok := strings.CutPrefix(strings.TrimSpace(line), "open "); ok && !slices.Contains(allowed, what) {
 			t.Errorf("a job can: %s", what)

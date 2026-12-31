@@ -13,6 +13,7 @@ func TestOptionsAddOnlyTheirRules(t *testing.T) {
 	}{
 		{"plain", Options{Dir: "/e/j"}, "JOB", "iokit-open"},
 		{"plain has no port", Options{Dir: "/e/j"}, "JOB", "localhost"},
+		{"plain reads no device's properties", Options{Dir: "/e/j"}, "(deny iokit-get-properties)", "AGXAccelerator"},
 		{"gpu", Options{Dir: "/e/j", GPU: true}, "AGXDeviceUserClient", "localhost"},
 		{"proxy", Options{Dir: "/e/j", Proxy: 3128}, `(param "PROXY")`, `(param "PORT")`},
 	} {

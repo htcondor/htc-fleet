@@ -20,6 +20,7 @@ import (
 	"github.com/htcondor/htc-fleet/macmini/guard"
 	"github.com/htcondor/htc-fleet/macmini/network"
 	"github.com/htcondor/htc-fleet/macmini/owner"
+	"github.com/htcondor/htc-fleet/macmini/sandbox"
 )
 
 // runGuard watches the machine's owner and the job. It runs as root, because
@@ -31,6 +32,9 @@ func runGuard(c *config) error {
 		return err
 	}
 	// The wrapper is this program. A Mac where it is not protected takes no jobs.
+	if err := sandbox.Available(); err != nil {
+		return err
+	}
 	if err := checkWrapper(self); err != nil {
 		return err
 	}

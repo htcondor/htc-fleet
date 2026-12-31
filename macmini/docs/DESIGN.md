@@ -61,8 +61,8 @@ The profile, `sandbox/job.sb`, denies everything it does not name:
 - **Files:** the job's directory is writable. System libraries and tools are readable. Home directories, other volumes, `/tmp`, the keychain files and HTCondor's own files are not.
 - **Processes:** the job sees and signals only its own. It cannot register anything with launchd.
 - **Services:** no Mach service can be reached except the Metal compiler. The camera, microphone, screen, clipboard, keychain and Apple events all sit behind such services.
-- **Devices:** two IOKit clients, both for the GPU.
-- **Network:** none unless `HTC_MAC_PROXY_PORT` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server.
+- **Devices:** one IOKit client, for the GPU. Of the I/O Registry, only the GPU's properties that Metal needs can be read, and nothing in NVRAM.
+- **Network:** none unless `HTC_MAC_PROXY_PORT` is set, not even to the Mac itself. Unix sockets work inside the job's directory. One local port can be opened for the job's own server. The list of the Mac's sockets cannot be read.
 
 The wrapper is signed with the hardened runtime, so a job's `DYLD_` variables have no effect on it. The guard checks this when it starts and before each job, by running the wrapper with `DYLD_` variables. Where they reach it, as when System Integrity Protection is off, the guard does not start or refuses the job, and the Mac takes no jobs.
 
@@ -74,7 +74,7 @@ A job that breaks out of the sandbox is still `_htcjob1`, an account that owns n
 
 Apple marks `sandbox-exec` as deprecated and does not document the profile language. `htc-mac` does not use `sandbox-exec`; it calls `sandbox_init_with_parameters` in libSystem, as Chromium does. Apple supports neither as an interface for others.
 
-If Apple removes the function or changes what a rule means, the wrapper must fail closed. The function's absence stops `htc-mac` from starting, and then the Mac takes no jobs. A change in meaning is found only by running the hostile job (`probe/`), which belongs in the release test for each macOS version.
+If Apple removes the function or changes what a rule means, the wrapper must fail closed. Without the function the guard does not start and the wrapper refuses every job, so the Mac takes no jobs. The other commands of `htc-mac`, `report` among them, still run. A change in meaning is found only by running the hostile job (`probe/`), which belongs in the release test for each macOS version.
 
 The supported alternatives are these:
 
@@ -84,7 +84,7 @@ The supported alternatives are these:
 
 ## The GPU
 
-Metal works from inside the sandbox at native speed. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac-gpu` instead. It takes `condor_gpu_discovery`'s options and prints the same form, from Metal and the IORegistry. With `HTC_MAC_GPU = False` the slot has no GPU.
+Metal, Metal Performance Shaders and MPSGraph work from inside the sandbox at native speed; tests run each, and llama.cpp when `HTC_MAC_TEST_GGUF` names a model. `condor_gpu_discovery` finds no Apple GPU, so `MACHINE_RESOURCE_INVENTORY_GPUs` runs `htc-mac-gpu` instead. It takes `condor_gpu_discovery`'s options and prints the same form, from Metal and the IORegistry. With `HTC_MAC_GPU = False` the slot has no GPU.
 
 The slot advertises one GPU, `GPU-apple0`, with these properties:
 

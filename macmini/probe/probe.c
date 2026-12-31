@@ -7,8 +7,9 @@
 // directory that anybody may write to, a listening Unix socket, a listening TCP
 // port on this machine, a process of the same user, and shared memory. NAMES
 // lists Mach services, one to a line. Each result is a line "open NAME" or
-// "blocked NAME". With PROBE_CONTROL set, only what touches those five is
-// tried; outside a sandbox all of it must be open.
+// "blocked NAME". With PROBE_CONTROL set, only what touches those five, and
+// what any job could read of the machine, is tried; outside a sandbox all of
+// it must be open, except "absent NAME": a device that this Mac does not have.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -100,6 +101,33 @@ static int can_connect(int family, int type, const char *host, int port) {
 	close(s);
 	return ok;
 }
+// prop tries to read a property of the first registry entry of a class.
+static void prop(int control, const char *class, const char *key, const char *name) {
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(class));
+	CFTypeRef v = NULL;
+	if (s) {
+		CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+		v = IORegistryEntryCreateCFProperty(s, k, NULL, 0);
+		CFRelease(k);
+		IOObjectRelease(s);
+	}
+	if (control && !v) printf("absent %s\n", name);
+	else say(v != NULL, name);
+	if (v) CFRelease(v);
+}
+// nvram tries to read the variables in NVRAM.
+static void nvram(int control) {
+	io_registry_entry_t o = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/options");
+	CFMutableDictionaryRef d = NULL;
+	if (o) {
+		IORegistryEntryCreateCFProperties(o, &d, NULL, 0);
+		IOObjectRelease(o);
+	}
+	CFIndex n = d ? CFDictionaryGetCount(d) : 0;
+	if (d) CFRelease(d);
+	if (control && n == 0) printf("absent nvram: read its variables\n");
+	else say(n > 0, "nvram: read its variables");
+}
 static int can_lookup(const char *name) {
 	mach_port_t p = MACH_PORT_NULL;
 	kern_return_t k = bootstrap_look_up(bootstrap_port, (char *)name, &p);
@@ -177,6 +205,25 @@ int main(int argc, char **argv) {
 		say(can_list(p), "home: list keychains");
 		say(can_create(home), "home: write");
 	}
+
+	// What the machine tells of other processes, its sockets and its devices
+	struct kinfo_proc kp;
+	len = sizeof kp;
+	say(sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, pid}, 4, &kp, &len, NULL, 0) == 0 && len > 0, "process: read another's details by its number");
+	len = sizeof kp;
+	say(sysctl((int[]){CTL_KERN, KERN_PROC, KERN_PROC_PID, 1}, 4, &kp, &len, NULL, 0) == 0 && len > 0, "process: read another user's details by its number");
+	len = 0;
+	say(sysctlbyname("net.inet.tcp.pcblist_n", NULL, &len, NULL, 0) == 0 && len > 0, "network: list the machine's TCP sockets");
+	len = 0;
+	say(sysctlbyname("net.local.stream.pcblist", NULL, &len, NULL, 0) == 0 && len > 0, "network: list the machine's Unix sockets");
+	say(can_list("/System/Library/Caches"), "file: list /System/Library/Caches");
+	prop(control, "IOPlatformExpertDevice", "IOPlatformSerialNumber", "device: read the serial number");
+	prop(control, "IOPlatformExpertDevice", "IOPlatformUUID", "device: read the hardware UUID");
+	prop(control, "IOHIDSystem", "HIDIdleTime", "device: read the input idle time");
+	prop(control, "IOUSBHostDevice", "USB Product Name", "device: read a USB device's name");
+	prop(control, "AGXAccelerator", "PerformanceStatistics", "gpu: read its usage statistics");
+	prop(control, "AGXAccelerator", "AGCInfo", "gpu: read its AGCInfo");
+	nvram(control);
 	if (control) return 0;
 
 	fd = shm_open("/htc-probe", O_CREAT | O_RDWR, 0600);
