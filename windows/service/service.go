@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/htcondor/htc-fleet/internal/glance"
 	"github.com/htcondor/htc-fleet/windows/wsl"
@@ -165,6 +166,15 @@ type restartResult struct {
 // maxBacklog is how many log lines wait for the link.
 const maxBacklog = 200
 
+// maxQueue is how many log lines wait for a running link before they all
+// wait for the next link instead: twice maxBacklog, which the link starts
+// with.
+const maxQueue = 2 * maxBacklog
+
+// maxLine is the longest line of the log that goes to the distribution: the
+// rest is cut.
+const maxLine = 8 << 10
+
 // waiter is a command that waits for the link's results.
 type waiter struct {
 	lines chan string
@@ -181,8 +191,32 @@ type linkState struct {
 
 // linkConn is a running link, which several goroutines write to.
 type linkConn struct {
-	mu   sync.Mutex
+	mu   sync.Mutex // for writing to conn
 	conn Conn
+
+	// The log lines that wait for sendLines; the Service's mu guards them.
+	lines []queued
+	ended bool          // the link ended: sendLines returns
+	wake  chan struct{} // lines has more, or the link ended
+	done  chan struct{} // closed when sendLines returns
+}
+
+func newLinkConn(conn Conn) *linkConn {
+	return &linkConn{conn: conn, wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+// poke wakes sendLines.
+func (c *linkConn) poke() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// queued is a log line that waits for sendLines.
+type queued struct {
+	line string // what the link is sent
+	kept string // what waits for the next link if it is not sent: keep's form
 }
 
 func (c *linkConn) send(r *wsl.Report) error {
@@ -217,6 +251,18 @@ func (p passOn) Write(b []byte) (int, error) {
 	return len(b), err
 }
 
+// clip cuts a line of the log longer than maxLine, and says so.
+func clip(line string) string {
+	if len(line) <= maxLine {
+		return line
+	}
+	n := maxLine
+	for n > 0 && !utf8.RuneStart(line[n]) {
+		n--
+	}
+	return fmt.Sprintf("%s ... (%d more bytes)", line[:n], len(line)-n)
+}
+
 // Poke has the service send the owner's and the host's reports now, for
 // when a session, the power or a network changed.
 func (s *Service) Poke() {
@@ -231,21 +277,6 @@ func (s *Service) logf(format string, args ...any) {
 	s.Log.Printf(format, args...)
 }
 
-// pass passes a line of the log on to the distribution's log: at once while
-// the link runs, or once it runs again. It takes s.mu, so nothing logs
-// while holding s.mu.
-func (s *Service) pass(line string) {
-	s.mu.Lock()
-	c := s.conn
-	if c == nil {
-		s.keep(line)
-	}
-	s.mu.Unlock()
-	if c != nil {
-		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
-	}
-}
-
 // logNext logs a line, and passes it on to the distribution's log when the
 // link next starts: the distribution's log goes with a restart, which may
 // come before htc-zygote reads it.
@@ -253,16 +284,91 @@ func (s *Service) logNext(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	s.local.Print(line)
 	s.mu.Lock()
-	s.keep(line)
+	s.keep(clip(line))
 	s.mu.Unlock()
 }
 
 // keep keeps a line for the next link, the last maxBacklog. s.mu is held.
 func (s *Service) keep(line string) {
-	s.backlog = append(s.backlog, time.Now().UTC().Format(time.RFC3339)+" "+line)
+	s.backlog = append(s.backlog, stamp(line))
+	s.trim()
+}
+
+// trim keeps the last maxBacklog lines of the backlog. s.mu is held.
+func (s *Service) trim() {
 	if len(s.backlog) > maxBacklog {
 		s.backlog = s.backlog[len(s.backlog)-maxBacklog:]
 	}
+}
+
+// stamp is a line with the time, as it waits for the next link.
+func stamp(line string) string { return time.Now().UTC().Format(time.RFC3339) + " " + line }
+
+// pass passes a line of the log on to the distribution's log: sendLines
+// sends it while the link runs, or it waits for the next link. It never
+// waits for the link itself. It takes s.mu, so nothing logs while holding
+// s.mu.
+func (s *Service) pass(line string) {
+	line = clip(line)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.conn
+	switch {
+	case c == nil:
+		s.keep(line)
+	case len(c.lines) >= maxQueue:
+		// The link does not read: what waits for it waits for the next
+		// one, in order, with the line.
+		s.unqueue(c)
+		s.keep(line)
+	default:
+		c.lines = append(c.lines, queued{line: line, kept: stamp(line)})
+		c.poke()
+	}
+}
+
+// sendLines sends the log lines that wait on c, in order, until the link
+// ends. If the link fails, they wait for the next one.
+func (s *Service) sendLines(c *linkConn) {
+	defer close(c.done)
+	for {
+		s.mu.Lock()
+		lines, ended := c.lines, c.ended
+		c.lines = nil
+		s.mu.Unlock()
+		if ended {
+			return
+		}
+		if len(lines) == 0 {
+			<-c.wake
+			continue
+		}
+		for i, q := range lines {
+			if err := c.send(wsl.NewReport(wsl.KindLog).Set("Line", q.line)); err != nil {
+				// These came before every line that waits.
+				kept := make([]string, 0, len(lines)-i)
+				for _, q := range lines[i:] {
+					kept = append(kept, q.kept)
+				}
+				s.mu.Lock()
+				s.backlog = append(kept, s.backlog...)
+				s.trim()
+				s.mu.Unlock()
+				return
+			}
+		}
+	}
+}
+
+// unqueue has the lines that wait on c wait for the next link instead, after
+// the backlog: while c is s.conn, every line of the backlog came before
+// them. s.mu is held.
+func (s *Service) unqueue(c *linkConn) {
+	for _, q := range c.lines {
+		s.backlog = append(s.backlog, q.kept)
+	}
+	c.lines = nil
+	s.trim()
 }
 
 // WaitReported waits for two rounds of reports to go out after it is
@@ -562,10 +668,16 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("starting the link: %w", err)
 	}
-	c := &linkConn{conn: conn}
+	c := newLinkConn(conn)
 	s.mu.Lock()
 	s.conn, s.state, s.step, s.lastErr, s.advice = c, linkState{}, "", "", ""
+	// The backlog goes first.
+	for _, line := range s.backlog {
+		c.lines = append(c.lines, queued{line: "while the distribution was down: " + line, kept: line})
+	}
+	s.backlog = nil
 	s.mu.Unlock()
+	go s.sendLines(c)
 	defer s.down(c)
 
 	states := make(chan linkState, 1)
@@ -598,15 +710,6 @@ func (s *Service) runLink(ctx context.Context) (err error) {
 	}
 	if err := sendAll(s.P.Machine().Report(), files); err != nil {
 		return s.end(conn, cancel, readErr, err)
-	}
-	s.mu.Lock()
-	backlog := s.backlog
-	s.backlog = nil
-	s.mu.Unlock()
-	for _, line := range backlog {
-		if err := c.send(wsl.NewReport(wsl.KindLog).Set("Line", "while the distribution was down: "+line)); err != nil {
-			return s.end(conn, cancel, readErr, err)
-		}
 	}
 	lastFiles := files.Text()
 	report := time.NewTicker(s.Timing.Report)
@@ -741,10 +844,10 @@ func (s *Service) forceRestart(ctx context.Context, req restartRequest, c *linkC
 		what = "the distribution and WSL's virtual machine"
 	}
 	s.setStep("restarting " + what + ", as " + req.by + " asked")
-	// The line waits for the next boot of the distribution, whose log the
-	// restart empties.
-	s.logNext("restarting %s: asked by %s", what, req.by)
 	s.detach(c)
+	// The line waits for the next boot of the distribution, whose log the
+	// restart empties, after the lines that wait for it already.
+	s.logNext("restarting %s: asked by %s", what, req.by)
 	vmStopped, err := s.P.Restart(ctx, req.vm)
 	if err != nil {
 		s.reattach(c)
@@ -784,7 +887,8 @@ func (s *Service) jobsRefusal() string {
 }
 
 // detach stops using the link c, if any, whose distribution is stopping:
-// status says that it does not run, and log lines wait for the next link.
+// status says that it does not run, and log lines, with those not yet sent,
+// wait for the next link.
 func (s *Service) detach(c *linkConn) {
 	if c == nil {
 		return
@@ -792,6 +896,7 @@ func (s *Service) detach(c *linkConn) {
 	s.mu.Lock()
 	if s.conn == c {
 		s.conn = nil
+		s.unqueue(c)
 	}
 	s.mu.Unlock()
 }
@@ -804,12 +909,12 @@ func (s *Service) reattach(c *linkConn) {
 	}
 	s.mu.Lock()
 	s.conn = c
-	backlog := s.backlog
-	s.backlog = nil
-	s.mu.Unlock()
-	for _, line := range backlog {
-		_ = c.send(wsl.NewReport(wsl.KindLog).Set("Line", line))
+	for _, line := range s.backlog {
+		c.lines = append(c.lines, queued{line: line, kept: line})
 	}
+	s.backlog = nil
+	c.poke()
+	s.mu.Unlock()
 }
 
 // end closes the link and waits for it.
@@ -828,12 +933,16 @@ func ignoreEOF(err error) error {
 	return err
 }
 
-// down forgets the link, and answers whoever waits on a command.
+// down forgets the link, ends its sendLines, whose lines wait for the next
+// link, and answers whoever waits on a command.
 func (s *Service) down(c *linkConn) {
 	s.mu.Lock()
 	if s.conn == c {
 		s.conn = nil
 	}
+	s.unqueue(c)
+	c.ended = true
+	c.poke()
 	waiters := s.waiters
 	s.waiters = map[string]*waiter{}
 	s.mu.Unlock()

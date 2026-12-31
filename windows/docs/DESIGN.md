@@ -363,7 +363,7 @@ Each time it starts, the service makes its pipe under a new random name, `\\.\pi
 
 ## Logs
 
-`htc-wsl` logs to `C:\ProgramData\htc-fleet\log\htc-wsl.log`, which starts again at 8 MB, the previous one kept as `htc-wsl.log.old`. Through the link every line of it, from any part of the service, also goes to `/run/htc-wsl/log`. The last 200 written while the link was down follow once it runs again. The distribution's own lines from the link go into `htc-wsl.log` only.
+`htc-wsl` logs to `C:\ProgramData\htc-fleet\log\htc-wsl.log`, which starts again at 8 MB, the previous one kept as `htc-wsl.log.old`. Through the link every line of it, from any part of the service, also goes to `/run/htc-wsl/log`. The last 200 written while the link was down, or that a link did not read, follow once it runs again; logging never waits for the link. A line longer than 8 KiB goes through the link cut, with how many bytes were left out. The distribution's own lines from the link go into `htc-wsl.log` only.
 
 ## What the other parts need
 
