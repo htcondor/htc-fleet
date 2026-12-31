@@ -392,6 +392,10 @@
       "config_dir": "/etc/htc-ep",
       "files": [
         {
+          "path": "condor.d/05-common.conf",
+          "template": "@ep.common.conf"
+        },
+        {
           "path": "condor.d/10-machine.conf",
           "template": "@ep.machine.conf"
         },
