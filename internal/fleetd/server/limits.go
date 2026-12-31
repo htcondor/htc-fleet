@@ -31,6 +31,7 @@ const (
 	waySuperset way = "superset" // networks that jobs may not reach: more give less
 	wayOrder    way = "order"    // one of a list, ordered from what gives least
 	wayHours    way = "hours"    // hours of the week when the machine is lent: fewer give less
+	wayUsers    way = "users"    // users whose jobs may run: fewer give less, and none is anybody
 	// An expression that refers to itself: only $(NAME) && (conditions).
 	wayAdds way = "adds"
 	// Only the limit's value: a knob with a direction but not of the type
@@ -67,6 +68,8 @@ var knobGiving = map[string]giving{
 	"HTC_EP_JOB_NETWORK": {way: wayOrder, order: []string{"none", "vpn", "nat"}},
 
 	"HTC_EP_LENDING_HOURS": {way: wayHours}, // empty: every hour
+
+	"HTC_EP_ALLOWED_USERS": {way: wayUsers}, // empty: anybody
 }
 
 // limit is what the profile allows of one knob.
@@ -103,7 +106,7 @@ func (a *assignment) limitOf(name string) (*limit, bool) {
 	switch g.way {
 	case wayAtLeast, wayAtMost:
 		ok = v.Type == "int"
-	case waySubset, waySuperset, wayHours:
+	case waySubset, waySuperset, wayHours, wayUsers:
 		ok = v.Type == "string"
 	case wayOrder:
 		ok = v.Type == "string" || v.Type == "enum"
@@ -153,8 +156,37 @@ func (l *limit) within(value string) bool {
 		v, err1 := lending.Parse(value)
 		edge, err2 := lending.Parse(l.value)
 		return err1 == nil && err2 == nil && v.Within(edge)
+	case wayUsers:
+		_, ok := l.userOutside(value)
+		return ok
 	}
 	return false
+}
+
+// userList is a list of users, separated by commas or spaces.
+func userList(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
+// userOutside is, for a list of users, one of value's that the limit's list
+// does not have. A limit with nobody on it is anybody, so every value is
+// within it; a value with nobody on it is anybody, so it is within no other
+// limit, and then the user is "".
+func (l *limit) userOutside(value string) (string, bool) {
+	edge := userList(l.value)
+	if len(edge) == 0 {
+		return "", true
+	}
+	users := userList(value)
+	if len(users) == 0 {
+		return "", false
+	}
+	for _, u := range users {
+		if !slices.ContainsFunc(edge, func(e string) bool { return strings.EqualFold(e, u) }) {
+			return u, false
+		}
+	}
+	return "", true
 }
 
 // outside is, for a list of networks, a network that keeps value from being
@@ -189,6 +221,21 @@ func (l *limit) tighter(value string) string {
 			return l.value
 		}
 		return v.Intersect(edge).String()
+	}
+	if l.way == wayUsers {
+		// The users on both lists. None would be anybody: then the limit's.
+		edge := userList(l.value)
+		var both []string
+		for _, u := range userList(value) {
+			in := func(e string) bool { return strings.EqualFold(e, u) }
+			if slices.ContainsFunc(edge, in) && !slices.ContainsFunc(both, in) {
+				both = append(both, u)
+			}
+		}
+		if len(both) == 0 {
+			return l.value
+		}
+		return strings.Join(both, ", ")
 	}
 	nets, _, ok1 := parseNetList(value)
 	edge, _, ok2 := parseNetList(l.value)
@@ -241,6 +288,12 @@ func (l *limit) refusal(value string) string {
 		text += " " + sentence(err.Error()) + "."
 	} else if bad := badNet(value); bad != "" && (l.way == waySubset || l.way == waySuperset) {
 		text += " " + bad + " is not an IPv4 or IPv6 network."
+	} else if l.way == wayUsers {
+		if u, _ := l.userOutside(value); u != "" {
+			text += " " + u + " is not on it."
+		} else if len(userList(value)) == 0 {
+			text += " With nobody on the list, anybody's jobs may run."
+		}
 	} else if n, _ := l.outside(value); n != "" {
 		if l.way == waySubset {
 			text += " " + n + " is not within it."
@@ -289,6 +342,11 @@ func (l *limit) choices() string {
 		return "these networks and any others"
 	case wayHours:
 		return "hours within these"
+	case wayUsers:
+		if len(userList(l.value)) == 0 {
+			return "anybody, or a list of users"
+		}
+		return "these users or fewer"
 	}
 	return shown
 }

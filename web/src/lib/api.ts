@@ -226,9 +226,10 @@ export interface Setting {
 export interface SettingLimit {
   // way is how values compare: at_least, as a higher value gives less;
   // at_most; subset, as fewer networks give less; superset; order; adds,
-  // as $(NAME) && (conditions); hours, as fewer hours give less; or exact,
-  // the limit's value only.
-  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order' | 'adds' | 'hours' | 'exact';
+  // as $(NAME) && (conditions); hours, as fewer hours give less; users, as
+  // fewer users give less and nobody on the list is anybody; or exact, the
+  // limit's value only.
+  way: 'at_least' | 'at_most' | 'subset' | 'superset' | 'order' | 'adds' | 'hours' | 'users' | 'exact';
   value: string;
   // order, for way order, are the values from the one that gives least.
   order?: string[];

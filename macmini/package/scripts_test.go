@@ -349,6 +349,9 @@ func TestCheckPool(t *testing.T) {
 		"USE_OUTBOUND_CCB = true\nCCB_OUTBOUND_NEXT_HOP = wss://htc-fleet-ccb.example.org/ccb/tunnel\n",
 		"use_outbound_ccb=TRUE\nccb_outbound_next_hop=wss://ccb.example.org:8443/ccb_tunnel-1\n",
 		"USE_OUTBOUND_CCB = False\t\nCCB_OUTBOUND_NEXT_HOP =\n",
+		"HTC_EP_ALLOWED_USERS =\n",
+		"HTC_EP_ALLOWED_USERS = alice@example.edu\n",
+		"htc_ep_allowed_users = alice@example.edu, bob.b+lab@cs.example.edu carol-1@example.org\n",
 	} {
 		if out, ok := checkPool(t, text); !ok {
 			t.Errorf("check-pool refuses %q:\n%s", text, out)
@@ -372,6 +375,12 @@ func TestCheckPool(t *testing.T) {
 		"CCB_OUTBOUND_NEXT_HOP = wss://a.example.org, wss://b.example.org\n",
 		"CCB.CCB_OUTBOUND_NEXT_HOP = wss://ccb.example.org\n",
 		"CCB_OUTBOUND_PROXY = True\n",
+		"HTC_EP_ALLOWED_USERS = alice\n",
+		"HTC_EP_ALLOWED_USERS = *\n",
+		"HTC_EP_ALLOWED_USERS = alice@example.edu\")\n",
+		"HTC_EP_ALLOWED_USERS = $(LAB)@example.edu\n",
+		"HTC_EP_ALLOWED_USERS = alice@example.edu,\n",
+		"HTC_EP_ALLOWED_USERS = alice@example.edu\\\n",
 	} {
 		if out, ok := checkPool(t, text); ok {
 			t.Errorf("check-pool takes %q:\n%s", text, out)

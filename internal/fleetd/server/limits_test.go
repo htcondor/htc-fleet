@@ -83,6 +83,18 @@ func TestLimitWithin(t *testing.T) {
 			[]check{{"", true}, {"Mon-Sun", true}, {"Mon 09:00-17:00", true}, {"Mon,", false}}},
 		{"hours, never", limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], value: "never"},
 			[]check{{"never", true}, {"NEVER", true}, {"Mon 09:00-09:01", false}}},
+		{"users", limit{giving: knobGiving["HTC_EP_ALLOWED_USERS"], value: "alice@example.edu, bob@example.edu"}, []check{
+			{"alice@example.edu, bob@example.edu", true},
+			{"bob@example.edu alice@example.edu", true},
+			{"alice@example.edu", true},
+			{"ALICE@example.edu", true},
+			{"carol@example.edu", false},
+			{"alice@example.edu, carol@example.edu", false},
+			{"", false}, // nobody on the list is anybody
+			{" , ", false},
+		}},
+		{"users, anybody", limit{giving: knobGiving["HTC_EP_ALLOWED_USERS"], value: ""},
+			[]check{{"", true}, {"carol@example.edu", true}, {"alice@example.edu, carol@example.edu", true}}},
 	} {
 		for _, k := range c.checks {
 			if got := c.l.within(k.value); got != k.ok {
@@ -116,6 +128,10 @@ func TestLimitTighter(t *testing.T) {
 		{wayHours, "Mon-Fri 18:00-08:00", "", "Mon 18:00-08:00, Tue 18:00-08:00, Wed 18:00-08:00, Thu 18:00-08:00, Fri 18:00-08:00"},
 		{wayHours, "Sat-Sun", "Mon-Fri", "never"},
 		{wayHours, "Sat-Sun", "Monday", "Sat-Sun"},
+		// The users on both lists, and never nobody, which is anybody.
+		{wayUsers, "alice@example.edu, bob@example.edu", "bob@example.edu, carol@example.edu, BOB@example.edu", "bob@example.edu"},
+		{wayUsers, "alice@example.edu, bob@example.edu", "carol@example.edu", "alice@example.edu, bob@example.edu"},
+		{wayUsers, "alice@example.edu", "", "alice@example.edu"},
 	} {
 		l := limit{giving: giving{way: c.way, order: knobGiving["HTC_EP_JOB_NETWORK"].order}, value: c.limit}
 		if l.within(c.value) {
@@ -167,6 +183,10 @@ func TestLimitRefusal(t *testing.T) {
 			"The profile's value is Sat-Sun. You can only choose a value that gives the same or less: hours within these."},
 		{limit{giving: knobGiving["HTC_EP_LENDING_HOURS"], kind: kindHours, value: ""}, "Monday",
 			`The default is every hour. You can only choose a value that gives the same or less: hours within these. "Monday" is not a day; write Mon, Tue, Wed, Thu, Fri, Sat or Sun.`},
+		{limit{giving: knobGiving["HTC_EP_ALLOWED_USERS"], value: "alice@example.edu, bob@example.edu", fromProfile: true}, "alice@example.edu, carol@example.edu",
+			"The profile's value is alice@example.edu, bob@example.edu. You can only choose a value that gives the same or less: these users or fewer. carol@example.edu is not on it."},
+		{limit{giving: knobGiving["HTC_EP_ALLOWED_USERS"], value: "alice@example.edu", fromProfile: true}, "",
+			"The profile's value is alice@example.edu. You can only choose a value that gives the same or less: these users or fewer. With nobody on the list, anybody's jobs may run."},
 	} {
 		if got := c.l.refusal(c.value); got != c.want {
 			t.Errorf("refusal(%q) =\n%s\nwant\n%s", c.value, got, c.want)
@@ -219,6 +239,7 @@ func limitRelease() *release.Release {
 		"HTC_EP_JOB_NETWORK":        {Type: "enum", Enum: []string{"nat", "vpn", "none"}, Default: ptr("nat")},
 		"HTC_EP_ALLOWED_NETWORKS":   {Type: "string", Default: ptr("")},
 		"HTC_EP_BLOCKED_NETWORKS":   {Type: "string", Default: ptr("")},
+		"HTC_EP_ALLOWED_USERS":      {Type: "string", Default: ptr(""), Pattern: `([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?`},
 	}
 	return r
 }
@@ -247,7 +268,8 @@ func limitFleet(t *testing.T) (f *fleet, logs *lockedBuffer, olive, stan *browse
 		"releases/k1.json":      limitRelease(),
 		"profiles/default.json": nil,
 		"profiles/default.conf": limitProfile + "StartIdleTime = 2 * $(MINUTE)\nDrainRetirement = 3600\nHTC_EP_JOB_NETWORK = vpn\nHTC_EP_PELICAN_CACHE_SIZE = 204800\n" +
-			"HTC_EP_ALLOWED_NETWORKS = 10.0.0.0/8,2001:db8::/32\nHTC_EP_BLOCKED_NETWORKS = 192.168.0.0/16\n",
+			"HTC_EP_ALLOWED_NETWORKS = 10.0.0.0/8,2001:db8::/32\nHTC_EP_BLOCKED_NETWORKS = 192.168.0.0/16\n" +
+			"HTC_EP_ALLOWED_USERS = alice@example.edu, bob@example.edu\n",
 		"profiles/tight.conf": limitProfile + "StartIdleTime = 1 * $(HOUR)\n",
 	})
 	f.srv.Sync(t.Context())
@@ -264,7 +286,7 @@ func setLimited(t *testing.T, f *fleet, olive, stan *browser, h, other *testhost
 	id := h.Token.HostID
 	mine := map[string]any{"StartIdleTime": "600", "DrainRetirement": "1800", "RESERVED_MEMORY": "32768", "HTC_EP_JOB_NETWORK": "none", "HTC_EP_PELICAN_CACHE_SIZE": "102400",
 		"HTC_EP_ALLOWED_NETWORKS": "10.1.0.0/16,2001:db8:1::/48", "HTC_EP_BLOCKED_NETWORKS": "192.168.0.0/16,172.16.0.0/12",
-		"CONDOR_HOST": "cm2.example.org"}
+		"HTC_EP_ALLOWED_USERS": "bob@example.edu", "CONDOR_HOST": "cm2.example.org"}
 	olive.set(200, id, mine)
 	want := map[string]string{}
 	for n, v := range mine {
@@ -298,6 +320,7 @@ func TestOwnerGivesLess(t *testing.T) {
 		"HTC_EP_ALLOWED_NETWORKS":   {"10.0.0.0/8,192.168.1.0/24", "192.168.1.0/24 is not within it."},
 		"htc_ep_allowed_networks":   {"8.0.0.0/6", "8.0.0.0/6 is not within it."},
 		"HTC_EP_BLOCKED_NETWORKS":   {"192.168.0.0/17", "192.168.0.0/16 is missing."},
+		"HTC_EP_ALLOWED_USERS":      {"bob@example.edu, carol@example.edu", "carol@example.edu is not on it."},
 	} {
 		body := olive.expect(422, "POST", "/machines/"+id+"/values", map[string]any{"changes": map[string]any{name: c.value}}, nil)
 		if !strings.Contains(body, c.says) || !strings.Contains(body, "Not saved. You can only choose values that give the same as the profile or less.") {
@@ -336,7 +359,8 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 	// The profile changes, and some of the owner's values now give more.
 	f.commit(map[string]any{
 		"profiles/default.conf": limitProfile + "StartIdleTime = 15 * $(MINUTE)\nDrainRetirement = 600\nHTC_EP_JOB_NETWORK = none\n" +
-			"RESERVED_MEMORY = 65536\nHTC_EP_ALLOWED_NETWORKS = 10.1.2.0/24\nHTC_EP_BLOCKED_NETWORKS = 10.0.0.0/8\n",
+			"RESERVED_MEMORY = 65536\nHTC_EP_ALLOWED_NETWORKS = 10.1.2.0/24\nHTC_EP_BLOCKED_NETWORKS = 10.0.0.0/8\n" +
+			"HTC_EP_ALLOWED_USERS = alice@example.edu\n",
 	})
 	f.srv.Sync(t.Context())
 	d := f.desired(h)
@@ -347,7 +371,7 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 		t.Errorf("machine values = %v", d.MachineValues)
 	}
 	if d.Values["StartIdleTime"] != "900" || d.Values["DrainRetirement"] != "600" || d.Values["RESERVED_MEMORY"] != "65536" ||
-		d.Values["HTC_EP_ALLOWED_NETWORKS"] != "10.1.2.0/24" {
+		d.Values["HTC_EP_ALLOWED_NETWORKS"] != "10.1.2.0/24" || d.Values["HTC_EP_ALLOWED_USERS"] != "alice@example.edu" {
 		t.Errorf("values = %v", d.Values)
 	}
 	if v := mustHost(f, h).Values["StartIdleTime"]; v.Value != "600" {
@@ -355,7 +379,9 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 	}
 	m := olive.machine(id)
 	for name, eff := range map[string]string{"StartIdleTime": "900", "DrainRetirement": "600", "RESERVED_MEMORY": "65536", "HTC_EP_PELICAN_CACHE_SIZE": "0",
-		"HTC_EP_ALLOWED_NETWORKS": "10.1.2.0/24", "HTC_EP_BLOCKED_NETWORKS": "192.168.0.0/16,172.16.0.0/12,10.0.0.0/8"} {
+		"HTC_EP_ALLOWED_NETWORKS": "10.1.2.0/24", "HTC_EP_BLOCKED_NETWORKS": "192.168.0.0/16,172.16.0.0/12,10.0.0.0/8",
+		// Nobody on both lists would be anybody: the profile's list is in effect.
+		"HTC_EP_ALLOWED_USERS": "alice@example.edu"} {
 		if s := setting(m, name); s.Effective == nil || *s.Effective != eff || s.Own == nil || *s.Own != want[name] {
 			t.Errorf("%s: effective %v, own %v", name, s.Effective, s.Own)
 		}
@@ -366,7 +392,8 @@ func TestOwnerValueLimitedByProfile(t *testing.T) {
 		}
 	}
 	text := logs.String()
-	for _, name := range []string{"StartIdleTime", "DrainRetirement", "RESERVED_MEMORY", "HTC_EP_PELICAN_CACHE_SIZE", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS"} {
+	for _, name := range []string{"StartIdleTime", "DrainRetirement", "RESERVED_MEMORY", "HTC_EP_PELICAN_CACHE_SIZE", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS",
+		"HTC_EP_ALLOWED_USERS"} {
 		if !strings.Contains(text, "the more conservative value is in effect") || !strings.Contains(text, "variable="+name+" ") {
 			t.Errorf("no log line for %s:\n%s", name, text)
 		}

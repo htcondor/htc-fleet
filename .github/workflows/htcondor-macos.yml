@@ -24,6 +24,7 @@ on:
       - macmini/**
       - linux/release/mac*
       - linux/release/ep.common.conf
+      - linux/release/ep.users.conf
       - linux/release/variants/chtc-mac.json
       - linux/releases/**
       - linux/cmd/htc-ep-release/**

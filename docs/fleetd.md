@@ -991,6 +991,7 @@ that gives the fleet the same or less. Staff may choose any value.
 | `HTC_EP_ALLOWED_NETWORKS` | networks within the limit's |
 | `HTC_EP_LENDING_HOURS` | hours within the limit's |
 | `HTC_EP_BLOCKED_NETWORKS` | the limit's networks, and any others |
+| `HTC_EP_ALLOWED_USERS` | some of the limit's users; with nobody on the limit, which is anybody, any list |
 | `START` | `$(START) && (conditions)`: the limit with more conditions |
 
 A knob in the table that the release declares with another type may only
@@ -1001,7 +1002,7 @@ limit. A value beyond the limit is not saved. When a new profile or commit makes
 owner's saved value give more than the limit, the owner's value is kept but the
 limit's is in effect; for `HTC_EP_ALLOWED_NETWORKS` the machine gets the
 networks that both allow, for `HTC_EP_BLOCKED_NETWORKS` those that either
-blocks, and for `HTC_EP_LENDING_HOURS` the hours of both, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
+blocks, and for `HTC_EP_ALLOWED_USERS` the users on both lists, or the limit's if there are none, for `HTC_EP_LENDING_HOURS` the hours of both, unless the release refuses that value; then the limit's is in effect. htc-fleetd logs each such value, and the machine's page shows both.
 
 A machine's page shows each variable under Settings, with its value and where
 it comes from. In a release of format 2 some knobs have fields of their own:

@@ -46,6 +46,7 @@ trap 'failed=1; exit' INT TERM
 
 # The machine's side
 mkdir -p "$work"/{bin,etc/config.d,run,execute,log,spool,lock,job,tokens}
+echo "HTC_EP_ALLOWED_USERS = somebody@elsewhere" > "$work/etc/config.d/50-site.conf"
 (cd "$here/.." && go build -buildvcs=false -o "$work/bin/htc-mac" ./cmd/htc-mac &&
     go build -buildvcs=false -o "$work/bin/htc-mac-gpu" ./cmd/htc-mac-gpu) || { failed=1; exit; }
 codesign -f -s - -o runtime "$work/bin/htc-mac" 2>/dev/null
@@ -127,7 +128,7 @@ before=$(gpu_mb)
 echo "A job with a model"
 condor_submit answer.sub > /dev/null; check "is submitted" $?
 sleep 12; is 1; check "waits, because its user is not on the list" $?
-echo "HTC_MAC_ALLOWED_USERS = $(id -un)@demo" > "$work/etc/config.d/50-site.conf"
+echo "HTC_EP_ALLOWED_USERS = $(id -un)@demo" > "$work/etc/config.d/50-site.conf"
 kill -HUP "$master"
 wait_for 90 some 5; check "answers prompts" $?
 echo "        job memory $(report JobMemoryMb) MB, GPU memory in use $before -> $(gpu_mb) MB"

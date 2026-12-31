@@ -175,9 +175,10 @@ func TestAVariantOutsideTheSource(t *testing.T) {
 	eq(t, names, []string{"guard", "watch", "ep"})
 	ep := r.Release.Components[2]
 	eq(t, ep.PidsLimit, 2048)
-	eq(t, ep.Files[len(ep.Files)-2:], []release.File{
+	eq(t, ep.Files[len(ep.Files)-3:], []release.File{
 		{Path: "condor.d/90-release.conf", Template: "@ep.release.conf"},
 		{Path: "condor.d/95-site.conf", Template: "@site.conf"},
+		{Path: "condor.d/91-users.conf", Template: "@ep.users.conf"},
 	})
 	eq(t, r.Files["site.conf"], "SITE = 1.2\n")
 	eq(t, *r.Release.Variables["StartIdleTime"].Default, "60")

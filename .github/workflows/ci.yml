@@ -312,11 +312,11 @@ jobs:
           pkgutil --expand dist/htc-mac.pkg "$RUNNER_TEMP/flat"
           [ "$(xmllint --xpath 'count(//relocate/bundle)' "$RUNNER_TEMP/flat/PackageInfo")" = 0 ] ||
             { echo "::error::the app is relocatable"; exit 1; }
-      - name: As installed, the package lets nobody's jobs run
+      - name: As installed, the package leaves whose jobs run to the fleet service
         run: |
           pkgutil --expand-full dist/htc-mac.pkg "$RUNNER_TEMP/package"
           "$RUNNER_TEMP/package/Payload/opt/htc-mac/bin/htc-mac" settings | tee "$RUNNER_TEMP/settings"
-          grep -qx 'UserListed = False' "$RUNNER_TEMP/settings"
+          grep -qx 'UserListed = True' "$RUNNER_TEMP/settings"
 
   # The one check that a branch rule needs to require.
   ok:

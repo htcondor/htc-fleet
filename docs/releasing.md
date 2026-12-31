@@ -179,7 +179,8 @@ check` and `sign` refuse a `min_zygote` older than what the release uses needs:
 
 `htc-fleetd` takes the later of the two, so a release signed without
 `min_zygote` still needs what it uses. The Spark and WSL releases name
-v0.1.0, and the Mac release v0.1.0-rc.14. `htc-fleetd` from before
+v0.1.0, and the Mac release v0.1.1-rc.17, whose package allows its `pool.conf` to set
+`HTC_EP_ALLOWED_USERS`. `htc-fleetd` from before
 `min_zygote` refuses a commit with a release that has `requirements`: update
 it before adding such a release to its repository.
 

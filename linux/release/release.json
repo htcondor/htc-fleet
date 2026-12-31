@@ -284,6 +284,10 @@
         {
           "path": "condor.d/90-release.conf",
           "template": "@ep.release.conf"
+        },
+        {
+          "path": "condor.d/91-users.conf",
+          "template": "@ep.users.conf"
         }
       ],
       "token_file": "/etc/condor/tokens.d/pool",

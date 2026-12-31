@@ -45,13 +45,13 @@ install -d -o root -g wheel -m 700 "$var/passwords.d"
 install -d -o root -g wheel -m 755 "$var/run"
 
 install -d -o root -g wheel -m 755 "$etc/config.d"
-# The lab's file, unless it is there. It lets nobody's jobs run.
+# The lab's file, unless it is there. It sets nothing: the fleet service's settings decide.
 site=$etc/config.d/50-site.conf
 if [ ! -e "$site" ] && [ ! -L "$site" ]; then
     cat > "$etc/50-site.conf.new" <<EOF
 # This Mac's settings. An upgrade does not change this file.
 # ../htc-mac.conf describes every setting. For example:
-# HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
+# HTC_EP_ALLOWED_USERS = alice@example.edu, bob@example.edu
 EOF
     chown root:wheel "$etc/50-site.conf.new"
     chmod 644 "$etc/50-site.conf.new"
@@ -78,7 +78,8 @@ ZYGOTE_ALLOWED_PROGRAMS = /opt/htc-mac/bin/htc-mac, /opt/htc-mac/libexec/start-c
 ZYGOTE_ALLOWED_CONFIG_DIRS = $var/pool.d, $var/tokens.d
 ZYGOTE_ALLOWED_ENVIRONMENT =
 ZYGOTE_ALLOWED_USERS =
-ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST, USE_OUTBOUND_CCB, CCB_OUTBOUND_NEXT_HOP
+ZYGOTE_ALLOWED_CONDOR_SETTINGS = COLLECTOR_HOST, USE_OUTBOUND_CCB, CCB_OUTBOUND_NEXT_HOP, \\
+    HTC_EP_ALLOWED_USERS
 ZYGOTE_ALLOWED_CONDOR_EXPRESSIONS = AllowedJobs
 EOF
 chown root:wheel "$conf.new"

@@ -62,8 +62,12 @@ type config struct {
 // The settings. HTCondor's own names are used where one has the meaning.
 // package/htc-mac.conf lists them all with these defaults; a test checks it.
 var (
-	knobUsers = condorconfig.DefineList("HTC_MAC_ALLOWED_USERS", nil, condorconfig.Startup,
-		"Whose jobs may run, as name@domain; * alone for everybody's.")
+	knobUsers = condorconfig.DefineList("HTC_EP_ALLOWED_USERS", nil, condorconfig.Startup,
+		"Whose jobs may run, as name@domain, of those the fleet service's settings let run; nothing, or * alone, leaves it to them.")
+	// knobOldUsers is knobUsers' name before every platform had it. It counts
+	// if knobUsers is not set.
+	knobOldUsers = condorconfig.DefineList("HTC_MAC_ALLOWED_USERS", nil, condorconfig.Startup,
+		"The old name of HTC_EP_ALLOWED_USERS, which counts if HTC_EP_ALLOWED_USERS is not set.")
 	knobLoggedIn = condorconfig.DefineBool("HTC_MAC_WHILE_LOGGED_IN", true, condorconfig.Startup,
 		"Jobs may run while somebody is logged in but idle.")
 	knobProxy = condorconfig.DefineInt("HTC_MAC_PROXY_PORT", 0, condorconfig.Startup,
@@ -240,7 +244,7 @@ func parse(sources []source) (*config, error) {
 		return nil, fmt.Errorf("hw.memsize: %w", err)
 	}
 	cc.Set(detectedMemory, strconv.FormatUint(bytesOfMemory>>20, 10))
-	known := map[string]bool{detectedMemory: true}
+	known := map[string]bool{detectedMemory: true, knobOldUsers.Name(): true}
 	for _, kv := range (&config{}).conf() {
 		known[kv[0]] = true
 	}
@@ -268,8 +272,14 @@ func parse(sources []source) (*config, error) {
 			r.bad(name, err)
 		}
 	}
+	users, usersName := knobUsers.Get(cc), knobUsers.Name()
+	if _, set := cc.RawValue(usersName); !set {
+		if _, old := cc.RawValue(knobOldUsers.Name()); old {
+			users, usersName = knobOldUsers.Get(cc), knobOldUsers.Name()
+		}
+	}
 	c := &config{
-		AllowedUsers:  knobUsers.Get(cc),
+		AllowedUsers:  users,
 		WhileLoggedIn: knobLoggedIn.Get(cc),
 		Proxy:         int(r.number(knobProxy, 0, math.MaxUint16)),
 		Execute:       r.path(knobExecute),
@@ -293,7 +303,7 @@ func parse(sources []source) (*config, error) {
 		r.bad(knobExecute.Name(), errors.New("it must be set"))
 	}
 	if _, err := c.userListed(); err != nil {
-		r.bad(knobUsers.Name(), err)
+		r.bad(usersName, err)
 	}
 	slices.Sort(r.errs)
 	if len(r.errs) > 0 {
@@ -357,18 +367,15 @@ func (r *reader) path(k condorconfig.StringKnob) string {
 var userRE = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$`)
 
 // userListed is the ClassAd expression for the allowed users. With nobody on
-// the list it is false for every job.
+// the list, or * alone, it is true: the fleet service's settings decide.
 func (c *config) userListed() (string, error) {
-	if len(c.AllowedUsers) == 1 && c.AllowedUsers[0] == "*" {
+	if len(c.AllowedUsers) == 0 || len(c.AllowedUsers) == 1 && c.AllowedUsers[0] == "*" {
 		return "True", nil
 	}
 	for _, u := range c.AllowedUsers {
 		if !userRE.MatchString(u) {
 			return "", fmt.Errorf("%q is not name@domain", u)
 		}
-	}
-	if len(c.AllowedUsers) == 0 {
-		return "False", nil
 	}
 	return fmt.Sprintf(`stringListIMember(TARGET.User, "%s")`, strings.Join(c.AllowedUsers, ", ")), nil
 }

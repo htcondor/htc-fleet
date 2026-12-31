@@ -144,6 +144,23 @@
         }
       },
       {
+        "name": "HTC_EP_ALLOWED_USERS",
+        "type": "string",
+        "description": "Whose jobs may run here, as name@domain, separated by commas or spaces. Empty: everybody whom the other settings let run.",
+        "pattern": "([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?",
+        "inherited": "",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "users",
+          "value": "",
+          "binds": false
+        }
+      },
+      {
         "name": "HTC_EP_BLOCKED_NETWORKS",
         "type": "string",
         "description": "More networks that they may not reach",
@@ -469,7 +486,7 @@
           },
           {
             "path": "/etc/htc-ep/condor.d/30-defaults.conf",
-            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 16384\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_LENDING_HOURS = \nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 10240\nKillFreeMemory = 6144\nRESERVED_DISK = 102400\nRESERVED_MEMORY = 24576\nSTART = ($(START))\nStartFreeMemory = 32768\nStartIdleTime = 900\n"
+            "text": "# Written by htc-zygote: the release's defaults.\nCONDOR_HOST = cm.chtc.wisc.edu\nDrainRetirement = 14280\nEvictFreeMemory = 16384\nHTC_EP_ALLOWED_NETWORKS = \nHTC_EP_ALLOWED_USERS = \nHTC_EP_BLOCKED_NETWORKS = \nHTC_EP_DEFAULT_IMAGE = docker://ghcr.io/bbockelm/htc-ep@sha256:0000000000000000000000000000000000000000000000000000000000000000\nHTC_EP_JOB_NETWORK = nat\nHTC_EP_LENDING_HOURS = \nHTC_EP_PELICAN_CACHE_SIZE = 0\nHurryFreeMemory = 10240\nKillFreeMemory = 6144\nRESERVED_DISK = 102400\nRESERVED_MEMORY = 24576\nSTART = ($(START))\nStartFreeMemory = 32768\nStartIdleTime = 900\n"
           },
           {
             "path": "/etc/htc-ep/condor.d/40-profile.conf",
@@ -494,6 +511,10 @@
           {
             "path": "/etc/htc-ep/condor.d/90-release.conf",
             "text": "# Read after the values that htc-zygote writes, so that they cannot loosen these conditions.\nSTART = ($(START)) \u0026\u0026 $(WantsThisMachine) \u0026\u0026 $(CanRunHere) \u0026\u0026 JobsMayStart =?= True \u0026\u0026 $(JobsAnsweredOrACopy) =?= True \u0026\u0026 \\\n    $(SIFRoom)\n\n# What the Pelican cache may still take is not for jobs. owner-probe takes it off again.\nRESERVED_DISK = $(RESERVED_DISK) + $(PelicanCacheUnfilled)\n\n# HTCondor reads the image as a ClassAd string.\nDEFAULT_CONTAINER_IMAGE = \"$(HTC_EP_DEFAULT_IMAGE)\"\n"
+          },
+          {
+            "path": "/etc/htc-ep/condor.d/91-users.conf",
+            "text": "# Read after every value of the fleet's and the machine's, on every platform: the Linux\n# releases ship it as condor.d/91-users.conf, the Mac package installs it as\n# etc/condor/95-users.conf. HTC_EP_ALLOWED_USERS, if it lists anybody, narrows START to\n# their jobs; empty, it leaves START as it is.\nif defined HTC_EP_ALLOWED_USERS\n    START = ($(START)) \u0026\u0026 stringListIMember(TARGET.User, \"$(HTC_EP_ALLOWED_USERS)\")\nendif\n"
           }
         ],
         "token_file": "/etc/condor/tokens.d/pool"
