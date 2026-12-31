@@ -154,8 +154,9 @@ func TestRelayTrouble(t *testing.T) {
 		{name: "a failure just now", change: failing(relaystate.FamilyStartd, time.Minute)},
 		{name: "refused", change: failing(relaystate.FamilyStartd, 5*time.Minute),
 			want: "the pool's collector cm.example.org:9618 has not taken the startd's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
-		{name: "the master's refused", change: failing(relaystate.FamilyMaster, 5*time.Minute),
-			want: "the pool's collector cm.example.org:9618 has not taken the master's ads since 2026-12-23 11:55Z: cm.example.org:9618 did not accept UPDATE_STARTD_AD: permission denied"},
+		// The master advertises to nobody; ads from one that still does are not the Mac's trouble.
+		{name: "the master's refused", change: failing(relaystate.FamilyMaster, 5*time.Minute)},
+		{name: "a master that never sent", change: func(s *relaystate.State) { delete(s.Received, relaystate.FamilyMaster) }},
 		{name: "a quiet startd", change: func(s *relaystate.State) { s.Received[relaystate.FamilyStartd] = ago(30 * time.Minute) },
 			want: "the startd has sent no ads since 2026-12-23 11:30Z"},
 		{name: "a startd that never sent", change: func(s *relaystate.State) { delete(s.Received, relaystate.FamilyStartd) },

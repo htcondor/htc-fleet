@@ -257,9 +257,9 @@ func (t condorTools) slots(ctx context.Context) ([]map[string]any, error) {
 }
 
 // How old the relay's state may be, how long forwarding may fail, and how
-// long a daemon may send nothing, before the report says so. The relay writes
-// its state every minute, a failure lasts until the next try works, and the
-// master and the startd send their ads every five minutes.
+// long the startd may send nothing, before the report says so. The relay
+// writes its state every minute, a failure lasts until the next try works, and
+// the startd sends its ads every five minutes.
 const (
 	relayStale   = 3 * time.Minute
 	relayFailing = 2 * time.Minute
@@ -278,7 +278,9 @@ func (t condorTools) relayState(ctx context.Context) (st relaystate.State, found
 }
 
 // relayTrouble says, in a line, why the pool's collector may not have this
-// Mac's ads, from the relay's state: "" if all is well.
+// Mac's startd ads, from the relay's state: "" if all is well. The master
+// advertises to nobody (00-common.conf), so its ads, if any come, do not
+// count.
 func relayTrouble(st relaystate.State, err error, now time.Time) string {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -288,24 +290,19 @@ func relayTrouble(st relaystate.State, err error, now time.Time) string {
 	case now.Sub(st.Updated) > relayStale:
 		return "the collector relay has not run since " + clock(st.Updated)
 	}
-	families := []struct{ family, name string }{{relaystate.FamilyStartd, "startd"}, {relaystate.FamilyMaster, "master"}}
 	for _, us := range st.Upstreams {
-		for _, f := range families {
-			a, ok := us.Ads[f.family]
-			if ok && a.Failures > 0 && now.Sub(a.FailingSince) >= relayFailing {
-				return clip(fmt.Sprintf("the pool's collector %s has not taken the %s's ads since %s: %s",
-					us.Address, f.name, clock(a.FailingSince), a.LastError), 300)
-			}
+		a, ok := us.Ads[relaystate.FamilyStartd]
+		if ok && a.Failures > 0 && now.Sub(a.FailingSince) >= relayFailing {
+			return clip(fmt.Sprintf("the pool's collector %s has not taken the startd's ads since %s: %s",
+				us.Address, clock(a.FailingSince), a.LastError), 300)
 		}
 	}
-	for _, f := range families {
-		last, ok := st.Received[f.family]
-		if !ok {
-			last = st.Started
-		}
-		if now.Sub(last) > relaySilent {
-			return fmt.Sprintf("the %s has sent no ads since %s", f.name, clock(last))
-		}
+	last, ok := st.Received[relaystate.FamilyStartd]
+	if !ok {
+		last = st.Started
+	}
+	if now.Sub(last) > relaySilent {
+		return "the startd has sent no ads since " + clock(last)
 	}
 	return ""
 }

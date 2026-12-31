@@ -97,6 +97,7 @@ NEGOTIATOR_CYCLE_DELAY = 1
 SCHEDD_INTERVAL = 5
 MASTER_UPDATE_INTERVAL = 10
 UPDATE_INTERVAL = 10
+include : $here/../../linux/release/ep.common.conf
 include : $here/../condor/50-mac.conf
 EOF
 export CONDOR_CONFIG=$work/etc/condor_config PATH=$condor/bin:$condor/sbin:$PATH

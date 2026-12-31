@@ -1,3 +1,4 @@
+include : /opt/htc-mac/etc/condor/00-common.conf
 include : /opt/htc-mac/etc/condor/60-accounts.conf
 include : /opt/htc-mac/etc/condor/50-mac.conf
 # COLLECTOR_HOST, AllowedJobs if the list of users is not enough, and
