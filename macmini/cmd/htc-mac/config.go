@@ -47,6 +47,7 @@ type config struct {
 	MemoryMB     int
 	MaxProcesses int
 	Port         int
+	Semaphores   bool
 
 	GuardSocket  string
 	OwnerFile    string
@@ -84,6 +85,9 @@ var (
 		"How many processes a job may have; 0 for no limit.")
 	knobPort = condorconfig.DefineInt("HTC_MAC_JOB_PORT", 0, condorconfig.Startup,
 		"A local port for the job's own server; 0 for none.")
+	// knobSemaphores has htc-seatbelt's name: the two share the sandbox.
+	knobSemaphores = condorconfig.DefineBool("SEATBELT_POSIX_SEMAPHORES", false, condorconfig.Startup,
+		"Jobs may make POSIX named semaphores whose names begin with /mp-, as Python's multiprocessing does.")
 	knobGuardSocket = condorconfig.DefineString("HTC_MAC_GUARD_SOCKET", "", condorconfig.Startup,
 		"Where the guard listens.")
 	knobOwnerFile = condorconfig.DefineString("HTC_MAC_OWNER_FILE", "", condorconfig.Startup,
@@ -121,6 +125,7 @@ func (c *config) conf() [][2]string {
 		{knobSoftware.Name(), c.Software},
 		{knobPort.Name(), strconv.Itoa(c.Port)},
 		{knobMaxProcesses.Name(), strconv.Itoa(c.MaxProcesses)},
+		{knobSemaphores.Name(), tf[c.Semaphores]},
 		{knobFreeDisk.Name(), strconv.FormatInt(c.FreeDiskMB, 10)},
 		{knobJobsDisk.Name(), strconv.FormatInt(c.JobsDiskMB, 10)},
 		{knobIdle.Name(), strconv.Itoa(c.IdleSeconds)},
@@ -289,6 +294,7 @@ func parse(sources []source) (*config, error) {
 		MemoryMB:      r.memory(),
 		MaxProcesses:  int(r.number(knobMaxProcesses, 0, math.MaxInt32)),
 		Port:          int(r.number(knobPort, 0, math.MaxUint16)),
+		Semaphores:    knobSemaphores.Get(cc),
 		GuardSocket:   r.path(knobGuardSocket),
 		OwnerFile:     r.path(knobOwnerFile),
 		IdleSeconds:   int(r.number(knobIdle, 1, math.MaxInt32)),

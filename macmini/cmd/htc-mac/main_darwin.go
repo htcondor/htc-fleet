@@ -19,8 +19,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/htcondor/htc-fleet/macmini/sandbox"
 )
 
 func main() {
@@ -75,7 +73,7 @@ func main() {
 		case "settings":
 			err = tellSettings(c)
 		case "profile":
-			text, _, perr := sandbox.Options{Dir: c.Execute + "/dir_0", Software: c.Software, GPU: c.GPU, Port: c.Port, Proxy: c.Proxy}.Profile()
+			text, _, perr := c.sandbox(c.Execute + "/dir_0").Profile()
 			fmt.Print(text)
 			err = perr
 		default:

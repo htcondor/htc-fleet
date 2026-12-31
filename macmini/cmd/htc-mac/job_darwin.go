@@ -62,7 +62,7 @@ func startJob(c *config, command []string) error {
 	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}); err != nil {
 		return err
 	}
-	box := sandbox.Options{Dir: dir, Software: c.Software, GPU: c.GPU, Port: c.Port, Proxy: c.Proxy}
+	box := c.sandbox(dir)
 	if err := box.Enter(); err != nil {
 		return err
 	}
@@ -72,6 +72,15 @@ func startJob(c *config, command []string) error {
 		command = append([]string{"/usr/sbin/taskpolicy", "-m", strconv.Itoa(c.MemoryMB)}, command...)
 	}
 	return fmt.Errorf("%s: %w", command[0], syscall.Exec(command[0], command, env))
+}
+
+// sandbox is what the settings let a job in dir do.
+func (c *config) sandbox(dir string) sandbox.Options {
+	o := sandbox.Options{Dir: dir, GPU: c.GPU, Port: c.Port, Proxy: c.Proxy, Semaphores: c.Semaphores}
+	if c.Software != "" {
+		o.Software = []string{c.Software}
+	}
+	return o
 }
 
 // jobDir returns the job's directory, if it is one that HTCondor made for this
