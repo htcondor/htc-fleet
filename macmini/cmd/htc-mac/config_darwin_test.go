@@ -90,13 +90,17 @@ func TestShippedSettings(t *testing.T) {
 func TestSettings(t *testing.T) {
 	base := shippedText(t)
 	for text, change := range map[string]func(*config){
-		"":                                     func(*config) {},
-		"HTC_MAC_ALLOWED_USERS = a@x.edu, b@y": func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
-		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":  func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
-		"HTC_MAC_ALLOWED_USERS = a@x.edu, \\\n  b@y,":                      func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
-		"LAB = a@x.edu\nhtc_mac_allowed_users = $(LAB), b@y":               func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
-		"HTC_MAC_ALLOWED_USERS = *\nHTC_MAC_WHILE_LOGGED_IN = false":       func(c *config) { c.AllowedUsers, c.WhileLoggedIn = []string{"*"}, false },
-		"HTC_MAC_ALLOWED_USERS = *\nHTC_MAC_ALLOWED_USERS =":               func(*config) {},
+		"":                                    func(*config) {},
+		"HTC_EP_ALLOWED_USERS = a@x.edu, b@y": func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
+		"HTC_EP_ALLOWED_USERS = a@x.edu b@y":  func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
+		"HTC_EP_ALLOWED_USERS = a@x.edu, \\\n  b@y,":                func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
+		"LAB = a@x.edu\nhtc_ep_allowed_users = $(LAB), b@y":         func(c *config) { c.AllowedUsers = []string{"a@x.edu", "b@y"} },
+		"HTC_EP_ALLOWED_USERS = *\nHTC_MAC_WHILE_LOGGED_IN = false": func(c *config) { c.AllowedUsers, c.WhileLoggedIn = []string{"*"}, false },
+		"HTC_EP_ALLOWED_USERS = *\nHTC_EP_ALLOWED_USERS =":          func(*config) {},
+		// The old name counts while the new one is not set, and the new one wins.
+		"HTC_MAC_ALLOWED_USERS = a@x.edu":                                  func(c *config) { c.AllowedUsers = []string{"a@x.edu"} },
+		"HTC_MAC_ALLOWED_USERS = a@x.edu\nHTC_EP_ALLOWED_USERS = b@y":      func(c *config) { c.AllowedUsers = []string{"b@y"} },
+		"HTC_MAC_ALLOWED_USERS = a@x.edu\nHTC_EP_ALLOWED_USERS =":          func(*config) {},
 		"HTC_MAC_PROXY_PORT = 3128\nHTC_MAC_JOB_PORT = 8000":               func(c *config) { c.Proxy, c.Port = 3128, 8000 },
 		"HTC_MAC_IDLE_SECONDS = 2 * $(MINUTE)\nHTC_MAC_LEAVE_SECONDS = 20": func(c *config) { c.IdleSeconds, c.LeaveSeconds = 120, 20 },
 		"MEMORY = 2 * 1024\nHTC_MAC_GPU = False":                           func(c *config) { c.MemoryMB, c.GPU = 2048, false },
@@ -119,12 +123,13 @@ func TestSettings(t *testing.T) {
 func TestWrongSettings(t *testing.T) {
 	base := shippedText(t)
 	for text, want := range map[string]string{
-		"\nHTC_MAC_ALLOWED_USERS = alice":                    "50-site.conf:2: HTC_MAC_ALLOWED_USERS = alice: \"alice\" is not name@domain",
-		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":                 "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
-		"HTC_MAC_ALLOWED_USERS = *@x.edu":                    "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
-		"HTC_MAC_ALLOWED_USERS = a@x\") || (True == True":    "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
-		"HTC_MAC_ALLOWED_USERS = [\"a@x.edu\"":               "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
-		"HTC_MAC_ALLOWED_USERS = $ENV(USER)@x.edu":           "50-site.conf:1: HTC_MAC_ALLOWED_USERS",
+		"\nHTC_EP_ALLOWED_USERS = alice":                     "50-site.conf:2: HTC_EP_ALLOWED_USERS = alice: \"alice\" is not name@domain",
+		"HTC_MAC_ALLOWED_USERS = alice":                      "50-site.conf:1: HTC_MAC_ALLOWED_USERS = alice: \"alice\" is not name@domain",
+		"HTC_EP_ALLOWED_USERS = *, a@x.edu":                  "50-site.conf:1: HTC_EP_ALLOWED_USERS",
+		"HTC_EP_ALLOWED_USERS = *@x.edu":                     "50-site.conf:1: HTC_EP_ALLOWED_USERS",
+		"HTC_EP_ALLOWED_USERS = a@x\") || (True == True":     "50-site.conf:1: HTC_EP_ALLOWED_USERS",
+		"HTC_EP_ALLOWED_USERS = [\"a@x.edu\"":                "50-site.conf:1: HTC_EP_ALLOWED_USERS",
+		"HTC_EP_ALLOWED_USERS = $ENV(USER)@x.edu":            "50-site.conf:1: HTC_EP_ALLOWED_USERS",
 		"HTC_MAC_ALLOWED_USER = a@x.edu":                     "50-site.conf:1: HTC_MAC_ALLOWED_USER = a@x.edu: not a setting of htc-mac",
 		"HTC_MAC_USERS_ALLOWED = $(HTC_MAC_USERS_ALLOWED) x": "not a setting of htc-mac",
 		"START = False":                                  "50-site.conf:1: START = False: not a setting of htc-mac",
@@ -170,23 +175,23 @@ func TestSettingsOfSeveralFiles(t *testing.T) {
 		t.Error("a new installation allows", got)
 	}
 	site := filepath.Join(etc, siteDir)
-	writeFile(t, filepath.Join(site, "60-more.conf"), "HTC_MAC_ALLOWED_USERS = $(HTC_MAC_ALLOWED_USERS) b@x", 0o644)
-	writeFile(t, filepath.Join(site, siteConf), "HTC_MAC_ALLOWED_USERS = a@x", 0o644)
+	writeFile(t, filepath.Join(site, "60-more.conf"), "HTC_EP_ALLOWED_USERS = $(HTC_EP_ALLOWED_USERS) b@x", 0o644)
+	writeFile(t, filepath.Join(site, siteConf), "HTC_EP_ALLOWED_USERS = a@x", 0o644)
 	// HTCondor does not read these either.
 	for _, name := range []string{".70-x.conf", "70-x.conf~", "70-x.conf.rpmsave"} {
-		writeFile(t, filepath.Join(site, name), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
+		writeFile(t, filepath.Join(site, name), "HTC_EP_ALLOWED_USERS = c@x", 0o644)
 	}
 	// Nor does it look into directories.
 	if err := os.Mkdir(filepath.Join(site, "80-dir.conf"), 0o755); err != nil { //nolint:gosec // as config.d is
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(site, "80-dir.conf", "x.conf"), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
+	writeFile(t, filepath.Join(site, "80-dir.conf", "x.conf"), "HTC_EP_ALLOWED_USERS = c@x", 0o644)
 	if got := users(); got != "a@x b@x" {
 		t.Errorf("got %q", got)
 	}
 	// What an editor or sed leaves behind would win over the file itself.
 	for _, name := range []string{"50-site.conf.bak", "50-site.conf.orig", "50-site.conf.save", "50-site.conf.old", "50-site", "README"} {
-		writeFile(t, filepath.Join(site, name), "HTC_MAC_ALLOWED_USERS = c@x", 0o644)
+		writeFile(t, filepath.Join(site, name), "HTC_EP_ALLOWED_USERS = c@x", 0o644)
 		if _, err := loadFrom(program, etc); err == nil || !strings.Contains(err.Error(), filepath.Join(site, name)+":") {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -216,7 +221,7 @@ func TestSettingsMustBeOurs(t *testing.T) {
 				continue // etc is found by its name, whatever it leads to
 			}
 			program, etc := newEtc(t)
-			writeFile(t, filepath.Join(etc, siteDir, siteConf), "HTC_MAC_ALLOWED_USERS = a@x.edu", 0o644)
+			writeFile(t, filepath.Join(etc, siteDir, siteConf), "HTC_EP_ALLOWED_USERS = a@x.edu", 0o644)
 			name := filepath.Join(etc, what)
 			switch how {
 			case "":
@@ -310,18 +315,18 @@ func TestWhatHTCondorIsTold(t *testing.T) {
 	b := newBench(t, config{})
 	site := filepath.Join(b.dir, "etc", siteDir, siteConf)
 	for text, want := range map[string]string{
-		"":                                       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
-		"MEMORY = 5\nHTC_MAC_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
-		"HTC_MAC_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
-		"HTC_MAC_GPU = True":                     "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = true\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
-		"HTC_MAC_COLLECTOR_RELAY = True":         "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = true\n",
-		"HTC_MAC_JOBS_DISK_MB = 50 * 1024":       "UserListed = False\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 51200\nHTC_MAC_COLLECTOR_RELAY = false\n",
-		"HTC_MAC_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
-		"HTC_MAC_ALLOWED_USERS = a@x\nSTART = 1": "",
+		"":                                      "UserListed = True\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"MEMORY = 5\nHTC_EP_ALLOWED_USERS = *":  "UserListed = True\nMEMORY = 5\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_EP_ALLOWED_USERS = a@x.edu b@y":    "UserListed = stringListIMember(TARGET.User, \"a@x.edu, b@y\")\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_MAC_GPU = True":                    "UserListed = True\nMEMORY = 0\nHTC_MAC_GPU = true\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_MAC_COLLECTOR_RELAY = True":        "UserListed = True\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 0\nHTC_MAC_COLLECTOR_RELAY = true\n",
+		"HTC_MAC_JOBS_DISK_MB = 50 * 1024":      "UserListed = True\nMEMORY = 0\nHTC_MAC_GPU = false\nHTC_MAC_JOBS_DISK_MB = 51200\nHTC_MAC_COLLECTOR_RELAY = false\n",
+		"HTC_EP_ALLOWED_USERS = *, a@x.edu":     "", // 50-mac.conf has UserListed = False for when the command fails.
+		"HTC_EP_ALLOWED_USERS = a@x\nSTART = 1": "",
 	} {
 		writeFile(t, site, text, 0o600)
 		// A job has a say in its wrapper's environment.
-		out, err := b.settings("_CONDOR_HTC_MAC_ALLOWED_USERS=*", "_CONDOR_MEMORY=77", "CONDOR_CONFIG=/dev/null")
+		out, err := b.settings("_CONDOR_HTC_EP_ALLOWED_USERS=*", "_CONDOR_MEMORY=77", "CONDOR_CONFIG=/dev/null")
 		if want != "" {
 			want += "NETWORK_HOSTNAME = " + poolName(macName()) + "\nPRIVATE_NETWORK_NAME = " + privateNetwork() + "\n"
 		}

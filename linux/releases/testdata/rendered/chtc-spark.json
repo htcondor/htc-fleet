@@ -32,6 +32,13 @@
       "pattern": "([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?",
       "reload": true
     },
+    "HTC_EP_ALLOWED_USERS": {
+      "type": "string",
+      "description": "Whose jobs may run here, as name@domain, separated by commas or spaces. Empty: everybody whom the other settings let run.",
+      "default": "",
+      "pattern": "([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?",
+      "reload": true
+    },
     "HTC_EP_BLOCKED_NETWORKS": {
       "type": "string",
       "description": "More networks that they may not reach",
@@ -400,6 +407,10 @@
         {
           "path": "condor.d/90-release.conf",
           "template": "@ep.release.conf"
+        },
+        {
+          "path": "condor.d/91-users.conf",
+          "template": "@ep.users.conf"
         }
       ],
       "token_file": "/etc/condor/tokens.d/pool",

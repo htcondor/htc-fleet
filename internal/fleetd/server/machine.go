@@ -61,8 +61,9 @@ type webSetting struct {
 type webLimit struct {
 	// Way is how values compare: "at_least" (a higher value gives less),
 	// "at_most", "subset" (networks within the limit's), "superset" (the
-	// limit's networks and more), "order", "adds" ($(NAME) && (conditions))
-	// or "exact" (the limit's value only).
+	// limit's networks and more), "order", "adds" ($(NAME) && (conditions)),
+	// "hours" (hours within the limit's), "users" (some of the limit's
+	// users; none on the limit is anybody) or "exact" (the limit's value only).
 	Way   string `json:"way"`
 	Value string `json:"value"`
 	// Order, for "order", are the values from the one that gives least.

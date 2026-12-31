@@ -16,6 +16,13 @@ default=$(START)
 type=expr
 description=When a job may start here. The release's own conditions (the owner is away, the job may be interrupted, and it asks for a GPU where the machine has one) apply as well.
 
+[HTC_EP_ALLOWED_USERS]
+reload=true
+default=
+type=string
+pattern=([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?
+description=Whose jobs may run here, as name@domain, separated by commas or spaces. Empty: everybody whom the other settings let run.
+
 [StartIdleTime]
 reload=true
 default=15 * $(MINUTE)

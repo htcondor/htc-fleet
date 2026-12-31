@@ -103,6 +103,23 @@
         "owner_may_set": false
       },
       {
+        "name": "HTC_EP_ALLOWED_USERS",
+        "type": "string",
+        "description": "Whose jobs may run here, as name@domain, separated by commas or spaces. Empty: everybody whom the other settings let run.",
+        "pattern": "([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?",
+        "inherited": "",
+        "from": "release",
+        "own": null,
+        "editable": true,
+        "removable": false,
+        "owner_may_set": false,
+        "limit": {
+          "way": "users",
+          "value": "",
+          "binds": false
+        }
+      },
+      {
         "name": "USE_OUTBOUND_CCB",
         "type": "bool",
         "description": "Whether HTCondor's connections, to the pool and to access points, go through the tunnel to the broker at CCB_OUTBOUND_NEXT_HOP. Files that jobs name by URL are still fetched directly.",
@@ -140,7 +157,7 @@
         "files": [
           {
             "path": "/private/var/htc-mac/pool.d/pool.conf",
-            "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = \n"
+            "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\nHTC_EP_ALLOWED_USERS = \nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = \n"
           }
         ],
         "token_file": "/private/var/htc-mac/tokens.d/pool"

@@ -25,6 +25,13 @@
       "pattern": "[A-Za-z0-9.-]+",
       "reload": true
     },
+    "HTC_EP_ALLOWED_USERS": {
+      "type": "string",
+      "description": "Whose jobs may run here, as name@domain, separated by commas or spaces. Empty: everybody whom the other settings let run.",
+      "default": "",
+      "pattern": "([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ ,]+[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)*)?",
+      "reload": true
+    },
     "USE_OUTBOUND_CCB": {
       "type": "bool",
       "description": "Whether HTCondor's connections, to the pool and to access points, go through the tunnel to the broker at CCB_OUTBOUND_NEXT_HOP. Files that jobs name by URL are still fetched directly.",
@@ -68,5 +75,5 @@
       ]
     }
   ],
-  "min_zygote": "v0.1.0-rc.14"
+  "min_zygote": "v0.1.1-rc.17"
 }

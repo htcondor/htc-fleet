@@ -333,7 +333,7 @@ func TestTheWSLReleases(t *testing.T) {
 		if vpn(name) {
 			last = append(last, "condor.d/85-outbound.conf")
 		}
-		last = append(last, "condor.d/90-release.conf")
+		last = append(last, "condor.d/90-release.conf", "condor.d/91-users.conf")
 		eq(t, paths[len(paths)-len(last):], last, name)
 	}
 	_, spark := write(t, testImages[0], "chtc-spark")
@@ -758,7 +758,7 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 			}
 		}
 		// After the last layer come the memory caps, then the VPN's file in its release,
-		// then the release's own.
+		// then the release's own, then the allowed users, which every platform reads last.
 		wantOutbound := []string(nil)
 		beforeRelease := "condor.d/60-memory.conf"
 		if vpn(variant) {
@@ -766,17 +766,17 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 			beforeRelease = "condor.d/85-outbound.conf"
 		}
 		eq(t, outbound, wantOutbound, variant)
-		eq(t, paths[len(paths)-2:], []string{beforeRelease, "condor.d/90-release.conf"}, variant)
+		eq(t, paths[len(paths)-3:], []string{beforeRelease, "condor.d/90-release.conf", "condor.d/91-users.conf"}, variant)
 		var lastPaths []any
 		var lastLayers []any
-		for _, f := range files[len(files)-7:] {
+		for _, f := range files[len(files)-8:] {
 			lastPaths = append(lastPaths, f["path"])
 			lastLayers = append(lastLayers, []any{f["layer"], truth(f["reload"])})
 		}
 		eq(t, lastPaths, []string{"condor.d/30-defaults.conf", "condor.d/40-profile.conf", "condor.d/41-profile.conf",
-			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/60-memory.conf", "condor.d/90-release.conf"}, variant)
+			"condor.d/50-machine.conf", "condor.d/51-machine.conf", "condor.d/60-memory.conf", "condor.d/90-release.conf", "condor.d/91-users.conf"}, variant)
 		eq(t, lastLayers, []any{[]any{"defaults", false}, []any{"profile", false}, []any{"profile", true},
-			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}, []any{nil, false}}, variant)
+			[]any{"machine", false}, []any{"machine", true}, []any{nil, false}, []any{nil, false}, []any{nil, false}}, variant)
 		// What reloaded in place before reloads still; the rest replaces the container.
 		var reloading []string
 		for name, v := range vars {
@@ -785,7 +785,7 @@ func TestTheSettingsAreHTCondorConfiguration(t *testing.T) {
 			}
 		}
 		slices.Sort(reloading)
-		eq(t, reloading, []string{"DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_BLOCKED_NETWORKS",
+		eq(t, reloading, []string{"DrainRetirement", "EvictFreeMemory", "HTC_EP_ALLOWED_NETWORKS", "HTC_EP_ALLOWED_USERS", "HTC_EP_BLOCKED_NETWORKS",
 			"HTC_EP_LENDING_HOURS", "HurryFreeMemory", "KillFreeMemory", "START", "StartFreeMemory", "StartIdleTime"}, variant)
 		// The lending hours reach owner-probe as one value, every hour by default.
 		hours := obj(vars["HTC_EP_LENDING_HOURS"])
@@ -811,7 +811,7 @@ func TestTheMacRelease(t *testing.T) {
 	out, rel := write(t, "", "chtc-mac")
 	eq(t, []any{rel["name"], rel["platform"], rel["format"]}, []any{"chtc-mac", "darwin/arm64", 2})
 	eq(t, []any{rel["version"], rel["epoch"]}, []any{"1.2", 3})
-	eq(t, rel["min_zygote"], "v0.1.0-rc.14")
+	eq(t, rel["min_zygote"], "v0.1.1-rc.17")
 	if _, ok := rel["networks"]; ok {
 		t.Error("chtc-mac has networks")
 	}
@@ -821,7 +821,7 @@ func TestTheMacRelease(t *testing.T) {
 	eq(t, component(rel, "condor")["after"], []string{"guard"})
 	eq(t, component(rel, "condor")["token_file"], "/private/var/htc-mac/tokens.d/pool")
 	vars := obj(rel["variables"])
-	eq(t, slices.Sorted(maps.Keys(vars)), []string{"AllowedJobs", "CCB_OUTBOUND_NEXT_HOP", "CONDOR_HOST", "USE_OUTBOUND_CCB"})
+	eq(t, slices.Sorted(maps.Keys(vars)), []string{"AllowedJobs", "CCB_OUTBOUND_NEXT_HOP", "CONDOR_HOST", "HTC_EP_ALLOWED_USERS", "USE_OUTBOUND_CCB"})
 	eq(t, obj(vars["AllowedJobs"])["type"], "expr")
 	for name, v := range vars {
 		if !truth(obj(v)["reload"]) {
@@ -837,6 +837,15 @@ func TestTheMacRelease(t *testing.T) {
 			t.Errorf("%q: %t", value, !ok)
 		}
 	}
+	users := obj(vars["HTC_EP_ALLOWED_USERS"])
+	eq(t, []any{users["type"], users["default"]}, []any{"string", ""})
+	usersPattern := regexp.MustCompile(`^(?:` + users["pattern"].(string) + `)$`) //nolint:forcetypeassert // a string
+	for value, ok := range map[string]bool{"": true, "alice@example.edu": true, "alice@example.edu, bob@example.edu": true, "a@x b@y": true,
+		"alice": false, "*": false, "alice@example.edu,": false, `a@x") || (true`: false, "$(LAB)@x": false} {
+		if usersPattern.MatchString(value) != ok {
+			t.Errorf("HTC_EP_ALLOWED_USERS %q: %t", value, !ok)
+		}
+	}
 	entries, err := os.ReadDir(out)
 	if err != nil {
 		t.Fatal(err)
@@ -847,7 +856,7 @@ func TestTheMacRelease(t *testing.T) {
 	}
 	eq(t, names, []string{"mac.pool.conf", "release.json"})
 	eq(t, readFile(t, filepath.Join(out, "mac.pool.conf")), "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\n"+
-		"USE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n")
+		"HTC_EP_ALLOWED_USERS = {{HTC_EP_ALLOWED_USERS}}\nUSE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n")
 	diff := showDiff(t, "none", out)
 	if !strings.Contains(diff, "| Image | none | none |") {
 		t.Errorf("the difference:\n%s", diff)

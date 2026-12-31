@@ -21,11 +21,11 @@ Only programs built for macOS on arm64 can run. Linux, Apptainer and CUDA jobs c
 
 ## What a lab decides
 
-Three settings. A new installation runs no jobs until somebody is on the list.
+Three settings. A setting that is not set leaves the choice to the fleet service's settings.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `HTC_MAC_ALLOWED_USERS` | none | Whose jobs may run, as `name@domain`, separated by commas or spaces. `*` alone is everybody. |
+| `HTC_EP_ALLOWED_USERS` | none | Whose jobs may run, of those that the fleet service's settings let run, as `name@domain`, separated by commas or spaces. None, or `*` alone, leaves it to the fleet service. Its old name, `HTC_MAC_ALLOWED_USERS`, counts if this is not set. |
 | `HTC_MAC_WHILE_LOGGED_IN` | `True` | With `True`, jobs run while somebody is logged in and has not used the Mac for 15 minutes. With `False`, they run only while nobody is logged in. |
 | `HTC_MAC_PROXY_PORT` | `0` | The local port of the proxy that leads to the network. With `0`, jobs have no network. |
 
@@ -35,7 +35,7 @@ A Jamf policy can set them in a file of its own:
 
 ```
 cat > /opt/htc-mac/etc/config.d/60-users.conf <<EOF
-HTC_MAC_ALLOWED_USERS = alice@example.edu, bob@example.edu
+HTC_EP_ALLOWED_USERS = alice@example.edu, bob@example.edu
 EOF
 launchctl kickstart -k system/edu.wisc.chtc.htc-fleet.guard
 /opt/htc-mac/libexec/reload-condor
@@ -166,7 +166,7 @@ queue
 
 `request_memory` includes the model. The job brings its own programs; llama.cpp's macOS build works as published. `getpwuid` and POSIX shared memory do not work in a job; `HOME`, `TMPDIR` and `USER` are set.
 
-The job's user must also be in `HTC_MAC_ALLOWED_USERS`. `User` in the job is set by the access point, so the list is as strong as the access point's authentication.
+If the Mac's own `HTC_EP_ALLOWED_USERS` lists anybody, the job's user must be on the list, and so if the fleet service's `HTC_EP_ALLOWED_USERS`, in `pool.conf`, lists anybody. `95-users.conf`, which every platform's execution point reads last, adds the fleet service's list to `START`. `User` in the job is set by the access point, so a list is as strong as the access point's authentication.
 
 An expression in `/private/var/htc-mac/pool.d/pool.conf` can narrow it further, for example to a project:
 
@@ -192,13 +192,13 @@ The guard and HTCondor are the two process components of `chtc-mac`, the release
 {"name": "guard", "kind": "process", "program": "/opt/htc-mac/bin/htc-mac", "command": ["guard"]},
 {"name": "condor", "kind": "process", "program": "/opt/htc-mac/libexec/start-condor", "after": ["guard"],
  "config_dir": "/private/var/htc-mac/pool.d",
- "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\nUSE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n", "reload": true}],
+ "files": [{"path": "pool.conf", "template": "COLLECTOR_HOST = {{CONDOR_HOST}}\nAllowedJobs = {{AllowedJobs}}\nHTC_EP_ALLOWED_USERS = {{HTC_EP_ALLOWED_USERS}}\nUSE_OUTBOUND_CCB = {{USE_OUTBOUND_CCB}}\nCCB_OUTBOUND_NEXT_HOP = {{CCB_OUTBOUND_NEXT_HOP}}\n", "reload": true}],
  "token_file": "/private/var/htc-mac/tokens.d/pool",
  "reload": ["/opt/htc-mac/libexec/reload-condor"],
  "report": ["/opt/htc-mac/bin/htc-mac", "report"]}
 ```
 
-`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, the pool's collector not taking the Mac's ads, wrong settings, or nobody in `HTC_MAC_ALLOWED_USERS`), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
+`htc-mac report` tells htc-zygote what the Mac does, as `ep report` does on Linux: `CpusBusy` and `GpusBusy` of a running job, and `JobsBlockedBy` and `JobsReason` when no job may start. The categories are `fault` (HTCondor's own reason that it cannot use the Mac, HTCondor not started or not answering, the pool's collector not taking the Mac's ads, or wrong settings), `unseen` (the guard's report is missing or older than 10 seconds), `owner` (somebody uses the Mac or is logged in, or it has not been unused for `HTC_MAC_IDLE_SECONDS`), `metered` (the network is metered), `disk` (less than `HTC_MAC_FREE_DISK_MB` free) and `starting`. It asks the startd with HTCondor's `condor_status -direct`, within 12 seconds.
 
 The pool knows the Mac as its host name, or its local host name if it has no host name, up to the first dot and with `-scavenge` after it, as it knows a Linux execution point. `UID_DOMAIN` and `FILESYSTEM_DOMAIN` are HTCondor's defaults, that name. `PRIVATE_NETWORK_NAME` is the boot's session UUID, so that HTCondor's tools reach the startd directly. `htc-mac settings` prints all three.
 
@@ -206,7 +206,7 @@ The pool knows the Mac as its host name, or its local host name if it has no hos
 
 `start-condor` starts `htc-mac follow-logs` beside `condor_master`, as its child. It copies `MasterLog`, `StartLog`, `SharedPortLog`, `CcbLog`, `CollectorRelayLog` and the starters' logs to its output, which is the `condor` component's log that htc-zygote sends to the fleet service. Each line starts with the name of its file. At the start it copies the last 50 lines of `MasterLog` and the last 20 of `StartLog`, `SharedPortLog`, `CcbLog` and `CollectorRelayLog`, and then each new line, through HTCondor's rotations; of `StartLog`, `SharedPortLog` and the starters' logs, only lines at HTCondor's default level. It copies at most 2 KiB of a line and 8 KiB a second, and says how many lines it left out. It reads the logs as the user that owns their directory, and ends when `condor_master` does. The fleet service shows the `condor` component's log only to staff; see [docs/fleetd.md](../../docs/fleetd.md#logs).
 
-The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST`, `USE_OUTBOUND_CCB`, `CCB_OUTBOUND_NEXT_HOP` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `check-pool` takes `USE_OUTBOUND_CCB` only as `true` or `false`, in any case, and `CCB_OUTBOUND_NEXT_HOP` only empty or as `wss://` and then letters, digits and `. _ : / -`. `docs/zygote.md` describes how htc-zygote runs them.
+The package's `postinstall` allows exactly these programs and directories, and the settings `COLLECTOR_HOST`, `HTC_EP_ALLOWED_USERS`, `USE_OUTBOUND_CCB`, `CCB_OUTBOUND_NEXT_HOP` and `AllowedJobs`, which must be one expression, in `pool.conf`, in `/etc/htc-zygote/config.d/10-mac.conf`. `check-pool` takes `HTC_EP_ALLOWED_USERS` only empty or as `name@domain` separated by commas or spaces, `USE_OUTBOUND_CCB` only as `true` or `false`, in any case, and `CCB_OUTBOUND_NEXT_HOP` only empty or as `wss://` and then letters, digits and `. _ : / -`. `docs/zygote.md` describes how htc-zygote runs them.
 
 The release's settings, from the profile or the machine:
 
@@ -214,6 +214,7 @@ The release's settings, from the profile or the machine:
 |---|---|---|
 | `CONDOR_HOST` | `cm.chtc.wisc.edu` | The pool's central manager, `COLLECTOR_HOST` in `pool.conf` |
 | `AllowedJobs` | `True` | Which jobs may run, of those whose users the Mac allows |
+| `HTC_EP_ALLOWED_USERS` | empty | Whose jobs may run, as `name@domain`; empty: everybody whom the other settings let run |
 | `USE_OUTBOUND_CCB` | `false` | `true`: HTCondor's connections, to the pool and to access points, go through a tunnel to `CCB_OUTBOUND_NEXT_HOP` |
 | `CCB_OUTBOUND_NEXT_HOP` | empty | The broker at the other end of the tunnel, such as `wss://htc-fleet-ccb.chtcdev.chtc.io/ccb/tunnel` |
 

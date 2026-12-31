@@ -34,8 +34,25 @@ describe('limits', () => {
     ['superset', '192.168.0.0/16,fd00::/8', '192.168.0.0/17,fd00::/8', false],
     ['superset', '192.168.0.0/16,fd00::/8', '', false],
     ['superset', '', '10.0.0.0/8', true],
+    ['users', 'alice@example.edu, bob@example.edu', 'bob@example.edu', true],
+    ['users', 'alice@example.edu, bob@example.edu', 'BOB@example.edu alice@example.edu', true],
+    ['users', 'alice@example.edu, bob@example.edu', 'carol@example.edu', false],
+    ['users', 'alice@example.edu, bob@example.edu', '', false],
+    ['users', '', 'carol@example.edu', true],
+    ['users', '', '', true],
   ] as const)('%s %s: %s is within: %s', (way, value, v, ok) => {
     expect(within(lim(way, value), v)).toBe(ok);
+  });
+
+  it('say why a list of users gives more, as the service does', () => {
+    const s = setting({ name: 'HTC_EP_ALLOWED_USERS', type: 'string', inherited: 'alice@example.edu, bob@example.edu', limit: lim('users', 'alice@example.edu, bob@example.edu') });
+    expect(limitProblem(s, 'alice@example.edu, carol@example.edu')).toBe(
+      "The profile's value is alice@example.edu, bob@example.edu. You can only choose a value that gives the same or less: these users or fewer. carol@example.edu is not on it.",
+    );
+    expect(limitProblem(s, '')).toBe(
+      "The profile's value is alice@example.edu, bob@example.edu. You can only choose a value that gives the same or less: these users or fewer. With nobody on the list, anybody's jobs may run.",
+    );
+    expect(limitProblem(s, 'bob@example.edu')).toBe('');
   });
 
   it('read networks as the service does', () => {

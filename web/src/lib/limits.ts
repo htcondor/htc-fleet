@@ -79,6 +79,20 @@ function outside(l: SettingLimit, value: string): string | null {
   return i < 0 ? null : inner.items[i];
 }
 
+// userOutside is, for a list of users, one of value's that the limit's list
+// does not have: null if value is within it, and '' if value has nobody on
+// it, which is anybody, while the limit has somebody. A limit with nobody on
+// it is anybody.
+const userList = (v: string) => v.split(/[\s,]+/).filter(Boolean);
+
+function userOutside(l: SettingLimit, value: string): string | null {
+  const edge = userList(l.value).map((u) => u.toLowerCase());
+  if (edge.length === 0) return null;
+  const users = userList(value);
+  if (users.length === 0) return '';
+  return users.find((u) => !edge.includes(u.toLowerCase())) ?? null;
+}
+
 // addsConditions says whether value is $(name) && (conditions): the value
 // before it, with more conditions. The service reads it as a ClassAd.
 export function addsConditions(name: string, value: string): boolean {
@@ -126,6 +140,8 @@ export function within(l: SettingLimit, value: string, name = ''): boolean {
       return outside(l, value) === null;
     case 'hours':
       return hoursWithin(value, l.value);
+    case 'users':
+      return userOutside(l, value) === null;
   }
   return false;
 }
@@ -154,6 +170,8 @@ export function choices(s: Setting, l: SettingLimit): string {
       return splitList(l.value).length === 0 ? 'any networks' : 'these networks and any others';
     case 'hours':
       return 'hours within these';
+    case 'users':
+      return userList(l.value).length === 0 ? 'anybody, or a list of users' : 'these users or fewer';
   }
   return shown;
 }
@@ -187,6 +205,10 @@ export function limitProblem(s: Setting, value: string): string {
   const n = lists && !bad ? outside(l, value) : null;
   if (bad) text += ` ${bad} is not an IPv4 or IPv6 network.`;
   else if (n) text += l.way === 'subset' ? ` ${n} is not within it.` : ` ${n} is missing.`;
+  if (l.way === 'users') {
+    const u = userOutside(l, value);
+    text += u ? ` ${u} is not on it.` : " With nobody on the list, anybody's jobs may run.";
+  }
   return text;
 }
 
@@ -204,6 +226,8 @@ export function effectNote(s: Setting): string {
         ? 'what both allow'
         : l.way === 'hours'
           ? 'the hours of both'
-          : 'what either blocks';
+          : l.way === 'users'
+            ? 'the users on both lists'
+            : 'what either blocks';
   return `In effect: ${show(s, s.effective)}, ${what}. This machine's value, ${show(s, s.own)}, gives more than the ${s.from === 'profile' ? 'profile' : 'default'} allows.`;
 }
