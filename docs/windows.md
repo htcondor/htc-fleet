@@ -80,8 +80,10 @@ Windows sees of the GPU.
 ## The icon
 
 HTC Fleet's icon in the notification area, by the clock, shows how the PC
-stands. Windows starts it when you sign in; it may be among the hidden icons
-under the arrow. The Start menu's HTC Fleet starts it again after you quit it.
+stands. Windows starts it when you sign in; at first it is among the hidden
+icons under the arrow. To keep it by the clock, drag it there, or turn it on
+in Settings, Personalization, Taskbar, Other system tray icons. The Start
+menu's HTC Fleet starts it again after you quit it.
 Its badge says:
 
 | Badge | |
