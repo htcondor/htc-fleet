@@ -206,8 +206,11 @@ func TestJournalFails(t *testing.T) {
 
 const htcondorConfig = `
 SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS
-ALLOW_READ = *
+ALLOW_READ = *@pool
 `
+
+// testMachine is an identity of a machine's pool token.
+const testMachine = "fleet-h-7kq2m9xw4c@cm.example.org"
 
 // fleetdConf is the rest of a configuration of htc-fleetd in HTCondor's
 // language, for the audit reader's settings to be part of.
@@ -273,7 +276,7 @@ func TestAuditRead(t *testing.T) {
 			if err := f.srv.journal.sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			r, err := newAuditReader(auditConfig(t, c.condorForm, htcondorConfig+c.config), f.srv.journal.journal)
+			r, err := newAuditReader(auditConfig(t, c.condorForm, htcondorConfig+c.config), testMachine, f.srv.journal.journal)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -336,7 +339,7 @@ func TestAuditReaderHasNoToken(t *testing.T) {
 	cc := auditConfig(t, true, "FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\n"+
 		"FLEETD.SEC_TOKEN_DIRECTORY = "+tokens+"\nSEC_TOKEN_DIRECTORY = "+tokens+"\n"+
 		"SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS, SCITOKENS\nSCITOKENS_FILE = "+filepath.Join(tokens, "collector")+"\n")
-	sec, _, err := auditSecurity(cc)
+	sec, _, err := auditSecurity(cc, testMachine)
 	if err != nil {
 		t.Fatal(err)
 	}

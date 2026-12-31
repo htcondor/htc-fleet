@@ -66,7 +66,6 @@ var (
 	domainRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 	// An identity is one {host} among plain characters.
 	identityRE = regexp.MustCompile(`^[A-Za-z0-9._-]*\{host\}[A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*$`)
-	scopeRE    = regexp.MustCompile(`^[A-Z][A-Z_]*$`)
 )
 
 // Validate checks the settings, but not the key.
@@ -98,32 +97,15 @@ func (m *Minter) Validate() error {
 	return nil
 }
 
-// impliedNext is HTCondor's table of the authorization level that each one
-// implies, which in turn may imply another (aImpliedNext in condor_perms.cpp).
-// The levels that it lacks are not given to a machine.
-var impliedNext = map[string]string{
-	"READ": "", "WRITE": "READ", "NEGOTIATOR": "READ", "ADMINISTRATOR": "WRITE", "CONFIG": "READ", "DAEMON": "WRITE",
-	"CLIENT": "", "ADVERTISE_STARTD": "READ", "ADVERTISE_SCHEDD": "READ", "ADVERTISE_MASTER": "READ",
-}
-
-// neverGiven are the levels that a machine's token must not have, nor any
-// level that implies them: with them, a machine could act as the pool's own
-// daemons, the negotiator among them, or change them.
-var neverGiven = []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR"}
+// Scopes are the authorization levels that a machine's token may carry: a
+// lent execution point advertises its startd and reads from the pool.
+var Scopes = []string{"ADVERTISE_STARTD", "READ"}
 
 // CheckScope reports whether a machine's token may have an authorization
 // level.
 func CheckScope(s string) error {
-	if !scopeRE.MatchString(s) {
-		return fmt.Errorf("scope %q: want an authorization level such as ADVERTISE_STARTD", s)
-	}
-	if _, ok := impliedNext[s]; !ok {
-		return fmt.Errorf("scope %q is not an authorization level that a machine may have", s)
-	}
-	for l := s; l != ""; l = impliedNext[l] {
-		if slices.Contains(neverGiven, l) {
-			return fmt.Errorf("scope %s is never given to a machine: it would let the machine act as the pool's daemons or negotiator, or change them", s)
-		}
+	if !slices.Contains(Scopes, s) {
+		return fmt.Errorf("scope %q: a machine's token carries only %s", s, strings.Join(Scopes, " or "))
 	}
 	return nil
 }

@@ -95,12 +95,20 @@ func TestRefusesSettings(t *testing.T) {
 	}
 }
 
-func TestNoDaemonScope(t *testing.T) {
+// A token carries only ADVERTISE_STARTD or READ.
+func TestScopes(t *testing.T) {
 	m := minter(t)
-	for _, s := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR"} {
+	for _, s := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR", "WRITE", "CLIENT",
+		"ADVERTISE_MASTER", "ADVERTISE_SCHEDD", "OWNER", "read", ""} {
 		m.Scopes = []string{"ADVERTISE_STARTD", s}
-		if _, err := m.Mint("h-abc"); err == nil || !strings.Contains(err.Error(), "never given") {
-			t.Errorf("%s: %v", s, err)
+		if _, err := m.Mint("h-abc"); err == nil || !strings.Contains(err.Error(), "only ADVERTISE_STARTD or READ") {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	for _, scopes := range [][]string{{"ADVERTISE_STARTD"}, {"READ"}, {"ADVERTISE_STARTD", "READ"}} {
+		m.Scopes = scopes
+		if _, err := m.Mint("h-abc"); err != nil {
+			t.Errorf("%v: %v", scopes, err)
 		}
 	}
 }
