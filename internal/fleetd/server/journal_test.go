@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -206,8 +207,11 @@ func TestJournalFails(t *testing.T) {
 
 const htcondorConfig = `
 SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS
-ALLOW_READ = *
+ALLOW_READ = *@pool
 `
+
+// testMachine is an identity of a machine's pool token.
+const testMachine = "fleet-h-7kq2m9xw4c@cm.example.org"
 
 // fleetdConf is the rest of a configuration of htc-fleetd in HTCondor's
 // language, for the audit reader's settings to be part of.
@@ -245,7 +249,7 @@ func auditConfig(t *testing.T, condorForm bool, text string) *condorconfig.Confi
 		if cfg, err = config.Load(cfg.Audit.CondorConfig); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckAuditReader(cfg); err != nil {
+		if _, err := CheckAuditReader(cfg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -273,7 +277,7 @@ func TestAuditRead(t *testing.T) {
 			if err := f.srv.journal.sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			r, err := newAuditReader(auditConfig(t, c.condorForm, htcondorConfig+c.config), f.srv.journal.journal)
+			r, err := newAuditReader(auditConfig(t, c.condorForm, htcondorConfig+c.config), testMachine, f.srv.journal.journal, slog.New(slog.NewTextHandler(t.Output(), nil)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +326,7 @@ func TestAuditReadSettings(t *testing.T) {
 		t.Error("the journal is served")
 	}
 	cfg := &config.Config{Audit: config.Audit{ReadAddress: ":9618", CondorConfig: filepath.Join(t.TempDir(), "none")}}
-	if err := CheckAuditReader(cfg); err == nil || !strings.Contains(err.Error(), "audit.condor_config") {
+	if _, err := CheckAuditReader(cfg); err == nil || !strings.Contains(err.Error(), "audit.condor_config") {
 		t.Errorf("checked without HTCondor's configuration: %v", err)
 	}
 
@@ -336,7 +340,7 @@ func TestAuditReaderHasNoToken(t *testing.T) {
 	cc := auditConfig(t, true, "FLEETD_ADVERTISE_HOSTS = True\nCOLLECTOR_HOST = cm.example.org\n"+
 		"FLEETD.SEC_TOKEN_DIRECTORY = "+tokens+"\nSEC_TOKEN_DIRECTORY = "+tokens+"\n"+
 		"SEC_DEFAULT_AUTHENTICATION_METHODS = IDTOKENS, SCITOKENS\nSCITOKENS_FILE = "+filepath.Join(tokens, "collector")+"\n")
-	sec, _, err := auditSecurity(cc)
+	sec, _, _, err := auditSecurity(cc, testMachine)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -367,7 +367,7 @@ func (s *Server) open(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if s.reader, err = newAuditReader(cc, s.journal.journal); err != nil {
+		if s.reader, err = newAuditReader(cc, machineIdentity(s.cfg, cc), s.journal.journal, s.log); err != nil {
 			return err
 		}
 	}

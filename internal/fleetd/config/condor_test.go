@@ -245,11 +245,11 @@ func TestPoolTokenKnobs(t *testing.T) {
 	}
 	checkKnobs(t, []knobCase{
 		{"FLEETD_POOL_TOKENS = True\nSEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) + "\nFLEETD.SEC_TOKEN_ISSUER_KEY = fleet-key\n" +
-			"TRUST_DOMAIN = pool.example.org\nFLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, ADVERTISE_MASTER\nSEC_ISSUED_TOKEN_EXPIRATION = 2 * $(HOUR)",
+			"TRUST_DOMAIN = pool.example.org\nFLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, READ\nSEC_ISSUED_TOKEN_EXPIRATION = 2 * $(HOUR)",
 			func(c *Config) bool {
 				p := c.PoolTokens
 				return p.Enabled && p.SigningKeyFile == poolKey && p.TrustDomain == "pool.example.org" && p.Identity == "{host}@pool.example.org" &&
-					slices.Equal(p.Scopes, []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER"}) && p.Lifetime.D() == 2*time.Hour
+					slices.Equal(p.Scopes, []string{"ADVERTISE_STARTD", "READ"}) && p.Lifetime.D() == 2*time.Hour
 			}},
 		{"CONDOR_HOST = cm.example.org\nTRUST_DOMAIN = $(CONDOR_HOST)\nFLEETD_POOL_TOKENS = True\nSEC_PASSWORD_DIRECTORY = " + filepath.Dir(poolKey) +
 			"\nFLEETD.SEC_TOKEN_ISSUER_KEY = fleet-key\nFLEETD_POOL_TOKEN_IDENTITY = fleet-{host}@$(TRUST_DOMAIN)",
@@ -581,7 +581,7 @@ func TestConvert(t *testing.T) {
 			"token_user": "bot", "webhook_secret_file": "/hook", "poll_interval": "1m"},
 		"release_keys": []string{"a.pub", key},
 		"pool_tokens": map[string]any{"enabled": true, "signing_key_file": "pool/fleet-key", "trust_domain": "cm.example.org",
-			"identity": "fleet-{host}@cm.example.org", "scopes": []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER"}, "lifetime": "12h"},
+			"identity": "fleet-{host}@cm.example.org", "scopes": []string{"ADVERTISE_STARTD", "READ"}, "lifetime": "12h"},
 		"database":   map[string]any{"kek_file": "kek", "signing_key_files": []string{"pool/old-key"}},
 		"enrollment": map[string]any{"approval_lifetime": "36h", "per_minute": 3},
 		"audit": map[string]any{"keep_routine": "30d", "keep_people": "100d", "keep_machines": "2h", "per_machine_mb": 5,
@@ -1139,9 +1139,11 @@ func TestSetting(t *testing.T) {
 }
 
 func TestPoolTokenScopesRefused(t *testing.T) {
-	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR", "OWNER", "advertise_startd"} {
+	for _, scope := range []string{"DAEMON", "ADMINISTRATOR", "CONFIG", "NEGOTIATOR", "WRITE", "CLIENT", "ADVERTISE_MASTER",
+		"ADVERTISE_SCHEDD", "OWNER", "advertise_startd"} {
 		_, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = ADVERTISE_STARTD, "+scope+"\n")
-		if err == nil || !strings.Contains(err.Error(), "FLEETD_POOL_TOKEN_AUTHZ: scope") {
+		if err == nil || !strings.Contains(err.Error(), "FLEETD_POOL_TOKEN_AUTHZ: scope") ||
+			!strings.Contains(err.Error(), "only ADVERTISE_STARTD or READ") {
 			t.Errorf("%s: %v", scope, err)
 		}
 		v := good()
@@ -1150,7 +1152,7 @@ func TestPoolTokenScopesRefused(t *testing.T) {
 			t.Errorf("%s, in JSON: %v", scope, err)
 		}
 	}
-	for _, scope := range []string{"ADVERTISE_STARTD", "ADVERTISE_MASTER", "READ", "WRITE"} {
+	for _, scope := range []string{"ADVERTISE_STARTD", "READ", "ADVERTISE_STARTD, READ"} {
 		if _, err := loadConf(t, minimal()+"FLEETD_POOL_TOKEN_AUTHZ = "+scope+"\n"); err != nil {
 			t.Errorf("%s: %v", scope, err)
 		}

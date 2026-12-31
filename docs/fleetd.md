@@ -254,7 +254,7 @@ which to join a pool.
 | `FLEETD.SEC_TOKEN_ISSUER_KEY` | none | The name of the signing key's file, which is also the key's id. Required for pool tokens. `POOL` is refused |
 | `TRUST_DOMAIN` | HTCondor's, `$(UID_DOMAIN)` | The pool's `TRUST_DOMAIN` |
 | `FLEETD_POOL_TOKEN_IDENTITY` | `{host}@$(TRUST_DOMAIN)` | `{host}` is the machine's identifier here |
-| `FLEETD_POOL_TOKEN_AUTHZ` | `ADVERTISE_STARTD` | Authorization levels of a token. `DAEMON`, `ADMINISTRATOR`, `CONFIG` and `NEGOTIATOR` are refused |
+| `FLEETD_POOL_TOKEN_AUTHZ` | `ADVERTISE_STARTD` | Authorization levels of a token: `ADVERTISE_STARTD`, `READ` or both. Others are refused |
 | `SEC_ISSUED_TOKEN_EXPIRATION` | `4 * $(HOUR)` | How long each token is good for. In HTCondor it is the most that a daemon grants, and unset by default |
 
 Make a key with `htc-fleetd keygen FILE`, and copy it under the same name to
@@ -665,10 +665,11 @@ ALLOW_AUDIT_FLEETD = auditd@pool.example.org
 A reader needs both. Without `ALLOW_AUDIT_FLEETD` and `ALLOW_AUDIT`, the level
 `DAEMON` decides instead of them.
 
-The reader takes every file in `SEC_PASSWORD_DIRECTORY` for a signing key, and
-machines' pool tokens authenticate to it, so `FLEETD_POOL_TOKEN_AUTHZ` should
-not include `READ` when `ALLOW_READ` or `ALLOW_AUDIT` could match a machine's
-identity.
+The reader takes every file in `SEC_PASSWORD_DIRECTORY` for a signing key, so
+machines' pool tokens authenticate to it. The service does not start if
+`ALLOW_READ`, `ALLOW_AUDIT_FLEETD` or `ALLOW_AUDIT` admits the identity of a
+pool token from any address. It warns if a level that implies `READ` admits
+it, or an entry that names only a host or a network.
 
 ### What machines send
 
