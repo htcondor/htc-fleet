@@ -261,7 +261,9 @@ CREATE TABLE IF NOT EXISTS updates (
 	version    TEXT NOT NULL,
 	last_offer INTEGER NOT NULL DEFAULT 0,
 	stopped_at INTEGER NOT NULL DEFAULT 0,
-	reason     TEXT NOT NULL DEFAULT ''
+	reason     TEXT NOT NULL DEFAULT '',
+	failed     TEXT NOT NULL DEFAULT '',
+	excused    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS audit (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -466,6 +468,9 @@ var addedColumns = []struct{ table, column string }{
 	{"hosts", "goroutines_asked_at INTEGER NOT NULL DEFAULT 0"},
 	{"hosts", "restart_request TEXT NOT NULL DEFAULT ''"},
 	{"hosts", "restart_asked_at INTEGER NOT NULL DEFAULT 0"},
+	// No update stopped for named hosts, nor went on without them, before.
+	{"updates", "failed TEXT NOT NULL DEFAULT ''"},
+	{"updates", "excused TEXT NOT NULL DEFAULT ''"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an

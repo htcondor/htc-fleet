@@ -312,6 +312,68 @@ func testUpdateStopsAfterFailures(t *testing.T) {
 	}
 }
 
+func TestUpdateResumedWithoutTheFailed(t *testing.T) {
+	synctest.Test(t, testUpdateResumedWithoutTheFailed)
+}
+
+// Hosts that could not install an update when staff resumed it are not
+// offered it in turn again, and do not stop it again, even if Update now has
+// them try again and fail. A host that cannot install packages would
+// otherwise stop the update again at once, whatever staff did.
+func testUpdateResumedWithoutTheFailed(t *testing.T) {
+	f := newFleet(t, withUpdate)
+	g := f.group(6)
+	g.pass(13 * time.Hour)
+	offered := g.offered()
+	if len(offered) != 4 {
+		t.Fatalf("offered %d", len(offered))
+	}
+	failed := offered[:3]
+	for _, h := range failed {
+		f.report(h, api.SelfUpdateOn, "v1", "the package manager failed")
+	}
+	if n := len(g.offered()); n != 0 {
+		t.Fatalf("not stopped: %d offered", n)
+	}
+	stan := f.staff()
+	u := f.updates()
+	stan.post("/updates/resume", map[string]any{"digest": u.Digest})
+	g.pass(5 * time.Minute)
+	if n := len(g.offered()); n != 1 {
+		t.Errorf("offered %d at once after resuming", n)
+	}
+	g.pass(25 * time.Hour)
+	again := g.offered()
+	for _, h := range failed {
+		if slices.Contains(again, h) {
+			t.Errorf("%s was offered it again in turn", h.Token.HostID)
+		}
+		if m := stan.machine(h.Token.HostID); !strings.Contains(m.Agent.Text, "could not install v2") {
+			t.Errorf("agent of %s: %q", h.Token.HostID, m.Agent.Text)
+		}
+	}
+	if len(again) != 3 {
+		t.Errorf("offered %d after resuming, want the 3 others", len(again))
+	}
+	if u := f.updates(); u.StoppedAt != nil || len(u.Excused) != 3 {
+		t.Errorf("updates = %+v", u)
+	}
+	// Update now has one try again; failing again does not stop the update.
+	stan.post("/machines/"+failed[0].Token.HostID+"/update-now", map[string]any{})
+	if f.desired(failed[0]).Update == nil {
+		t.Fatal("Update now did not offer it")
+	}
+	f.report(failed[0], api.SelfUpdateOn, "v1", "the package manager failed")
+	g.pass(5 * time.Minute)
+	if u := f.updates(); u.StoppedAt != nil {
+		t.Errorf("stopped again: %+v", u)
+	}
+	resumed := f.audit(store.AuditFilter{Events: []string{"fleet.update.resumed"}})
+	if len(resumed) != 1 || !strings.Contains(string(resumed[0].Fields), `"Excused"`) {
+		t.Errorf("resumed: %+v", resumed)
+	}
+}
+
 func TestUpdateInstalledWithAProblem(t *testing.T) { synctest.Test(t, testUpdateInstalledWithAProblem) }
 
 // A host that runs the update and says what is wrong with its installation

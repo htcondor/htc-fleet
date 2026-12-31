@@ -43,6 +43,7 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
           <p className="mb-2 break-words">
             {u.stopped_reason}. Not offered since {dateTime(u.stopped_at)}.
           </p>
+          <p className="mb-2">Resumed, it goes on without the machines that failed. Update now, on the page of one of them, has it try again.</p>
           <ErrorText error={error} />
           <button type="button" className="btn" disabled={pending} onClick={onResume}>
             Resume the update
@@ -59,6 +60,12 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
         <div>
           <p className="mb-2 font-medium">Machines that failed to update</p>
           <Impacts list={u.failing} prefix="failing" label="Machines that failed to update" />
+        </div>
+      )}
+      {u.excused.length > 0 && (
+        <div>
+          <p className="mb-2 font-medium">Machines the update went on without</p>
+          <Impacts list={u.excused} prefix="excused" label="Machines the update went on without" />
         </div>
       )}
     </div>

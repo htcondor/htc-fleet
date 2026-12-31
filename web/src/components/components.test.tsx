@@ -14,7 +14,7 @@ vi.mock('next/navigation', () => ({ usePathname: () => nav.path, useSearchParams
 describe('UpdateStatus', () => {
   const u: Updates = {
     version: '1.2.0', digest: 'd', offer: true, only_profiles: [], spread: '24h0m0s', stop_after: 3, stopped_at: null,
-    current: 7, behind: 3, offered: 1, package: 1, off: 1, no_package: 0, failing: [],
+    current: 7, behind: 3, offered: 1, package: 1, off: 1, no_package: 0, failing: [], excused: [],
   };
   const props = { onResume: vi.fn(), pending: false, error: null };
   it('counts the machines behind', () => {
@@ -35,6 +35,11 @@ describe('UpdateStatus', () => {
     expect(screen.getByRole('link', { name: 'Lab 4' })).toHaveAttribute('href', '/machines/h-1');
     fireEvent.click(screen.getByRole('button', { name: 'Resume the update' }));
     expect(props.onResume).toHaveBeenCalledOnce();
+  });
+  it('lists the machines that the update went on without', () => {
+    render(<UpdateStatus {...props} updates={{ ...u, excused: [{ id: 'h-2', label: 'Lab 7', problem: '' }] }} />);
+    expect(screen.getByText('Machines the update went on without')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Lab 7' })).toHaveAttribute('href', '/machines/h-2');
   });
   it('reads durations', () => {
     expect(spread('1h30m0s')).toBe('1 hour and 30 minutes');

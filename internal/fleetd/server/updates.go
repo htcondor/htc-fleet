@@ -95,15 +95,19 @@ func (s *Server) advanceUpdate(ctx context.Context) error {
 		return err
 	}
 	digest := st.update.Digest
-	var failing []string
+	// Hosts excused when staff resumed the update neither stop it nor are
+	// offered it in turn.
+	hosts = slices.DeleteFunc(hosts, func(h *store.Host) bool { return slices.Contains(st.rollout.Excused, h.ID) })
+	var failing, failed []string
 	for _, h := range hosts {
 		if updateFailed(h, st.update) {
 			failing = append(failing, h.Label+" ("+h.Status.UpdateError+")")
+			failed = append(failed, h.ID)
 		}
 	}
 	if len(failing) >= rules.StopAfter {
 		reason := fmt.Sprintf("%s could not install it: %s", count(len(failing), "machine"), truncate(strings.Join(failing, "; "), maxField))
-		if err := s.store.StopUpdate(ctx, st.rollout, reason); err != nil {
+		if err := s.store.StopUpdate(ctx, st.rollout, reason, failed); err != nil {
 			return err
 		}
 		s.log.Warn("stopped the update of htc-zygote", "version", st.update.Version, "reason", reason)
@@ -332,6 +336,8 @@ func (s *Server) agent(h *store.Host) webAgent {
 			out.Text = "Updates automatically. The update to " + st.update.Version + " is stopped."
 		case s.offer(h) != nil:
 			out.Text = "Offered the update to " + st.update.Version + "."
+		case slices.Contains(st.rollout.Excused, h.ID):
+			out.Text = "Updates automatically, but it could not install " + st.update.Version + ", and the update went on without it. Update now tries again."
 		case snap != nil && snap.Fleet.Updates.For(h.Profile):
 			out.Text = "Queued for the update to " + st.update.Version + "."
 		default:
@@ -364,6 +370,9 @@ type webUpdateInfo struct {
 	// it does not have.
 	NoPackage int         `json:"no_package"`
 	Failing   []webImpact `json:"failing"`
+	// Excused could not install it when staff resumed it, and are offered
+	// it again only through Update now.
+	Excused []webImpact `json:"excused"`
 }
 
 func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) {
@@ -380,7 +389,7 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}}
+	out := &webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}, Excused: []webImpact{}}
 	if snap := s.snapshot(); snap != nil {
 		u := snap.Fleet.Updates
 		out.Offer, out.Spread, out.StopAfter = u.Offer, u.Spread.D().String(), u.StopAfter
@@ -400,6 +409,9 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 		a := s.agent(h)
 		if a.Error != "" {
 			out.Failing = append(out.Failing, webImpact{ID: h.ID, Label: h.Label, Problem: a.Error})
+		}
+		if st.update != nil && slices.Contains(st.rollout.Excused, h.ID) && !runsUpdate(h, st.update) {
+			out.Excused = append(out.Excused, webImpact{ID: h.ID, Label: h.Label, Problem: a.Error})
 		}
 		if a.Current == nil {
 			continue
