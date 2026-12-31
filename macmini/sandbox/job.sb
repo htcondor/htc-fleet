@@ -25,6 +25,8 @@
   (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/sbin") (subpath "/sbin")
   (subpath "/usr/libexec") (subpath "/System/Library") (subpath "/System/Cryptexes") (subpath "/System/Volumes/Preboot/Cryptexes")
   (subpath (param "SOFTWARE")))
+; But not what is linked in from the data volume below them
+(deny file-read* process-exec (subpath "/System/Library/Caches") (subpath "/usr/libexec/cups") (subpath "/usr/share/snmp"))
 (allow file-read*
   (literal "/") (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (literal "/private/etc/localtime") (literal "/private/var/select/sh")
   (literal "/private/etc/ssl/cert.pem") (literal "/private/etc/ssl/openssl.cnf")
@@ -32,10 +34,13 @@
 (allow file-read-metadata (literal "/tmp") (literal "/var") (literal "/etc") (literal "/dev") (literal "/usr") (literal "/System"))
 (allow file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero"))
 (allow file-read-data file-write-data (subpath "/dev/fd"))
-; What the machine is like, but not who runs what on it
+; What the machine is like, but not who runs what on it, nor its sockets
 (allow sysctl-read)
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
-(allow sysctl-read (sysctl-name "kern.procargs2") (sysctl-name-prefix "kern.proc.pid."))
+(deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-regex #"^net\..*pcblist"))
+(allow sysctl-read (sysctl-name "kern.procargs2"))
+; No properties of the devices in the I/O Registry, and nothing in NVRAM
+(deny iokit-get-properties)
+(deny nvram*)
 
 ; Python's multiprocessing locks. They hold a number and nothing else.
 (allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))
@@ -45,8 +50,11 @@
 (allow network-bind network-inbound (local unix-socket (subpath (param "JOB"))))
 (allow network-outbound (remote unix-socket (subpath (param "JOB"))))
 
-;@gpu (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient" "IOSurfaceRootUserClient"))
+; The GPU, and those of its properties that Metal needs
+;@gpu (allow iokit-open (iokit-user-client-class "AGXDeviceUserClient"))
 ;@gpu (allow mach-lookup (global-name "com.apple.MTLCompilerService"))
+;@gpu (allow iokit-get-properties (iokit-registry-entry-class "AGXAccelerator"))
+;@gpu (deny iokit-get-properties (iokit-property "PerformanceStatistics" "AGCInfo" "AppUsage" "SchedulerState" "SurfaceList"))
 
 ;@port (allow system-socket (socket-domain AF_INET))
 ;@port (allow network-bind network-inbound (local ip (string-append "localhost:" (param "PORT"))))

@@ -67,6 +67,27 @@ __attribute__((constructor)) static void f(void) { open(getenv("TRACE"), O_CREAT
 	}
 }
 
+// The program loads on a macOS without the sandbox's interface, so that the
+// commands that need none still work there. Only the wrapper refuses.
+func TestProgramLoadsWithoutTheSandboxInterface(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "htc-mac")
+	command(t, "go", "build", "-o", program, ".")
+	imports := 0
+	for line := range strings.Lines(command(t, "go", "tool", "nm", program)) {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[len(f)-2] != "U" {
+			continue
+		}
+		imports++
+		if strings.HasPrefix(f[len(f)-1], "_sandbox_") {
+			t.Errorf("the program needs %s to load", f[len(f)-1])
+		}
+	}
+	if imports == 0 {
+		t.Fatal("no imported symbols found, so this test proves nothing")
+	}
+}
+
 // The guard's refusal says first, on one line, why: the agent sends the
 // service the last line of a component's output, cut at 200 characters.
 func TestRefusalSaysWhy(t *testing.T) {
@@ -219,20 +240,34 @@ func TestGuardEndsWhatTheJobLeaves(t *testing.T) {
 
 // With a proxy set, its port is all of the network that a job can reach.
 func TestOnlyTheProxyCanBeReached(t *testing.T) {
-	listen := func() (net.Listener, string) {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	// The test holds every port that it names, so that nothing else takes one.
+	listen := func(share bool) (*net.TCPListener, string) {
+		var lc net.ListenConfig
+		if share {
+			lc.Control = func(_, _ string, c syscall.RawConn) error {
+				var err error
+				if cerr := c.Control(func(fd uintptr) {
+					err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEPORT, 1)
+				}); cerr != nil {
+					return cerr
+				}
+				return err
+			}
+		}
+		l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { l.Close() })
 		_, port, _ := net.SplitHostPort(l.Addr().String())
-		return l, port
+		return l.(*net.TCPListener), port
 	}
-	proxy, open := listen()
-	_, shut := listen()
-	own, free := listen()
-	own.Close()
-	mine, _ := strconv.Atoi(free)
+	proxy, open := listen(false)
+	_, shut := listen(false)
+	// The job's own port. The job gets this listener as its input, and binds
+	// the port beside it.
+	own, port := listen(true)
+	mine, _ := strconv.Atoi(port)
 	b := newBench(t, config{Proxy: proxy.Addr().(*net.TCPAddr).Port, Port: mine})
 	reach := func(host, port string) bool {
 		_, err := b.run(nil, "/usr/bin/nc", "-z", "-w", "2", host, port)
@@ -247,7 +282,49 @@ func TestOnlyTheProxyCanBeReached(t *testing.T) {
 	if reach("1.1.1.1", "443") {
 		t.Error("the internet can be reached without the proxy")
 	}
-	out, err := b.run(nil, "/bin/sh", "-c", `nc -l 127.0.0.1 $HTC_PORT & sleep 0.5; echo hello | nc -w 1 127.0.0.1 $HTC_PORT; echo $https_proxy; wait`)
+
+	src, self := filepath.Join(b.job, "self.c"), filepath.Join(b.job, "self")
+	code := `#include <arpa/inet.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+static int bound(int port) {
+	struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_port = htons(port)};
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	int one = 1, s = socket(AF_INET, SOCK_STREAM, 0);
+	setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+	int ok = bind(s, (struct sockaddr *)&a, sizeof a) == 0;
+	close(s);
+	return ok;
+}
+int main(void) {
+	int port = atoi(getenv("HTC_PORT"));
+	if (!bound(port)) { perror("bind its own port"); return 1; }
+	if (bound(0)) { puts("bound another port"); return 1; }
+	struct sockaddr_in a = {.sin_len = sizeof a, .sin_family = AF_INET, .sin_port = htons(port)};
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	int c = socket(AF_INET, SOCK_STREAM, 0);
+	if (connect(c, (struct sockaddr *)&a, sizeof a) != 0) { perror("connect to its own port"); return 1; }
+	write(c, "hello", 5);
+	fcntl(0, F_SETFL, fcntl(0, F_GETFL) & ~O_NONBLOCK);
+	int in = accept(0, NULL, NULL);
+	if (in < 0) { perror("accept on its own port"); return 1; }
+	char got[6] = {0};
+	read(in, got, 5);
+	puts(got);
+	return 0;
+}`
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command(t, "clang", "-o", self, src)
+	in, err := own.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := b.runWith(in, nil, "/bin/sh", "-c", `echo $https_proxy; exec "$0"`, self)
 	if err != nil || !strings.Contains(out, "hello") || !strings.Contains(out, "http://localhost:"+open) {
 		t.Error("the job cannot talk to itself on its own port:", err, out)
 	}

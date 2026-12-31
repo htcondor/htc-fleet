@@ -1,10 +1,29 @@
 package sandbox
 
 /*
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
-extern int sandbox_init_with_parameters(const char *profile, uint64_t flags, const char *const parameters[], char **errorbuf);
-extern void sandbox_free_error(char *errorbuf);
+
+typedef int (*sandbox_init_fn)(const char *profile, uint64_t flags, const char *const parameters[], char **errorbuf);
+typedef void (*sandbox_free_fn)(char *errorbuf);
+
+// sandbox_enter looks the interface up when it is called, so that a macOS
+// without it still loads the program. It returns -2 if there is none.
+static int sandbox_enter(const char *name, const char *profile, const char *const parameters[], char **why) {
+	sandbox_init_fn init = (sandbox_init_fn)dlsym(RTLD_DEFAULT, name);
+	if (init == NULL) return -2;
+	return init(profile, 0, parameters, why);
+}
+
+static int sandbox_has(const char *name) {
+	return dlsym(RTLD_DEFAULT, name) != NULL;
+}
+
+static void sandbox_free(char *why) {
+	sandbox_free_fn f = (sandbox_free_fn)dlsym(RTLD_DEFAULT, "sandbox_free_error");
+	if (f != NULL && why != NULL) f(why);
+}
 */
 import "C"
 
@@ -13,6 +32,21 @@ import (
 	"unsafe"
 )
 
+// initName is the function that confines a process. A test changes it.
+var initName = "sandbox_init_with_parameters"
+
+// Available says whether this macOS has the function that Enter calls.
+func Available() error {
+	fn := C.CString(initName)
+	defer C.free(unsafe.Pointer(fn))
+	if C.sandbox_has(fn) == 0 {
+		return missing()
+	}
+	return nil
+}
+
+func missing() error { return errors.New("sandbox: this macOS has no " + initName) }
+
 // Enter confines this process for good. Children inherit the sandbox and
 // cannot leave it. On error the caller must not go on to run the job.
 func (o Options) Enter() error {
@@ -20,6 +54,8 @@ func (o Options) Enter() error {
 	if err != nil {
 		return err
 	}
+	fn := C.CString(initName)
+	defer C.free(unsafe.Pointer(fn))
 	text := C.CString(profile)
 	defer C.free(unsafe.Pointer(text))
 	n := 2*len(params) + 1
@@ -30,9 +66,15 @@ func (o Options) Enter() error {
 		i += 2
 	}
 	var why *C.char
-	if C.sandbox_init_with_parameters(text, 0, &list[0], &why) != 0 {
-		defer C.sandbox_free_error(why)
-		return errors.New("sandbox: " + C.GoString(why))
+	switch C.sandbox_enter(fn, text, &list[0], &why) {
+	case 0:
+		return nil
+	case -2:
+		return missing()
 	}
-	return nil
+	if why == nil {
+		return errors.New("sandbox: " + initName + " failed")
+	}
+	defer C.sandbox_free(why)
+	return errors.New("sandbox: " + C.GoString(why))
 }
