@@ -46,6 +46,12 @@ const pipeKeySDDL = "O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)"
 // job, so it is not among them.
 const pipeSDDL = "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12008b;;;IU)"
 
+// pipeClientAccess is what a client opens the pipe with: what pipeSDDL lets
+// signed-in users do. GENERIC_WRITE would ask for FILE_WRITE_ATTRIBUTES,
+// FILE_WRITE_EA and FILE_CREATE_PIPE_INSTANCE as well, which only the system
+// and an elevated administrator have.
+const pipeClientAccess = windows.FILE_GENERIC_READ | windows.FILE_WRITE_DATA
+
 // ServePipe answers the pipe's clients until ctx ends. It makes the pipe
 // under a new name, and names it in PipeKey; clients find it there.
 func ServePipe(ctx context.Context, s *service.Service, logf func(string, ...any)) error {
@@ -413,7 +419,7 @@ func dialPipe(pipe string) (windows.Handle, error) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		h, err := windows.CreateFile(name, pipeClientAccess, 0, nil, windows.OPEN_EXISTING,
 			windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if err == nil {
 			return h, nil
