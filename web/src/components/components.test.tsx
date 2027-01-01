@@ -15,6 +15,7 @@ describe('UpdateStatus', () => {
   const u: Updates = {
     version: '1.2.0', digest: 'd', offer: true, only_profiles: [], spread: '24h0m0s', stop_after: 3, stopped_at: null,
     current: 7, behind: 3, offered: 1, package: 1, off: 1, no_package: 0, failing: [], excused: [],
+    repository: { signs: true, service_key: 0, recent: [], silent: [], unknown: [], older: [] },
   };
   const props = { onResume: vi.fn(), pending: false, error: null };
   it('counts the machines behind', () => {
@@ -40,6 +41,19 @@ describe('UpdateStatus', () => {
     render(<UpdateStatus {...props} updates={{ ...u, excused: [{ id: 'h-2', label: 'Lab 7', problem: '' }] }} />);
     expect(screen.getByText('Machines the update went on without')).toBeVisible();
     expect(screen.getByRole('link', { name: 'Lab 7' })).toHaveAttribute('href', '/machines/h-2');
+  });
+  it('counts the machines that still trust the service key', () => {
+    const repository = { signs: true, service_key: 2, recent: [{ id: 'h-3', label: 'Lab 9', problem: 'Signed-By' }], silent: [{ id: 'h-4', label: 'Lab 10', problem: '' }], unknown: [], older: [{ id: 'h-5', label: 'Lab 11', problem: 'htc-zygote v0.9' }] };
+    render(<UpdateStatus {...props} updates={{ ...u, repository }} />);
+    expect(screen.getByText(/signs the package indexes with its own key too\. 2 machines still trust it or take keys from the service\./)).toBeVisible();
+    expect(screen.getByText('Trust the service, reported in the last 11 minutes')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Lab 10' })).toHaveAttribute('href', '/machines/h-4');
+    expect(screen.getByRole('link', { name: 'Lab 11' })).toBeVisible();
+    expect(screen.queryByText('Cannot tell which keys they trust')).toBeNull();
+  });
+  it('says when no machine trusts the service key', () => {
+    render(<UpdateStatus {...props} updates={{ ...u, repository: { ...u.repository, signs: false } }} />);
+    expect(screen.getByText(/does not sign the package indexes with its own key\. No machine reports that it trusts that key or takes keys from the service\./)).toBeVisible();
   });
   it('reads durations', () => {
     expect(spread('1h30m0s')).toBe('1 hour and 30 minutes');

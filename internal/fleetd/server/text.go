@@ -93,6 +93,14 @@ func cleanStatus(s *api.Status) {
 	if s.Updated != nil {
 		s.Updated.Version = cleanText(s.Updated.Version, maxField)
 	}
+	if t := s.RepositoryTrust; t != nil {
+		switch t.State {
+		case api.TrustRelease, api.TrustService, api.TrustNone, api.TrustUnknown:
+			t.Reason = cleanText(t.Reason, maxMessage)
+		default:
+			s.RepositoryTrust = nil
+		}
+	}
 	s.AuditWaiting, s.LogsWaiting = max(s.AuditWaiting, 0), max(s.LogsWaiting, 0)
 	switch s.SelfUpdate {
 	case api.SelfUpdateOn, api.SelfUpdatePackage, api.SelfUpdatePackageOn, api.SelfUpdatePackageLocal, api.SelfUpdateOff:

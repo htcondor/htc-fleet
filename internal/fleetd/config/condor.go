@@ -206,8 +206,9 @@ func fromCondor(cc *condorconfig.Config) (*Config, error) {
 		PublicLeaderboard: knobPublicLeaderboard.Get(cc),
 		MCP: MCP{Enabled: knobMCP.Get(cc), ClientDomains: knobMCPClientDomains.Get(cc), AppIdle: r.duration(knobMCPAppIdle),
 			AppLifetime: r.duration(knobMCPAppLifetime)},
-		SlackWebhookFile: knobSlackWebhookFile.Get(cc),
-		condor:           cc,
+		SlackWebhookFile:   knobSlackWebhookFile.Get(cc),
+		SignPackageIndexes: knobSignPackageIndexes.Get(cc),
+		condor:             cc,
 	}
 	r.poolTokens(c)
 	r.advertise(c)

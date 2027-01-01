@@ -128,6 +128,7 @@ func TestKnobDefaults(t *testing.T) {
 		"FLEETD_MCP_APP_IDLE":            c.MCP.AppIdle.D() == 14*day,
 		"FLEETD_MCP_APP_LIFETIME":        c.MCP.AppLifetime.D() == 90*day,
 		"FLEETD_SLACK_WEBHOOK_FILE":      c.SlackWebhookFile == "",
+		"FLEETD_SIGN_PACKAGE_INDEXES":    c.SignPackageIndexes,
 		"warnings":                       len(c.Warnings()) == 0,
 	} {
 		if !ok {
@@ -190,6 +191,7 @@ func TestKnobs(t *testing.T) {
 			return c.MCP.Enabled && slices.Equal(c.MCP.ClientDomains, []string{"claude.ai", ".example.org"})
 		}},
 		{"FLEETD_MCP = false", func(c *Config) bool { return !c.MCP.Enabled }},
+		{"FLEETD_SIGN_PACKAGE_INDEXES = false", func(c *Config) bool { return !c.SignPackageIndexes }},
 		{"FLEETD_MCP_APP_IDLE = 24h\nFLEETD_MCP_APP_LIFETIME = 720h", func(c *Config) bool {
 			return c.MCP.AppIdle.D() == day && c.MCP.AppLifetime.D() == 30*day
 		}},

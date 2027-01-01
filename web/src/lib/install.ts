@@ -33,14 +33,19 @@ function connectSteps(service: string, program = packagedProgram, enroll = 'htc-
   ];
 }
 
+// rpmKeyFile is where the dnf repository file names the release keys.
+export const rpmKeyFile = '/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet';
+
 // repositoryInstall adds the service's repository, from the file at repoFile,
 // and installs the version of htc-zygote that the service has. Over an older
 // version it is an upgrade, and a running htc-zygote starts the new program.
+// For dnf the release keys, beside repoFile, come first.
 export function repositoryInstall(repoFile: string, pkg: ZygotePackage): Step[] {
   const add =
     pkg.format === 'deb'
       ? `sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources ${quote(repoFile)}`
-      : `sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${quote(repoFile)}`;
+      : `sudo curl -fsSL --create-dirs -o ${rpmKeyFile} ${quote(repoFile.replace(/[^/]*$/, 'htc-fleet-packages.asc'))}\n` +
+        `sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${quote(repoFile)}`;
   const install =
     pkg.format === 'deb' ? `sudo apt update && sudo apt install ${quote(`htc-zygote=${pkg.version}`)}` : `sudo dnf install ${quote(`htc-zygote-${pkg.version}`)}`;
   return [

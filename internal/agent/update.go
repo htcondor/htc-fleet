@@ -61,6 +61,9 @@ type Program struct {
 	// Version is what the running program reports; if empty, the
 	// Installer's, or version.Version.
 	Version string
+	// RepositoryTrust, where htc-zygote is a Linux package, says which keys
+	// the package manager trusts for the service's repository.
+	RepositoryTrust func(context.Context) *api.RepositoryTrust
 
 	mode     string
 	trial    *updateTrial // what update/trial says, if that is about this program

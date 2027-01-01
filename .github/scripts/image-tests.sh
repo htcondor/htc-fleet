@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Check that an image of htc-fleetd holds the builds, update and packages of
-# htc-zygote that bin/zygote and bin/update.json have, unchanged and readable
+# Check that an image of htc-fleetd holds the builds, update, packages and
+# repository indexes of htc-zygote that bin/zygote and bin/update.json have,
+# unchanged and readable
 # by the service's user, and the Mac package, the MSI and the setup program
 # that INSTALLERS names as NAME=SHA256, separated by spaces, and no others.
 #
@@ -12,7 +13,8 @@ got=$(mktemp)
 (cd bin/zygote && sha256sum htc-zygote-linux-* packages/*) > "$want"
 (cd bin && sha256sum update.json) >> "$want"
 sort -k2 -o "$want" "$want"
-[ "$(grep -c ' packages/htc-zygote' "$want")" = 4 ] || { echo "::error::bin/zygote/packages does not hold four packages of htc-zygote"; exit 1; }
+[ "$(grep -cE ' packages/htc-zygote[-_][0-9]' "$want")" = 4 ] || { echo "::error::bin/zygote/packages does not hold four packages of htc-zygote"; exit 1; }
+[ "$(grep -c ' packages/htc-zygote-repository-' "$want")" = 1 ] || { echo "::error::bin/zygote/packages does not hold the repository indexes"; exit 1; }
 # shellcheck disable=SC2016 # expanded in the container
 docker run --rm --entrypoint /bin/sh "$image" -euc '
 	cd /usr/share/htc-fleet/zygote

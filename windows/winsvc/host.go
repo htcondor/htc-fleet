@@ -77,22 +77,21 @@ func watchHost(changed func()) (func(), error) {
 }
 
 // loadMeter measures how many processors Windows keeps busy outside
-// htc-fleet's virtual machine.
+// htc-fleet's virtual machine, averaged over the last minute.
 type loadMeter struct {
-	last     time.Time
-	lastBusy uint64 // all processors' busy time, 100 ns
-	lastVM   map[uint32]uint64
+	meter wsl.LoadMeter
 }
 
-// measure returns the load since the last call, or -1 the first time and
-// when it cannot be told. When the machine's processes are not known, it
-// leaves out every process that WSL's machines run as.
+// measure takes a reading and returns the owner's load over the last minute,
+// or -1 while it cannot be told (see wsl.LoadMeter). When the machine's
+// processes are not known, it leaves out every process that WSL's machines
+// run as.
 func (m *loadMeter) measure(now time.Time, vm wsl.OurVM) float64 {
 	idle, kernel, user, err := systemTimes()
 	if err != nil {
+		m.meter.Forget()
 		return -1
 	}
-	busy := kernel + user - idle // kernel time includes idle time
 	pids := vm.PIDs
 	if vm.Problem != "" {
 		pids = map[uint32]bool{}
@@ -100,23 +99,8 @@ func (m *loadMeter) measure(now time.Time, vm wsl.OurVM) float64 {
 			pids[p] = true
 		}
 	}
-	times := processTimes(pids)
-	defer func() { m.last, m.lastBusy, m.lastVM = now, busy, times }()
-	if m.last.IsZero() || busy < m.lastBusy {
-		return -1
-	}
-	var vmDelta uint64
-	for pid, t := range times {
-		if before, ok := m.lastVM[pid]; ok && t >= before {
-			vmDelta += t - before
-		}
-	}
-	elapsed := now.Sub(m.last).Seconds()
-	if elapsed <= 0 {
-		return -1
-	}
-	owner := float64(busy-m.lastBusy) - float64(vmDelta)
-	return max(0, owner/1e7/elapsed)
+	// kernel time includes idle time
+	return m.meter.Observe(wsl.CPUReading{Now: now, Busy: kernel + user - idle, VM: processTimes(pids)})
 }
 
 // processTimes are the processor times of some processes.

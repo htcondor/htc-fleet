@@ -128,6 +128,9 @@ type Update struct {
 	// has none.
 	Packages    map[string]string
 	PackageList *release.Envelope
+	// Repository names the signed indexes of the repositories of the
+	// packages; nil if update.json has none.
+	Repository *release.RepositoryIndex
 }
 
 // Update reads the update and checks it against the trusted keys and the
@@ -148,7 +151,11 @@ func (s *Set) Update(trusted []*mldsa.PublicKey) (*Update, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", UpdateFile, err)
 	}
-	out := &Update{Update: u, Envelope: &e.Envelope, Digest: e.Digest()}
+	x, err := release.OpenRepository(e, trusted)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", UpdateFile, err)
+	}
+	out := &Update{Update: u, Envelope: &e.Envelope, Digest: e.Digest(), Repository: x}
 	if l != nil {
 		out.Packages, out.PackageList = l.Packages, e.Packages
 	}

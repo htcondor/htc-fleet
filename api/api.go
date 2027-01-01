@@ -289,6 +289,10 @@ type Status struct {
 	// itself where SelfUpdate says so: a Mac, or a Linux machine whose
 	// htc-zygote is a package. Earlier versions send none.
 	PackageUpdates bool `json:"package_updates,omitempty"`
+	// RepositoryTrust is which keys apt or dnf trusts for the service's
+	// repository, on a machine whose htc-zygote is a deb or an RPM. Others,
+	// and earlier versions, send none.
+	RepositoryTrust *RepositoryTrust `json:"repository_trust,omitempty"`
 
 	// Settings are the host's own. An older host sends none.
 	Settings *Settings `json:"settings,omitempty"`
@@ -359,6 +363,21 @@ const (
 	// SelfUpdatePackageLocal is a package that the host replaces with a newer
 	// one itself because its own settings say so, whatever the service says.
 	SelfUpdatePackageLocal = "package-local"
+)
+
+// RepositoryTrust is which keys a machine trusts for the service's apt or
+// dnf repository.
+type RepositoryTrust struct {
+	State  string `json:"state"`            // TrustRelease, TrustService, TrustNone or TrustUnknown
+	Reason string `json:"reason,omitempty"` // why, for TrustService and TrustUnknown
+}
+
+// Values for RepositoryTrust.State.
+const (
+	TrustRelease = "release" // the release package keys alone
+	TrustService = "service" // the service's repository key, alone or with others
+	TrustNone    = "none"    // there is no repository of the service on the machine
+	TrustUnknown = "unknown" // it cannot tell
 )
 
 // InstallsPackages reports whether a host with this SelfUpdate installs the

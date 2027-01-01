@@ -561,3 +561,58 @@ func readFile(t *testing.T, path string) []byte {
 	}
 	return b
 }
+
+func TestRepositoryTrustCount(t *testing.T) { synctest.Test(t, testRepositoryTrustCount) }
+
+// The updates page counts the Linux packages whose package manager trusts
+// the service's repository key, those that reported it lately apart, and
+// lists those that cannot tell and those whose version does not say.
+func testRepositoryTrustCount(t *testing.T) {
+	f := newFleet(t, withUpdate)
+	g := f.group(7)
+	trust := func(state string) *api.RepositoryTrust {
+		return &api.RepositoryTrust{State: state, Reason: "because " + state}
+	}
+	silent, recent, released, older, unknown, onOwn, off := g.hosts[0], g.hosts[1], g.hosts[2], g.hosts[3], g.hosts[4], g.hosts[5], g.hosts[6]
+	silent.RepositoryTrust = trust(api.TrustService)
+	f.report(silent, api.SelfUpdatePackage, "v1", "")
+	time.Sleep(offlineAfter + time.Minute)
+	recent.RepositoryTrust, released.RepositoryTrust, unknown.RepositoryTrust = trust(api.TrustService), trust(api.TrustRelease), trust(api.TrustUnknown)
+	for _, h := range []*testhost.Host{recent, released, older, unknown} {
+		f.report(h, api.SelfUpdatePackage, "v1", "")
+	}
+	f.report(onOwn, api.SelfUpdateOn, "v1", "")
+	// A package whose updates its owner turned off.
+	off.PackageUpdates, off.RepositoryTrust = true, trust(api.TrustService)
+	f.report(off, api.SelfUpdateOff, "v1", "")
+
+	r := f.updates().Repository
+	ids := func(list []webImpact) (out []string) {
+		for _, i := range list {
+			out = append(out, i.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	both := []string{recent.Token.HostID, off.Token.HostID}
+	slices.Sort(both)
+	if r.Signs || r.ServiceKey != 3 || !slices.Equal(ids(r.Recent), both) || !slices.Equal(ids(r.Silent), []string{silent.Token.HostID}) ||
+		!slices.Equal(ids(r.Unknown), []string{unknown.Token.HostID}) || !slices.Equal(ids(r.Older), []string{older.Token.HostID}) {
+		t.Errorf("%+v", r)
+	}
+	if r.Silent[0].Problem != "because service" || r.Older[0].Problem != "htc-zygote v1" {
+		t.Errorf("%+v", r)
+	}
+	stan := f.staff()
+	for h, want := range map[*testhost.Host]string{
+		recent:   "The package manager trusts this service's repository key, or keys that the service sends: because service.",
+		released: "The package manager trusts the release package keys alone.",
+		older:    "Not known: this version of htc-zygote does not say.",
+		unknown:  "Not known: because unknown.",
+		onOwn:    "",
+	} {
+		if got := stan.machine(h.Token.HostID).Agent.Repository; got != want {
+			t.Errorf("%s: %q", h.Machine.Hostname, got)
+		}
+	}
+}

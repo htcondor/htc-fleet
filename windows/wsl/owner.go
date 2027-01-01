@@ -72,7 +72,7 @@ type Owner struct {
 	// IdleSeconds is how long nobody has used the PC, or -1 if it cannot be
 	// told, which keeps jobs off as somebody using it would.
 	IdleSeconds int
-	Load        float64 // processors that Windows keeps busy outside the virtual machine; -1 if unknown
+	Load        float64 // processors that Windows keeps busy outside the virtual machine, over the last minute; -1 if unknown
 	OnBattery   bool    // only when battery power keeps jobs off
 	Metered     bool    // the network is metered: no job starts
 	Sessions    int
@@ -93,7 +93,7 @@ type Inputs struct {
 	Now      time.Time
 	Boot     time.Time // input before the PC started does not count
 	Sessions []Session
-	Load     float64 // -1 if unknown
+	Load     float64 // the owner's processor load over the last minute (see LoadMeter); -1 if unknown
 	Battery  bool    // running on battery power
 	Metered  bool    // the network is metered
 	Leaving  bool    // Windows is shutting down

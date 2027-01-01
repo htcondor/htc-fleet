@@ -56,11 +56,9 @@ the user `htc-fleetd`.
 
 The image runs `htc-fleetd serve` as uid 10001. Mount the configuration at
 `/etc/htc-fleetd` and a volume at `/var/lib/htc-fleetd`, both accessible to that
-uid. The volume also keeps the [repository](#the-repository) of every
-version of `htc-zygote` that the service has offered. Mount keys from a
-secret, not from that volume: Kubernetes makes its files
-writable by the pod's group, and htc-fleetd refuses a key that others may
-change. To be reached from outside the container, set
+uid. Mount keys from a secret, not from that volume: Kubernetes makes its
+files writable by the pod's group, and htc-fleetd refuses a key that others
+may change. To be reached from outside the container, set
 
 ```
 FLEETD_LISTEN_ADDR = :8080
@@ -1275,47 +1273,101 @@ A release's RPMs are signed with the newest of the keys in
 
 ### The repository
 
-At start, the service copies the packages that it offers into `repo/packages`
-in `SPOOL`, and writes the indexes of all the packages there: on a volume that
-is kept, the repository holds every version that the service has offered. A
-package already there is never replaced. One of the same name with other
-contents is refused, and logged; the repository's index for that format then
-does not hold this version, and the Add a machine page offers the download of
-it instead. The indexes hold no version newer than the one that the service
-offers, so after a rollback apt and dnf do not upgrade machines past it; the
-newer packages stay in `repo/packages`. A package of an earlier version that
-cannot be read or indexed is left out of the index, and logged.
+The service serves an apt and a dnf repository of the packages that it
+offers. Each release has the indexes of its packages, signed with the
+release's package key, in `htc-zygote-repository-VERSION.tar`; `update.json`
+names that file with its SHA-256. The file goes in the `packages` directory
+beside the builds. The service serves the indexes as they are, and of the
+packages only those that an index lists, with the SHA-256 it gives. A
+repository of a format is left out, and the log and `htc-fleetd check` say
+why, if the file is missing, its SHA-256 differs, its index does not check
+against the release package keys, or the index lists a package that is not
+beside the builds with that SHA-256; the Add a machine page then offers the
+downloads of that format. After a rollback to an earlier release, the
+repository is that release's.
+
+While `update.json` names no indexes, as with `make dev-update` or a release
+from before the indexes, the service serves those of the last release that
+named some, kept in `repository-indexes.tar` in `SPOOL`, as long as that
+release's packages are beside the builds; otherwise it has no repository.
+The Add a machine page then offers the downloads. A service rolled back to a
+version before this one signs the indexes with its repository key alone;
+machines whose files trust the release keys alone refuse them, and dnf skips
+the repository.
 
 | Path | |
 |---|---|
 | `/repo/htc-fleet.repo` | The dnf repository file, for `/etc/yum.repos.d` |
-| `/repo/htc-fleet.sources` | The apt repository file, for `/etc/apt/sources.list.d`, with the repository key in `Signed-By` |
-| `/repo/htc-fleet-repository.asc` | The repository key |
-| `/repo/htc-fleet-packages.asc` | Every key that signs the RPMs, one after the other, while the RPMs are signed with one of them |
-| `/repo/rpm/` | The dnf repository: the RPMs, and `repodata/` from `createrepo_c` with `repomd.xml.asc` |
-| `/repo/deb/` | A flat apt repository: the debs, and `Packages`, `Release`, `Release.gpg` and `InRelease` from `apt-ftparchive` |
+| `/repo/htc-fleet.sources` | The apt repository file, for `/etc/apt/sources.list.d`, with the release package keys in `Signed-By` |
+| `/repo/htc-fleet-packages.asc` | Every release package key, one after the other |
+| `/repo/htc-fleet-repository.asc` | The service's repository key while `FLEETD_SIGN_PACKAGE_INDEXES` is true, then every release package key |
+| `/repo/rpm/` | The dnf repository: the RPMs, and `repodata/` with `repomd.xml.asc` |
+| `/repo/deb/` | A flat apt repository: the debs, and `Packages`, `Release`, `Release.gpg` and `InRelease` |
 
+The dnf repository file has `repo_gpgcheck=1`, `gpgcheck=1`,
+`skip_if_unavailable=1` and
+`gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet`; the commands on the
+Add a machine page write that file from `/repo/htc-fleet-packages.asc`
+first. The apt repository file has the release package keys in `Signed-By`.
+
+Machines set up before this version trust the service's repository key. For
+them, the service also signs the indexes with that key:
+
+| Setting | Default | |
+|---|---|---|
+| `FLEETD_SIGN_PACKAGE_INDEXES` | `True` | Sign the indexes with the service's repository key too, beside the release key |
+
+The service's signature goes beside the release's in `Release.gpg` and
+`InRelease`, and in a second block after the release's in `repomd.xml.asc`.
 The repository key is an RSA 4096 OpenPGP key that the service makes at its
 first start, named `htc-fleet repository (HOST)`. It is kept like the key of
 OAuth codes: in the database, encrypted, or without a database key in
-`repository.key` in `SPOOL`. It signs `repomd.xml` and `Release`. The dnf
-repository file has `repo_gpgcheck=1`; it has `gpgcheck=1` and both files of keys if
-every RPM of the version that the service offers carries a valid signature of
-one of the release keys, and `gpgcheck=0` otherwise. If the stored key is
-lost, the service makes a new one and logs a warning; machines that use the
-repository must add it again.
+`repository.key` in `SPOOL`. With the setting false, the service neither
+makes nor reads the key, `/repo/htc-fleet-repository.asc` holds the release
+package keys alone, and the stored key may be deleted.
+
+A dnf repository file written by an earlier version names
+`/repo/htc-fleet-repository.asc` in `gpgkey`; dnf takes the release's
+signature with the release keys in that file, whatever the setting. An apt
+repository file written by an earlier version trusts the repository key
+alone.
+
+The `htc-zygote` package of this version holds the release package keys.
+Installed, it writes them to `/etc/apt/keyrings/htc-fleet.asc` and
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet`, and points `Signed-By` in
+`/etc/apt/sources.list.d/htc-fleet.sources`, and `gpgkey` in
+`/etc/yum.repos.d/htc-fleet.repo`, at them, with `gpgcheck=1`,
+`repo_gpgcheck=1` and `skip_if_unavailable=1`, if the service wrote the
+file. It leaves other files as they are, and removing the package leaves the
+key files. Where systemd runs, it removes the repository key from the RPM
+database once the package manager is done. htc-zygote does the same when it
+runs: every 15 minutes, and every minute while the package manager trusts the
+service.
+
+A machine whose `htc-zygote` is a deb or an RPM reports which keys its
+package manager trusts for the repository. A dnf repository file that takes
+keys from an address, or lacks `gpgcheck=1` or `repo_gpgcheck=1`, counts as
+trusting the service. The htc-zygote card of the Configuration page counts
+the machines that still trust the repository key or take keys from the
+service, lists them, those heard from in the last 11 minutes apart, and lists the
+machines that cannot tell and those whose version does not report it. A
+machine's page shows it under Repository keys.
+
+Turn the setting off when the count is zero, or when the machines left can be
+fixed by hand. On a machine whose apt repository file still trusts the
+repository key alone, `apt-get update` then warns that the repository is not
+signed and keeps the earlier indexes; a machine that installs updates itself
+reports that as the update's error. dnf takes the release keys from
+`/repo/htc-fleet-repository.asc`. To fix a machine, install the
+package file of the current version from `/download/packages/`, or add the
+repository again with the command on the Add a machine page.
 
 `Release` has no `Valid-Until`, so apt takes an old copy of it as current. If
-the service's clock is ahead of a machine's, apt on that machine refuses
-`InRelease` as not valid yet.
+the release's signing clock is ahead of a machine's, apt on that machine
+refuses `InRelease` as not valid yet.
 
-The indexes are written in a new directory, `repo/index-*`, and
-`repo/current` names the one in use. While the service runs it holds a lock
-on `repo/.lock`. A second service on the same data directory offers the
-downloads, and no repository, until the first exits; it tries the lock every
-30 seconds. The container has `createrepo_c` and
-`apt-ftparchive`. Without either, the log says so once and there is no
-repository of that format; the page offers the downloads.
+Earlier versions kept a repository in `repo` in `SPOOL`. It is no longer
+read, and may be deleted.
 
 The Add a machine page shows the commands that add the repository, install the
 version that the service has, and connect the machine; without a repository,

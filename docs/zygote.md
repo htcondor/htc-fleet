@@ -37,15 +37,20 @@ curl -fsS https://fleet.example.org/release-keys | sudo /usr/sbin/htc-zygote ins
 sudo htc-zygote enroll
 ```
 
-With dnf, the first two lines are:
+With dnf, the first lines are:
 
 ```
+sudo curl -fsSL --create-dirs -o /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet https://fleet.example.org/repo/htc-fleet-packages.asc
 sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo https://fleet.example.org/repo/htc-fleet.repo
 sudo dnf install htc-zygote-1.2.3-1
 ```
 
-apt and dnf check the repository's signature with the service's repository
-key, and dnf checks the RPM's with the keys that sign releases' RPMs. Upgrades
+apt and dnf check the repository's signature, and dnf the RPM's, with the
+keys that sign releases' packages: for apt, those in `Signed-By`, or in
+`/etc/apt/keyrings/htc-fleet.asc`; for dnf, those in
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet`. The package, when installed, and
+htc-zygote, when it runs, write the package's keys to those files and point
+the repository files that the service wrote at them. Upgrades
 come with the system's own updates, or from the agent once automatic updates
 are on; see [Updates of htc-zygote](#updates-of-htc-zygote). A service without a repository offers
 the packages to download, with their SHA-256 sums; to upgrade, install the

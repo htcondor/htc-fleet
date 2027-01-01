@@ -34,6 +34,7 @@
 | `htc-fleetd-VERSION-OS-ARCH.tar.gz` | One program, with the web interface, `htc-zygote` for hosts, the Mac package and the MSI inside |
 | `htc-fleetd` RPM and deb | The same, with `htc-zygote` for hosts, the Mac package and the MSI in `/usr/share/htc-fleet/zygote` |
 | `htc-zygote` RPM and deb | For hosts that a package manager looks after; the RPMs are signed |
+| `htc-zygote-repository-VERSION.tar` | The signed indexes of the apt and dnf repositories of those packages, which `htc-fleetd` serves |
 | `NAME-VERSION.json` | A signed release for a fleet's configuration repository, for each variant in [`linux/release/variants`](../linux/release/variants): `chtc-spark` and `chtc-spark-vpn` for Linux; `chtc-wsl`, `chtc-wsl-vpn` and `chtc-wsl-nogpu` for Windows PCs; `chtc-mac` for Macs with `htc-mac-VERSION.pkg` |
 | `htc-mac-VERSION.pkg` | For arm64 Macs: `htc-zygote`, `htc-mac`, HTCondor and the HTC Fleet app, signed and notarized; with its checksum |
 | `htc-mac-VERSION-arm64-unsigned.pkg` | The same, not signed, in place of it until signing is set up |
@@ -58,24 +59,41 @@ The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
 `RELEASE_SIGNING_KEY`, and the signing subkey of
 `keys/htc-fleet-packages.asc`, as `PACKAGE_SIGNING_KEY` (an armored export of
 the secret subkey) and `PACKAGE_SIGNING_PASSPHRASE`. Its primary key is held
-outside GitHub. The environment admits only `v*` tags and has no reviewer:
-each job in it needs the job `approve`, in `release-approval`, which has the
-required reviewer and also admits only `v*` tags. The job that signs checks out no code. It installs `rpm` if the runner
-lacks it, and runs `rpmsign`, with `gpg` in a temporary `GNUPGHOME`, and
-`htc-release`. The job names the signing subkey's fingerprint, and checks the
+outside GitHub. The environment admits only `v*` tags and has a required
+reviewer. Each job in it also needs the job `approve`, in `release-approval`,
+which has the same required reviewer and also admits only `v*` tags. The job
+that signs checks out no code. It installs `rpm`, `createrepo-c` and
+`apt-utils` if the runner lacks them, and runs `rpmsign`, with `gpg` in a
+temporary `GNUPGHOME`, and `htc-release`. The job names the signing subkey's fingerprint, and checks the
 secret and the signatures against it.
 
-The rehearsal signs the RPMs with a key made on the spot, and builds
-`htc-fleetd` with it in place of `keys/htc-fleet-packages*.asc`.
+After the RPMs, the job writes the indexes of the packages with
+`repo-index.sh` (from `.github/scripts`, passed on by `build`):
+`createrepo_c` writes `rpm/repodata`, and `apt-ftparchive` writes
+`deb/Packages`, `Packages.gz` and `Release`. It signs `repomd.xml` and
+`Release` with the same subkey, as `repomd.xml.asc`, `Release.gpg` and
+`InRelease`, checks each signature with `gpgv`, and puts them in
+`htc-zygote-repository-VERSION.tar`. `htc-release sign-update -packages`
+names that file, with its SHA-256, in `update.json`, in a signature of its own
+beside the package list. `package` checks both against the files.
 
-`htc-fleetd` carries every `keys/htc-fleet-packages*.asc` and serves them all
-in one file, `/repo/htc-fleet-packages.asc`, which the dnf repository file
-names. To change the key, make a new primary key with a signing subkey, add
-its public key as `keys/htc-fleet-packages-N.asc` beside the others, and put
+The rehearsal signs the RPMs and the indexes with a key made on the spot, and
+builds the packages, `htc-zygote` and `htc-fleetd` with it in place of
+`keys/htc-fleet-packages*.asc`.
+
+`htc-fleetd` carries every `keys/htc-fleet-packages*.asc`, checks the indexes
+against them, and serves them all in one file,
+`/repo/htc-fleet-packages.asc`, which the commands that add the dnf
+repository copy to the machine, and the apt repository file holds. The
+`htc-zygote` package and program carry them too, and write them to the
+machine's key files. To change the key, make a new primary key with a
+signing subkey, add its public key as `keys/htc-fleet-packages-N.asc` beside the others, and put
 the subkey in `PACKAGE_SIGNING_KEY` and its fingerprint in the `sign` job of
-`.github/workflows/release.yml`. dnf on a machine imports the new key from that
-file the first time an RPM is signed with it. dnf on Rocky 9 does not import a
-new subkey of a primary key that the machine has already imported.
+`.github/workflows/release.yml`. dnf on a machine imports the new key from the
+machine's key file, once an `htc-zygote` that carries it has run there, the
+first time an RPM is signed with it. dnf on Rocky 9 does not import a
+new subkey of a primary key that the machine has already imported. apt trusts
+the keys in the machine's repository file, or in the file that it names.
 
 ### The Mac package
 

@@ -1,6 +1,6 @@
 'use client';
 
-import type { Updates } from '@/lib/api';
+import type { RepositoryTrust, Updates } from '@/lib/api';
 import { count, dateTime } from '@/lib/format';
 import { Impacts } from './Impacts';
 import { ErrorText, Notice } from './ui';
@@ -67,6 +67,39 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
           <p className="mb-2 font-medium">Machines the update went on without</p>
           <Impacts list={u.excused} prefix="excused" label="Machines the update went on without" />
         </div>
+      )}
+      <RepositoryKey trust={u.repository} />
+    </div>
+  );
+}
+
+const trustLists: { key: 'recent' | 'silent' | 'unknown' | 'older'; title: string }[] = [
+  { key: 'recent', title: 'Trust the service, reported in the last 11 minutes' },
+  { key: 'silent', title: 'Trust the service, not heard from in the last 11 minutes' },
+  { key: 'unknown', title: 'Cannot tell which keys they trust' },
+  { key: 'older', title: 'Packages of htc-zygote that do not say which keys they trust' },
+];
+
+// RepositoryKey says how many machines still trust the service's own key for
+// its apt and dnf repository.
+function RepositoryKey({ trust: r }: { trust: RepositoryTrust }) {
+  return (
+    <div className="space-y-3">
+      <p className="font-medium">The service&apos;s repository key</p>
+      <p>
+        {r.signs ? 'The service signs the package indexes with its own key too.' : 'The service does not sign the package indexes with its own key.'}{' '}
+        {r.service_key === 0
+          ? 'No machine reports that it trusts that key or takes keys from the service.'
+          : `${count(r.service_key, 'machine')} still ${r.service_key === 1 ? 'trusts it or takes keys from the service' : 'trust it or take keys from the service'}.`}
+      </p>
+      {trustLists.map(
+        ({ key, title }) =>
+          r[key].length > 0 && (
+            <div key={key}>
+              <p className="mb-2">{title}</p>
+              <Impacts list={r[key]} prefix={`trust-${key}`} label={title} />
+            </div>
+          ),
       )}
     </div>
   );

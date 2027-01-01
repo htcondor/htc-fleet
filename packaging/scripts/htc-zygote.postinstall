@@ -1,5 +1,57 @@
 #!/bin/sh
 set -e
+
+# Repository files that htc-fleetd wrote trust the release package keys that
+# this package holds, and no other key, from files that no package owns.
+# Files that it did not write are left as they are. Nothing here fails the
+# installation. htc-zygote does the same when it runs.
+keys=/usr/share/htc-zygote/htc-fleet-packages.asc
+aptkeys=/etc/apt/keyrings/htc-fleet.asc
+rpmkeys=/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet
+put_keys() {
+	install -d -m 0755 "$(dirname "$1")" && cp "$keys" "$1.new" && chmod 644 "$1.new" && mv "$1.new" "$1"
+}
+migrate_repositories() {
+	[ -s "$keys" ] || return 0
+	f=/etc/apt/sources.list.d/htc-fleet.sources
+	if [ -f "$f" ] && head -n 1 "$f" | grep -q '^# htc-zygote from ' && grep -q '^URIs: .*/repo/deb/$' "$f"; then
+		if grep -qx 'Signed-By:' "$f"; then
+			put_keys "$aptkeys" &&
+				awk -v keys="$aptkeys" '
+					$0 == "Signed-By:" { print "Signed-By: " keys; skip = 1; next }
+					skip && /^ / { next }
+					{ skip = 0; print }' "$f" > "$f.new" &&
+				chmod 644 "$f.new" && mv "$f.new" "$f"
+		elif grep -qx "Signed-By: $aptkeys" "$f"; then
+			put_keys "$aptkeys"
+		fi
+	fi
+	f=/etc/yum.repos.d/htc-fleet.repo
+	if [ -f "$f" ] && head -n 1 "$f" | grep -qx '\[htc-fleet\]' && [ "$(grep -c '^\[' "$f")" = 1 ] &&
+		grep -q '^baseurl=.*/repo/rpm/$' "$f" &&
+		grep -Eqx "gpgkey=(file://$rpmkeys|[^ ]+/repo/htc-fleet-(repository|packages)\.asc( [^ ]+/repo/htc-fleet-(repository|packages)\.asc)*)" "$f"; then
+		put_keys "$rpmkeys" &&
+			sed -e "s|^gpgkey=.*|gpgkey=file://$rpmkeys|" -e 's/^gpgcheck=.*/gpgcheck=1/' -e 's/^repo_gpgcheck=.*/repo_gpgcheck=1/' \
+				-e '/^skip_if_unavailable=/d' -e '$a\
+skip_if_unavailable=1' "$f" > "$f.new" && chmod 644 "$f.new" && mv "$f.new" "$f"
+		# dnf's copies of the keys that the file named before.
+		rm -rf /var/cache/dnf/htc-fleet-*/pubring /var/cache/libdnf5/htc-fleet-*/pubring
+	fi
+	# The service's key in the RPM database. rpm may not change its
+	# database during this transaction, so a unit does, once it is over.
+	if command -v rpm > /dev/null 2>&1 && [ -d /run/systemd/system ]; then
+		old=$(rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n' 2> /dev/null |
+			awk -F '\t' '$2 ~ /htc-fleet repository \(/ { print $1 }')
+		if [ -n "$old" ]; then
+			# shellcheck disable=SC2086,SC2016 # one word per key; the inner script expands its own "$@"
+			systemd-run --quiet --no-block --collect --unit=htc-zygote-forget-key \
+				-p Restart=on-failure -p RestartSec=15 -p StartLimitIntervalSec=900 -p StartLimitBurst=40 \
+				/bin/sh -c 'for k in "$@"; do ! rpm -q "$k" > /dev/null 2>&1 || rpm -e "$k" || exit 1; done' sh $old
+		fi
+	fi
+}
+migrate_repositories || true
+
 [ -d /run/systemd/system ] || exit 0
 systemctl daemon-reload
 # A reload starts the new program and leaves running work alone.
