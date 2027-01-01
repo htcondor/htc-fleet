@@ -89,3 +89,35 @@ func TestMinimumVersionNeedsTheFeature(t *testing.T) {
 		t.Errorf("%v %+v", err, got)
 	}
 }
+
+// A machine held on what it was told before is sent FLEET_MINIMUM_VERSION
+// with it.
+func TestMinimumVersionWhileHeld(t *testing.T) {
+	f := newFleet(t)
+	stan := f.staff()
+	old := f.joined(stan, "old")
+	old.Features = slices.DeleteFunc(slices.Clone(release.Features), func(s string) bool { return s == release.FeatureMinimum })
+	f.report(old, api.SelfUpdateOn, "v1", "")
+	before := f.desired(old)
+	if before.Release == nil {
+		t.Fatal("no release")
+	}
+	r := testRelease("v1.3.0")
+	r.MinimumVersion = "v1.3.0"
+	f.commit(map[string]any{
+		"releases/v1.3.0.json":  r,
+		"profiles/default.json": nil,
+		"profiles/other.json":   nil,
+		"fleet.json":            nil,
+		"profiles/default.conf": "FLEET_RELEASE = r\nA = a1\n",
+		"fleet.conf":            "FLEET_DEFAULT_PROFILE = default\nFLEET_RELEASE_VERSION = v1.3.0\nFLEET_MINIMUM_VERSION = v1.3.0\n",
+	})
+	f.srv.Sync(t.Context())
+	if m := stan.machine(old.Token.HostID); m.Held != "r v1.3.0 because its htc-zygote is too old for it" {
+		t.Fatalf("held %q", m.Held)
+	}
+	d := f.desired(old)
+	if d.MinimumVersion != "v1.3.0" || d.Release == nil || d.Release.Digest() != before.Release.Digest() {
+		t.Errorf("minimum %q, release %v", d.MinimumVersion, d.Release != nil)
+	}
+}
