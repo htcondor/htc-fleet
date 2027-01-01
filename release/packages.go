@@ -9,12 +9,13 @@ import (
 )
 
 // UpdateFile is update.json: the signed update, which hosts are sent as it
-// is, and beside it the signed list of the update's packages. The list
-// is a signature of its own so that the update's payload stays one that hosts
-// of earlier versions read.
+// is, and beside it the signed list of the update's packages and the signed
+// RepositoryIndex. Each is a signature of its own so that the update's
+// payload stays one that hosts of earlier versions read.
 type UpdateFile struct {
 	Envelope
-	Packages *Envelope `json:"packages,omitempty"`
+	Packages   *Envelope `json:"packages,omitempty"`
+	Repository *Envelope `json:"repository,omitempty"`
 }
 
 // PackageList names the packages of htc-zygote that belong to an update, with
@@ -31,6 +32,7 @@ const packagesContext = "htc-zygote-packages-v1"
 
 var (
 	packageFile    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,200}\.(deb|rpm|pkg)$`)
+	repositoryFile = regexp.MustCompile(`^htc-zygote-repository-[A-Za-z0-9][A-Za-z0-9._+~-]{0,100}\.tar$`)
 	envelopeDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 

@@ -58,7 +58,9 @@ const usage = `Usage:
                                                       htc-zygote-OS-ARCH builds in DIR, and
                                                       the sums of the htc-zygote packages
                                                       and the Mac package of VERSION in
-                                                      PKGDIR
+                                                      PKGDIR, and of its repository
+                                                      indexes, htc-zygote-repository-
+                                                      VERSION.tar, if PKGDIR has them
   htc-release verify-update -pub PUBFILE FILE         check a signed update and print it
 
 A KEYFILE of "-" is read from standard input.
@@ -151,8 +153,12 @@ func run(args []string) error {
 			return err
 		}
 		var sums map[string]string
+		var repoSum string
 		if *packages != "" {
 			if sums, err = packageSums(*packages, *version); err != nil {
+				return err
+			}
+			if repoSum, err = repositorySum(*packages, *version); err != nil {
 				return err
 			}
 		}
@@ -163,6 +169,11 @@ func run(args []string) error {
 		f, err := release.SignUpdateFile(u, sums, key)
 		if err != nil {
 			return err
+		}
+		if repoSum != "" {
+			if err := f.SignRepository(release.RepositoryFile(*version), repoSum, key); err != nil {
+				return err
+			}
 		}
 		return printJSON(f)
 	case "verify-update":
@@ -182,12 +193,20 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		x, err := release.OpenRepository(f, keys)
+		if err != nil {
+			return err
+		}
 		out := struct {
 			*release.Update
-			Packages map[string]string `json:"packages,omitempty"`
+			Packages   map[string]string `json:"packages,omitempty"`
+			Repository map[string]string `json:"repository,omitempty"`
 		}{Update: u}
 		if l != nil {
 			out.Packages = l.Packages
+		}
+		if x != nil {
+			out.Repository = map[string]string{x.Name: x.SHA256}
 		}
 		return printJSON(out)
 	}
@@ -457,6 +476,27 @@ func packageSums(dir, version string) (map[string]string, error) {
 		return nil, fmt.Errorf("there is no package of htc-zygote in %s", dir)
 	}
 	return sums, nil
+}
+
+// repositorySum is the SHA-256 of the repository indexes of version in dir,
+// or "" if there are none.
+func repositorySum(dir, version string) (string, error) {
+	name := filepath.Join(dir, release.RepositoryFile(version))
+	fi, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", name)
+	}
+	data, err := os.ReadFile(name) //nolint:gosec // named on the command line
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 // newUpdate describes the builds in dir, which are named htc-zygote-OS-ARCH.
