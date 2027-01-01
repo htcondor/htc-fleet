@@ -56,6 +56,9 @@ type Program struct {
 	// api.SelfUpdatePackage, api.SelfUpdatePackageLocal if this machine turns
 	// it on, or api.SelfUpdateOff if this machine forbids it.
 	Installer *Installer
+	// RepositoryTrust, where htc-zygote is a Linux package, says which keys
+	// the package manager trusts for the service's repository.
+	RepositoryTrust func(context.Context) *api.RepositoryTrust
 
 	mode     string
 	trial    *updateTrial // what update/trial says, if that is about this program

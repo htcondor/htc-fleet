@@ -268,15 +268,17 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		isolate = []string{running, "htc-zygote", "isolate"}
 	}
 	var installer *agent.Installer
+	var repoTrust func(context.Context) *api.RepositoryTrust
 	if runtime.GOOS == "darwin" {
 		installer = agent.NewInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"))
 	} else if format := setup.PackageFormat(ctx); format != "" {
 		installer = agent.NewPackageInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"), format, func(v, log, status string) error {
 			return setup.StartUpgrade(ctx, format, v, log, status)
 		})
+		repoTrust = func(ctx context.Context) *api.RepositoryTrust { return setup.RepositoryTrust(ctx, format) }
 	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
-		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer,
+		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer, RepositoryTrust: repoTrust,
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },
 	}, IsolationCommand: isolate, DockerHanded: handed})
 	if err != nil {

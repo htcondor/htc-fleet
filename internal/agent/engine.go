@@ -184,6 +184,9 @@ type engine struct {
 	held    *held
 	holdWhy string
 	began   time.Time
+	// repoTrust is what Program.RepositoryTrust said at repoTrustAt.
+	repoTrust   *api.RepositoryTrust
+	repoTrustAt time.Time
 	// makePlan is makePlan, or what tests have in its place.
 	makePlan func(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[string]int, platform, kind string) (*plan, error)
 
@@ -587,6 +590,22 @@ func (e *engine) start(ctx context.Context, about, what string, limit time.Durat
 	}()
 }
 
+// repoTrustEvery is how often the keys that the package manager trusts are
+// read again.
+const repoTrustEvery = 15 * time.Minute
+
+// repositoryTrust is what Program.RepositoryTrust says, asked again every
+// repoTrustEvery.
+func (e *engine) repositoryTrust(ctx context.Context) *api.RepositoryTrust {
+	if e.program.RepositoryTrust == nil {
+		return nil
+	}
+	if e.repoTrustAt.IsZero() || time.Since(e.repoTrustAt) >= repoTrustEvery {
+		e.repoTrust, e.repoTrustAt = e.program.RepositoryTrust(ctx), time.Now()
+	}
+	return e.repoTrust
+}
+
 // step looks at everything once and returns how long to wait before the next
 // look if nothing else happens.
 func (e *engine) step(ctx context.Context) (time.Duration, report) {
@@ -600,7 +619,7 @@ func (e *engine) step(ctx context.Context) (time.Duration, report) {
 		Generation: s.Applied, Refused: d.refused, RolledBack: d.rolledBack, OwnerPaused: s.Paused,
 		SelfUpdate: e.selfUpdate(&s), UpdateError: e.program.err, SendsLogs: e.cfg.sendsLogs(), ReleaseFormats: release.Formats,
 		ReleaseFeatures: release.Features, InstallProblem: e.program.Notice, Updated: s.Updated,
-		PackageUpdates: e.program.Installer != nil,
+		PackageUpdates: e.program.Installer != nil, RepositoryTrust: e.repositoryTrust(ctx),
 	}
 	if e.program.err != "" {
 		r.status.UpdateDigest = e.program.about
