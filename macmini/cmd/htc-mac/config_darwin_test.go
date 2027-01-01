@@ -63,7 +63,8 @@ func shipped(t *testing.T) config {
 	}
 	const v = "/private/var/htc-mac"
 	return config{WhileLoggedIn: true, Execute: v + "/execute/execute", JobUser: "_htcjob1", GPU: true, MemoryMB: int(memory >> 20 * 5 / 8), MaxProcesses: 512, //nolint:gosec // a Mac's
-		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000, CollectorRelay: true}
+		GuardSocket: v + "/run/guard", OwnerFile: v + "/run/owner", IdleSeconds: 900, LeaveSeconds: 10, FreeDiskMB: 10000, CollectorRelay: true,
+		Semaphores: true}
 }
 
 // The package's file lets nobody's jobs run, and says the defaults.
@@ -107,6 +108,7 @@ func TestSettings(t *testing.T) {
 		"HTC_MAC_MAX_PROCESSES = 0\nHTC_MAC_IDLE_SECONDS =":                func(c *config) { c.MaxProcesses = 0 },
 		"MEMORY =\nHTC_MAC_WHILE_LOGGED_IN =":                              func(*config) {},
 		"HTC_MAC_JOBS_DISK_MB = 100 * 1024":                                func(c *config) { c.JobsDiskMB = 102400 },
+		"SEATBELT_POSIX_SEMAPHORES = False":                                func(c *config) { c.Semaphores = false },
 	} {
 		want := shipped(t)
 		change(&want)

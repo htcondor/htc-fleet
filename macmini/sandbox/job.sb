@@ -42,8 +42,9 @@
 (deny iokit-get-properties)
 (deny nvram*)
 
-; Python's multiprocessing locks. They hold a number and nothing else.
-(allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))
+; Python's multiprocessing locks. They hold a number and nothing else, but
+; each stays until the Mac starts again, and the Mac has room for only so many.
+;@sem (allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))
 
 ; Sockets that live in its own directory
 (allow system-socket (socket-domain AF_UNIX))
@@ -62,3 +63,9 @@
 
 ;@proxy (allow system-socket (socket-domain AF_INET))
 ;@proxy (allow network-outbound (remote ip (string-append "localhost:" (param "PROXY"))))
+
+; The network, outward, and the names in it
+;@net (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
+;@net (allow network-outbound (remote ip))
+;@net (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+;@net (allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf") (literal "/private/etc/services") (literal "/private/etc/protocols"))
