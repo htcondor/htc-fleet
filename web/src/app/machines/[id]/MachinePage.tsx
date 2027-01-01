@@ -110,6 +110,7 @@ function Details({ machine: m }: { machine: Machine }) {
             ['Release needs', m.min_zygote && `htc-zygote ${m.min_zygote} or later`],
             ['Updates', m.agent.text && <AgentUpdates key="updates" machine={m} />],
             ['Update error', m.agent.error],
+            ['Repository keys', m.agent.repository],
             ['Last contact', <Ago key="seen" at={m.seen_at} />],
           ]}
         />

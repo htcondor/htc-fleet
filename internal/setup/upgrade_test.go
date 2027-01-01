@@ -20,7 +20,7 @@ func TestUpgradeCommands(t *testing.T) {
 	deb := upgradeCommands(release.Deb, "1.2.3-0.rc.4")
 	want := [][]string{
 		{"/usr/bin/apt-get", "update", "-o", "Dir::Etc::SourceList=/etc/apt/sources.list.d/htc-fleet.sources", "-o", "Dir::Etc::SourceParts=-",
-			"-o", "APT::Get::List-Cleanup=0", "-o", "DPkg::Lock::Timeout=300"},
+			"-o", "APT::Get::List-Cleanup=0", "-o", "APT::Update::Error-Mode=any", "-o", "DPkg::Lock::Timeout=300"},
 		{"/usr/bin/apt-get", "install", "--yes", "--no-install-recommends", "--no-remove", "--allow-downgrades",
 			"-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 			"htc-zygote=1.2.3-0.rc.4"},
@@ -69,12 +69,14 @@ type fakeRunner struct {
 	calls  [][]string
 	env    []string
 	status []int
-	block  bool // the command runs until it is stopped
+	block  bool              // the command runs until it is stopped
+	output map[string]string // by argv[1], what it prints besides
 }
 
 func (f *fakeRunner) run(ctx context.Context, out io.Writer, env, argv []string) (int, error) {
 	f.calls, f.env = append(f.calls, argv), env
 	_, _ = fmt.Fprintln(out, "ran", argv[1])
+	_, _ = fmt.Fprint(out, f.output[argv[1]])
 	if f.block {
 		<-ctx.Done()
 		return -1, nil
@@ -139,6 +141,31 @@ func TestUpgradePackage(t *testing.T) {
 				t.Errorf("env %q", r.env)
 			}
 		})
+	}
+}
+
+// A signature of the repository that apt refuses stops the upgrade, and the
+// log's last line, which the agent reports, says so.
+func TestUpgradeRefusedSignature(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		output string
+	}{
+		{0, "W: GPG error: https://fleet.example.org/repo/deb ./ InRelease: The following signatures couldn't be verified because the public key is not available: NO_PUBKEY 96866E1EE76F9B08\nW: Some index files failed to download. They have been ignored, or old ones used instead.\n"},
+		{100, "W: OpenPGP signature verification failed: https://fleet.example.org/repo/deb ./ InRelease: Sub-process /usr/bin/sqv returned an error code (1), error message is: Missing key 68B5441D140A8EC97872993396866E1EE76F9B08, which is needed to verify signature.\nE: Some index files failed to download. They have been ignored, or old ones used instead.\n"},
+		{100, "E: The repository 'https://fleet.example.org/repo/deb ./ InRelease' is not signed.\n"},
+	} {
+		f := newHost(t, PackagedBinary)
+		f.put(aptSources, "Types: deb\n")
+		log, status := f.upgradeFiles(t)
+		r := &fakeRunner{status: []int{c.status}, output: map[string]string{"update": c.output}}
+		err := f.upgradePackage(t.Context(), release.Deb, "1.2.3-1", log, status, r.run)
+		gotLog, gotStatus := readUpgrade(t, log, status)
+		lines := strings.Split(strings.TrimSpace(gotLog), "\n")
+		if len(r.calls) != 1 || gotStatus != "100\n" || err == nil ||
+			!strings.HasPrefix(lines[len(lines)-1], "apt refused the signature of the service's repository with the keys that /etc/apt/sources.list.d/htc-fleet.sources trusts: ") {
+			t.Errorf("calls %q, status %q, log %q, err %v", r.calls, gotStatus, gotLog, err)
+		}
 	}
 }
 

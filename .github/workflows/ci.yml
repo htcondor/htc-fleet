@@ -118,9 +118,19 @@ jobs:
         run: |
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      # In a release's order: the htc-zygote packages, the update that
+      # One version throughout, though the package key below changes a file.
+      - run: echo "VERSION=$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)" >> "$GITHUB_ENV"
+      - name: Install rpm, createrepo_c and apt-ftparchive
+        run: |
+          if ! { command -v rpmsign && command -v createrepo_c && command -v apt-ftparchive; } > /dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils
+          fi
+      # In a release's order: the htc-zygote packages, carrying a test key
+      # and signed with it with their repository indexes, the update that
       # lists them, then htc-fleetd around both.
+      - run: .github/scripts/test-package-key.sh "$RUNNER_TEMP/test-gnupg"
       - run: make zygote zygote-packages
+      - run: .github/scripts/sign-test-packages.sh "$RUNNER_TEMP/test-gnupg" dist/packages "$VERSION"
       - run: make dev-update stage-web stage-zygote UPDATE_PACKAGES=dist/packages
       - run: make fleetd GOOS=linux GOARCH=amd64
       - run: GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/htc-collector-relay

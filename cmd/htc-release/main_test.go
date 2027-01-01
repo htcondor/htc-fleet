@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/mldsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -144,6 +146,44 @@ func TestPackageSums(t *testing.T) {
 	}
 }
 
+// sign-update signs the repository indexes beside the update, and
+// verify-update shows them.
+func TestSignUpdateWithRepository(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	must(t, "keygen", key)
+	builds, pkgs := filepath.Join(dir, "builds"), filepath.Join(dir, "packages")
+	for _, d := range []string{builds, pkgs} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(builds, "htc-zygote-linux-amd64"), "build")
+	write(t, filepath.Join(pkgs, "htc-zygote_1.2.3-1_amd64.deb"), "deb")
+	signed := write(t, filepath.Join(dir, "update.json"), must(t, "sign-update", "-key", key, "-version", "v1.2.3", "-epoch", "0", "-packages", pkgs, builds))
+	var out struct {
+		Packages   map[string]string `json:"packages"`
+		Repository map[string]string `json:"repository"`
+	}
+	if err := json.Unmarshal([]byte(must(t, "verify-update", "-pub", key+".pub", signed)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Packages) != 1 || out.Repository != nil {
+		t.Errorf("without indexes: %+v", out)
+	}
+	write(t, filepath.Join(pkgs, "htc-zygote-repository-v1.2.3.tar"), "indexes")
+	write(t, filepath.Join(pkgs, "htc-zygote-repository-v1.2.2.tar"), "older")
+	signed = write(t, filepath.Join(dir, "update.json"), must(t, "sign-update", "-key", key, "-version", "v1.2.3", "-epoch", "0", "-packages", pkgs, builds))
+	out.Packages, out.Repository = nil, nil
+	if err := json.Unmarshal([]byte(must(t, "verify-update", "-pub", key+".pub", signed)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Packages) != 1 || len(out.Repository) != 1 ||
+		out.Repository["htc-zygote-repository-v1.2.3.tar"] != sha256Hex("indexes") {
+		t.Errorf("with indexes: %+v", out)
+	}
+}
+
 // A release's min_zygote is checked against what the release uses, and
 // signed beside the release.
 func TestMinZygote(t *testing.T) {
@@ -264,4 +304,9 @@ func TestLinuxReleasesDeclareTheirMinimum(t *testing.T) {
 			t.Errorf("%s: %v", r.Name, err)
 		}
 	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }

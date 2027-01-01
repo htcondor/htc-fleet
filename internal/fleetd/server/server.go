@@ -54,10 +54,8 @@ type Options struct {
 	// queryPool the pool check's queries, in tests.
 	advertise sendAds
 	queryPool queryPool
-	// tools replace the programs that write the repository's indexes,
-	// releasePackageKeys the keys that sign RPMs of releases, and
-	// repoKeyBits the size of a new repository key, in tests.
-	tools              *repoTools
+	// releasePackageKeys replaces the keys that sign packages of releases,
+	// and repoKeyBits the size of a new repository key, in tests.
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
 	// mac and windows replace the Mac package, and the MSI and the setup
@@ -131,9 +129,7 @@ type Server struct {
 	queryPool  queryPool        // if not nil, replaces the pool check's queries
 	notify     *notify.Notifier // nil if staff are not told
 
-	pkgRepo            atomic.Pointer[repository] // nil if there is none
-	repoWaiting        *repoBuilder               // if another process holds the repository
-	tools              *repoTools
+	pkgRepo            repoState
 	releasePackageKeys []keys.PackageKey
 	repoKeyBits        int
 
@@ -229,7 +225,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		sendAds:   opts.advertise,
 		queryPool: opts.queryPool,
 
-		tools: opts.tools, releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
+		releasePackageKeys: opts.releasePackageKeys, repoKeyBits: opts.repoKeyBits,
 		prompt:   make(chan struct{}, 1),
 		stopping: make(chan struct{}),
 
@@ -398,7 +394,7 @@ func (s *Server) Close() error {
 	if s.journal != nil {
 		err = s.journal.close()
 	}
-	return errors.Join(err, s.closeRepository(), s.store.Close())
+	return errors.Join(err, s.store.Close())
 }
 
 // shutdownTime is how long requests in progress have to finish.
@@ -435,7 +431,6 @@ func (s *Server) Run(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.follow(background) })
 	wg.Go(func() { s.followUpdates(background) })
-	wg.Go(func() { s.waitForRepository(background) })
 	wg.Go(func() { s.prune(background) })
 	wg.Go(func() { s.journal.follow(background) })
 	if readers != nil {

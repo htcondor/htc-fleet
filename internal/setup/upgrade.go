@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -57,6 +58,21 @@ func (h *host) packageFormat(ctx context.Context) string {
 	return format
 }
 
+// OwnerFormat is the kind of package, release.Deb or release.RPM, that owns
+// this program, whether systemd runs or not, or "" if no package manager says
+// that it does.
+func OwnerFormat(ctx context.Context) string {
+	h := machine
+	if h.mac {
+		return ""
+	}
+	self, err := h.self()
+	if err != nil || self != PackagedBinary {
+		return ""
+	}
+	return h.format(ctx, self)
+}
+
 // packageFormatOf asks dpkg and rpm whether a file is theirs.
 func packageFormatOf(ctx context.Context, path string) string {
 	for format, query := range map[string][]string{release.Deb: {"dpkg-query", "--search", path}, release.RPM: {"rpm", "--query", "--file", path}} {
@@ -93,15 +109,15 @@ func checkUpgrade(format, version string) error {
 }
 
 // upgradeCommands are what UpgradePackage runs. apt reads the lists of the
-// service's repository again, and no other's, then installs that one version,
-// what it strictly needs and nothing else, keeping changed configuration
-// files. dnf uses the service's repository alone.
+// service's repository again, and no other's, failing if it cannot, then
+// installs that one version, what it strictly needs and nothing else, keeping
+// changed configuration files. dnf uses the service's repository alone.
 func upgradeCommands(format, version string) [][]string {
 	switch format {
 	case release.Deb:
 		return [][]string{
 			{aptGet, "update", "-o", "Dir::Etc::SourceList=" + aptSources, "-o", "Dir::Etc::SourceParts=-",
-				"-o", "APT::Get::List-Cleanup=0", "-o", "DPkg::Lock::Timeout=300"},
+				"-o", "APT::Get::List-Cleanup=0", "-o", "APT::Update::Error-Mode=any", "-o", "DPkg::Lock::Timeout=300"},
 			{aptGet, "install", "--yes", "--no-install-recommends", "--no-remove", "--allow-downgrades",
 				"-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 				"htc-zygote=" + version},
@@ -180,17 +196,34 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 	ctx, cancel := context.WithTimeout(ctx, UpgradeLimit)
 	defer cancel()
 	for _, argv := range upgradeCommands(format, version) {
-		code, err := run(ctx, out, upgradeEnv, argv)
+		var said bytes.Buffer
+		code, err := run(ctx, io.MultiWriter(out, &said), upgradeEnv, argv)
 		switch {
 		case ctx.Err() != nil:
 			return timedOut, fmt.Sprintf("%s took more than %s", filepath.Base(argv[0]), UpgradeLimit)
 		case err != nil:
 			return 1, fmt.Sprintf("could not run %s: %v", argv[0], err)
+		case format == release.Deb && aptSignatureRefused(said.String()) != "":
+			return max(code, 100), "apt refused the signature of the service's repository with the keys that " + aptSources +
+				" trusts: " + aptSignatureRefused(said.String())
 		case code != 0:
 			return code, ""
 		}
 	}
 	return 0, ""
+}
+
+// aptSignatureRefused returns the line in which apt-get update says that a
+// signature of the repository does not check, or "".
+func aptSignatureRefused(out string) string {
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "W: GPG error:") || strings.HasPrefix(line, "W: OpenPGP signature verification failed:") ||
+			strings.HasPrefix(line, "E: The repository ") && strings.HasSuffix(line, " is not signed.") {
+			return strings.TrimSpace(line[2:])
+		}
+	}
+	return ""
 }
 
 // runPackageManager runs a command. Past the deadline it is asked to stop,

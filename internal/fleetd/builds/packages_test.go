@@ -180,6 +180,16 @@ func TestPackages(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "htc-zygote_1.9.0-1_amd64.deb is not offered: it is not of version 2.0.0-0.rc1") || len(all) != 4 {
 		t.Errorf("%d packages, %v", len(all), err)
 	}
+	// A repository's index may name it.
+	if p, err := s.RepositoryPackage("htc-zygote_1.9.0-1_amd64.deb"); err != nil || p == nil || p.Format != Deb || p.Version != "1.9.0-1" ||
+		p.SHA256 != sum("pkg htc-zygote_1.9.0-1_amd64.deb") {
+		t.Errorf("%+v %v", p, err)
+	}
+	for _, name := range []string{"README", "htc-zygote_1.8.0-1_amd64.deb", "../htc-zygote_1.9.0-1_amd64.deb"} {
+		if p, err := s.RepositoryPackage(name); p != nil || err != nil {
+			t.Errorf("%s: %+v %v", name, p, err)
+		}
+	}
 }
 
 // A symbolic link is refused, also to a package that would be offered, and so

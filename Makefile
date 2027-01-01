@@ -137,6 +137,7 @@ define package
 		cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/)
 	$(if $(and $(filter htc-fleetd,$(PKG_NAMES)),$(strip $(INSTALLERS))),install -m 644 $(INSTALLERS) $(PKG_STAGE)/share/packages/)
 	cat keys/ci.pub keys/offline.pub > $(PKG_STAGE)/release-keys
+	cat keys/htc-fleet-packages*.asc > $(PKG_STAGE)/htc-fleet-packages.asc
 	$(HOSTGO) $(GO) run ./cmd/htc-zygote package-files $(PKG_STAGE)/units
 	set -e; set -- $$(packaging/version.sh "$(VERSION)"); \
 	for name in $(PKG_NAMES); do \
@@ -160,7 +161,8 @@ zygote-packages:
 	done
 
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
-# machines, the Mac package of $(VERSION) if it is in $(PKG_DIR), and
+# machines, with their repository indexes and the Mac package of $(VERSION) if
+# they are in $(PKG_DIR), and
 # $(MAC_PACKAGE), $(WINDOWS_PACKAGE) and $(WINDOWS_SETUP). Run it after
 # "make zygote-packages".
 stage-packages: check-installers
@@ -173,6 +175,7 @@ stage-packages: check-installers
 		done; \
 	done
 	if [ -f $(PKG_DIR)/htc-mac-$(VERSION).pkg ]; then cp $(PKG_DIR)/htc-mac-$(VERSION).pkg $(ZYGOTE_DIR)/packages/; fi
+	if [ -f $(PKG_DIR)/htc-zygote-repository-$(VERSION).tar ]; then cp $(PKG_DIR)/htc-zygote-repository-$(VERSION).tar $(ZYGOTE_DIR)/packages/; fi
 	$(if $(strip $(INSTALLERS)),cp $(INSTALLERS) $(ZYGOTE_DIR)/packages/)
 
 # The installer package for arm64 Macs, unsigned unless the settings that

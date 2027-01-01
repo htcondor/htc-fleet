@@ -152,6 +152,9 @@ export interface Agent {
   // package says that the machine installs packages itself where it is let:
   // a Mac, or a Linux machine whose htc-zygote is a package.
   package?: boolean;
+  // repository says which keys the package manager trusts for the service's
+  // repository, where htc-zygote is a Linux package.
+  repository?: string;
 }
 
 export interface MachineSummary {
@@ -747,6 +750,20 @@ export interface Updates {
   // Machines that could not install it when staff resumed it. They are
   // offered it again only through Update now, and do not stop it again.
   excused: Impact[];
+  repository: RepositoryTrust;
+}
+
+// Which Linux packages still trust the service's repository key. signs is
+// whether the service signs the indexes with it too; recent reported within
+// the last 11 minutes and silent before; unknown cannot tell, and older run a
+// version that does not say.
+export interface RepositoryTrust {
+  signs: boolean;
+  service_key: number;
+  recent: Impact[];
+  silent: Impact[];
+  unknown: Impact[];
+  older: Impact[];
 }
 
 // A team, as its viewer sees it. Others see only visible teams; a team's

@@ -23,7 +23,9 @@ import (
 	"github.com/htcondor/htc-fleet/internal/fleetd/demo"
 	"github.com/htcondor/htc-fleet/internal/fleetd/fleetrepo"
 	"github.com/htcondor/htc-fleet/internal/fleetd/mint"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
 	"github.com/htcondor/htc-fleet/internal/fleetd/server"
+	"github.com/htcondor/htc-fleet/keys"
 	"github.com/htcondor/htc-fleet/version"
 )
 
@@ -378,6 +380,9 @@ func checkBuilds(cfg *config.Config) error {
 	} else if len(pkgs) == 0 {
 		fmt.Println("there are no packages of htc-zygote to offer")
 	}
+	if len(pkgs) > 0 {
+		checkRepository(cfg, set)
+	}
 	if m := builds.Mac(); m != nil {
 		checkInstaller(set, "Mac package", m.Name, m.SHA256)
 	}
@@ -388,6 +393,57 @@ func checkBuilds(cfg *config.Config) error {
 		}
 	}
 	return nil
+}
+
+// checkRepository says whether the release's indexes of the apt and dnf
+// repositories check, and whether the service signs them too.
+func checkRepository(cfg *config.Config, set *builds.Set) {
+	if cfg.SignPackageIndexes {
+		fmt.Println("the service signs the package indexes with its own key too (FLEETD_SIGN_PACKAGE_INDEXES)")
+	} else {
+		fmt.Println("the service does not sign the package indexes (FLEETD_SIGN_PACKAGE_INDEXES)")
+	}
+	p, err := set.RepositoryIndex(cfg.Keys())
+	if p == nil && err == nil {
+		fmt.Println("the update names no repository indexes: the service serves those of the last release that named some, if their packages are beside the builds")
+		return
+	}
+	if p == nil {
+		fmt.Printf("no repository of htc-zygote is offered: %v\n", err)
+		return
+	}
+	f, err := p.Open()
+	if err != nil {
+		fmt.Printf("no repository of htc-zygote is offered: %v\n", err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	ring, err := pkgrepo.ReleaseKeyring(keys.PackageKeys())
+	if err != nil {
+		fmt.Printf("no repository of htc-zygote is offered: %v\n", err)
+		return
+	}
+	x, err := pkgrepo.ReadIndex(f, ring)
+	if err != nil {
+		fmt.Printf("repository indexes %s: %v\n", p.Name, err)
+	}
+	for _, format := range []string{builds.Deb, builds.RPM} {
+		if !x.Has(format) {
+			fmt.Printf("no %s repository is offered\n", format)
+			continue
+		}
+		ok := true
+		for _, name := range x.Listed(format) {
+			if pkg, err := set.RepositoryPackage(name); err != nil || pkg == nil || pkg.SHA256 != x.Lists(format, name) {
+				fmt.Printf("no %s repository is offered: its index lists %s, which is not beside the builds with that SHA-256\n", format, name)
+				ok = false
+				break
+			}
+		}
+		if ok {
+			fmt.Printf("%s repository  %s  %s\n", format, p.Name, p.SHA256)
+		}
+	}
 }
 
 // checkInstaller says whether the Mac package, the MSI or the setup program

@@ -1,21 +1,19 @@
 #!/usr/bin/env bash
 # Start an image of htc-fleetd in demo mode and install htc-zygote from its
-# repository with dnf and with apt, which check the repository's signatures;
-# then check that both refuse a copy of the repository whose index was
-# changed.
+# repository with dnf and with apt, which check the repository's signatures
+# and the RPMs' with the release's package keys; then check that both refuse
+# a copy of the repository whose index was changed, and that a machine set up
+# with the service's own key still takes the repository, which the demo signs
+# with that key too.
 #
-#   repo-tests.sh IMAGE PUBFILE [signed]
+#   repo-tests.sh IMAGE PUBFILE
 #     PUBFILE   the release key that signed bin/update.json
-#     signed    the RPMs are signed by the key that the image's htc-fleetd
-#               carries, and dnf must check them; otherwise they are not
 #
 # The packages are those in bin/zygote/packages, for this machine's
-# architecture.
+# architecture, signed by the key that the image's htc-fleetd carries.
 set -euo pipefail
 image=$1
 pub=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-gpgcheck=0
-if [ "${3:-}" = signed ]; then gpgcheck=1; fi
 case $(uname -m) in
 x86_64) arch=amd64 rpmarch=x86_64 ;;
 aarch64 | arm64) arch=arm64 rpmarch=aarch64 ;;
@@ -50,25 +48,30 @@ wait='i=0; until curl -fsS -o /dev/null '$url'/healthz; do i=$((i+1)); [ $i -lt 
 # dnf leaves a mirror that sends under 100 kB/s for 15 s, and takes the fastest.
 dnfconf="printf '%s\\n' fastestmirror=True minrate=100k timeout=15 >> /etc/dnf/dnf.conf"
 for dnfimage in fedora:latest rockylinux/rockylinux:9; do
-echo "== dnf on $dnfimage, htc-zygote $version, gpgcheck=$gpgcheck"
+echo "== dnf on $dnfimage, htc-zygote $version"
 # shellcheck disable=SC2016 # expanded in the container
 docker run --rm --network "$net" "docker.io/$dnfimage" sh -euc "
 $wait
 $dnfconf
+# As the Add a machine page has it.
+curl -fsSL --create-dirs -o /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet $url/repo/htc-fleet-packages.asc
 curl -fsSo /etc/yum.repos.d/htc-fleet.repo $url/repo/htc-fleet.repo
 cat /etc/yum.repos.d/htc-fleet.repo
 grep -qx repo_gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo
-grep -qx gpgcheck=$gpgcheck /etc/yum.repos.d/htc-fleet.repo
+grep -qx gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo
+grep -qx skip_if_unavailable=1 /etc/yum.repos.d/htc-fleet.repo
+grep -qx gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet /etc/yum.repos.d/htc-fleet.repo
 dnf install -y -q htc-zygote-$version > /dev/null
 rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
-# With gpgcheck, dnf checked the package's signature with the release key
-# that the service serves; without, the package has none.
+# dnf checked the package's signature with the release key that the service
+# serves.
 rpm -q --qf '%{SIGPGP:pgpsig}%{RSAHEADER:pgpsig}\\n' htc-zygote | tee /tmp/sig
-if [ $gpgcheck = 1 ]; then grep -q 'Key ID' /tmp/sig; else grep -qx '(none)(none)' /tmp/sig; fi
+grep -q 'Key ID' /tmp/sig
 # What the agent has systemd run to install an update itself, here on the
 # package removed.
 cp /usr/sbin/htc-zygote /tmp/htc-zygote
 rpm -e htc-zygote
+test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet
 /tmp/htc-zygote upgrade-package rpm $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
 cat /tmp/upgrade.log
 test \"\$(cat /tmp/upgrade.status)\" = 0
@@ -81,7 +84,7 @@ for copy in good bad; do
 	curl -fsSo repodata/repomd.xml $url/repo/rpm/repodata/repomd.xml
 	curl -fsSo repodata/repomd.xml.asc $url/repo/rpm/repodata/repomd.xml.asc
 	for f in \$(grep -o 'href=\"repodata/[^\"]*\"' repodata/repomd.xml | cut -d'\"' -f2); do curl -fsSo \$f $url/repo/rpm/\$f; done
-	printf '[%s]\nname=%s\nbaseurl=file:///srv/%s\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' \$copy \$copy \$copy $url/repo/htc-fleet-repository.asc \
+	printf '[%s]\nname=%s\nbaseurl=file:///srv/%s\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' \$copy \$copy \$copy file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet \
 		> /etc/yum.repos.d/\$copy.repo
 done
 sed -i 's|</repomd>|<!-- changed --></repomd>|' /srv/bad/repodata/repomd.xml
@@ -93,6 +96,22 @@ fi
 cat /tmp/bad.out
 grep -qi 'signature' /tmp/bad.out
 echo 'dnf refused the changed repomd.xml'
+"
+done
+
+# A repository file that htc-fleetd wrote before, naming the file of the
+# service's key, which holds the release keys too.
+for dnfimage in fedora:latest rockylinux/rockylinux:9; do
+echo "== dnf on $dnfimage, with the earlier repository file"
+# shellcheck disable=SC2016 # expanded in the container
+docker run --rm --network "$net" "docker.io/$dnfimage" sh -euc "
+$wait
+$dnfconf
+printf '[htc-fleet]\nname=old\nbaseurl=%s\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' $url/repo/rpm/ $url/repo/htc-fleet-repository.asc \
+	> /etc/yum.repos.d/htc-fleet.repo
+dnf -y -q --setopt=skip_if_unavailable=0 makecache --disablerepo='*' --enablerepo=htc-fleet
+dnf install -y -q htc-zygote-$version > /dev/null
+rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
 "
 done
 
@@ -109,10 +128,13 @@ cat /etc/apt/sources.list.d/htc-fleet.sources
 apt-get update -qq
 apt-get install -y -qq htc-zygote=$version > /dev/null
 test \"\$(dpkg-query -W -f '\${Version}' htc-zygote)\" = $version
+# The package moved the file onto a file of keys that it does not own.
+grep -qx 'Signed-By: /etc/apt/keyrings/htc-fleet.asc' /etc/apt/sources.list.d/htc-fleet.sources
 # What the agent has systemd run to install an update itself, here on the
 # package removed.
 cp /usr/sbin/htc-zygote /tmp/htc-zygote
 dpkg -r htc-zygote > /dev/null
+test -s /etc/apt/keyrings/htc-fleet.asc
 /tmp/htc-zygote upgrade-package deb $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
 cat /tmp/upgrade.log
 test \"\$(cat /tmp/upgrade.status)\" = 0
@@ -138,6 +160,11 @@ check() {
 	apt-get update > /tmp/\$1.out 2>&1 && ! grep -q '^[EW]:' /tmp/\$1.out
 }
 check good || { cat /tmp/good.out; echo 'apt refused the copy as it is'; exit 1; }
+# Signed-By the service's own key, as htc-fleetd set machines up before.
+curl -fsS $url/repo/htc-fleet-repository.asc | sed '/^-----END PGP PUBLIC KEY BLOCK-----/q' > /tmp/service.asc
+sed 's|^URIs: .*|URIs: file:/srv/good/|; /^Signed-By:/,\$d' /tmp/aside/htc-fleet.sources > /tmp/copies/service.sources
+echo 'Signed-By: /tmp/service.asc' >> /tmp/copies/service.sources
+check service || { cat /tmp/service.out; echo 'apt refused the indexes with the service key'; exit 1; }
 for copy in bad-inrelease bad-packages; do
 	if check \$copy; then cat /tmp/\$copy.out; echo \"apt took \$copy\"; exit 1; fi
 	cat /tmp/\$copy.out

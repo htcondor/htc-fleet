@@ -38,6 +38,8 @@ var (
 		"Where the database is if FLEETD_DATA_DIR is not set. HTCondor's default is not used.")
 	knobZygoteDir = condorconfig.DefineString("FLEETD_ZYGOTE_DIR", "", condorconfig.Startup,
 		"Builds of htc-zygote to offer.")
+	knobSignPackageIndexes = condorconfig.DefineBool("FLEETD_SIGN_PACKAGE_INDEXES", true, condorconfig.Startup,
+		"Sign the indexes of the apt and dnf repository of htc-zygote with the service's own key too, beside the release key.")
 
 	knobIssuer = condorconfig.DefineString("FLEETD_OAUTH2_ISSUER", "", condorconfig.Startup,
 		"The identity provider. Required.")
@@ -178,6 +180,7 @@ var knobs = []knob{
 	knobLogsKeep, knobLogsMachineMB, knobLogsTotalMB,
 	knobActivityKeep, knobActivityMachineMB,
 	knobPublicLeaderboard,
+	knobSignPackageIndexes,
 	knobMCP, knobMCPClientDomains, knobMCPAppIdle, knobMCPAppLifetime,
 	knobSlackWebhookFile,
 }

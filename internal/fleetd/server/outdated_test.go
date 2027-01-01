@@ -58,7 +58,7 @@ func TestOutdatedZygote(t *testing.T) {
 
 	apt := "sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources " + f.url + "/repo/htc-fleet.sources && " +
 		"sudo apt-get update && sudo apt-get install --only-upgrade htc-zygote"
-	dnf := "sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo " + f.url + "/repo/htc-fleet.repo && sudo dnf upgrade --refresh htc-zygote"
+	dnf := "sudo curl -fsSL --create-dirs -o /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet " + f.url + "/repo/htc-fleet-packages.asc && sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo " + f.url + "/repo/htc-fleet.repo && sudo dnf upgrade --refresh htc-zygote"
 	tooOld := func(at string) string {
 		return "Its htc-zygote (" + at + ") is older than r 2 needs (v0.1.0-rc.19). "
 	}

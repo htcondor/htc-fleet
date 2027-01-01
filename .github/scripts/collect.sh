@@ -13,7 +13,7 @@ for dir in dist/single/*/; do
 	cp "$dir/htc-fleetd" LICENSE packaging/htc-fleetd.service packaging/htc-fleetd.conf "$stage/"
 	tar -C "$(dirname "$stage")" --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 done
-cp dist/packages/*.rpm dist/packages/*.deb "$out/"
+cp dist/packages/*.rpm dist/packages/*.deb "dist/packages/htc-zygote-repository-$VERSION.tar" "$out/"
 for file in signed/releases/*.json; do
 	cp "$file" "$out/$(basename "$file" .json)-$VERSION.json"
 done

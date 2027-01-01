@@ -59,9 +59,34 @@ jobs:
         run: |
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # A rehearsal's packages and htc-zygote carry the throwaway key that
+      # rehearse-sign signs them with, in place of keys/htc-fleet-packages*.asc.
+      - name: Make the rehearsal's package key
+        if: github.event_name != 'release'
+        run: |
+          set -euo pipefail
+          export GNUPGHOME=$RUNNER_TEMP/rehearsal-gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --passphrase '' --quick-gen-key 'htc-fleet rehearsal' rsa3072 sign never
+          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          rm keys/htc-fleet-packages*.asc
+          gpg --batch --armor --export "$fpr" > keys/htc-fleet-packages.asc
+          mkdir "$RUNNER_TEMP/rehearsal-key"
+          gpg --batch --armor --export-secret-keys "$fpr" > "$RUNNER_TEMP/rehearsal-key/secret.asc"
+          gpgconf --kill gpg-agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'release'
+        with:
+          name: rehearsal-package-key
+          path: ${{ runner.temp }}/rehearsal-key
+          if-no-files-found: error
+          retention-days: 1
       - run: make zygote tools zygote-packages VERSION="$VERSION"
         env:
           VERSION: ${{ steps.version.outputs.version }}
+      # The jobs that sign check out nothing: they take the script that
+      # writes the repository indexes from here.
+      - run: install -m 755 .github/scripts/repo-index.sh bin/tools/repo-index.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zygote
@@ -81,6 +106,7 @@ jobs:
           path: |
             bin/tools/htc-release
             bin/tools/htc-ep-release
+            bin/tools/repo-index.sh
           if-no-files-found: error
           retention-days: 30
 
@@ -207,9 +233,11 @@ jobs:
     steps:
       - run: echo "Signing approved."
 
-  # It checks out nothing. It installs rpm if the runner lacks it, and runs
-  # gpg, rpmsign and htc-release. The environment holds the keys. The RPMs are signed first, so that the update lists the
-  # signed ones. It waits for mac-sign, so that the update lists the signed
+  # It checks out nothing. It installs rpm, createrepo_c and apt-ftparchive if
+  # the runner lacks them, and runs gpg, rpmsign, repo-index.sh and
+  # htc-release. The environment holds the keys. The RPMs are signed first,
+  # then the repository indexes of the packages, so that the update lists the
+  # signed ones and names the indexes. It waits for mac-sign, so that the update lists the signed
   # Mac package too; without one it lists the Linux packages alone.
   sign:
     name: Sign
@@ -226,12 +254,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: in
-      - name: Install rpm
-        run: command -v rpmsign > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q rpm; }
-      - name: Sign the RPMs
+      - name: Install rpm, createrepo_c and apt-ftparchive
+        run: |
+          if ! { command -v rpmsign && command -v createrepo_c && command -v apt-ftparchive; } > /dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils
+          fi
+      - name: Sign the RPMs and the repository indexes
         env:
           PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
           PACKAGE_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
+          VERSION: ${{ needs.build.outputs.version }}
           # The signing subkey of the newest keys/htc-fleet-packages*.asc.
           SUBKEY: F0290153591075533D41557A7CBF182F28345523
         run: |
@@ -240,6 +272,7 @@ jobs:
           mkdir -m 700 "$GNUPGHOME"
           printf '%s\n' "$PACKAGE_SIGNING_KEY" | gpg --batch --quiet --import
           printf '%s' "$PACKAGE_SIGNING_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          unset PACKAGE_SIGNING_KEY PACKAGE_SIGNING_PASSPHRASE
           # The secret holds that subkey, able to sign.
           gpg --batch --with-colons --list-secret-keys > "$RUNNER_TEMP/secret-keys"
           awk -F: -v want="$SUBKEY" '
@@ -267,6 +300,8 @@ jobs:
             rpm -qp --qf '%{RSAHEADER:pgpsig}\n' "$f" | grep -q ", Key ID $keyid\$" ||
               { echo "::error::$f is not signed by $SUBKEY"; exit 1; }
           done
+          bash in/htc-release/repo-index.sh signed/packages "$VERSION" "$SUBKEY!" \
+            --pinentry-mode loopback --passphrase-file "$GNUPGHOME/passphrase"
           gpgconf --kill gpg-agent
           rm -rf "$GNUPGHOME"
       - name: Add the Mac package
@@ -311,14 +346,20 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: in
-      - name: Install rpm
-        run: command -v rpmsign > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q rpm; }
-      - name: Sign the RPMs
+      - name: Install rpm, createrepo_c and apt-ftparchive
+        run: |
+          if ! { command -v rpmsign && command -v createrepo_c && command -v apt-ftparchive; } > /dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils
+          fi
+      - name: Sign the RPMs and the repository indexes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           export GNUPGHOME=$RUNNER_TEMP/gnupg
           mkdir -m 700 "$GNUPGHOME"
-          gpg --batch --quiet --passphrase '' --quick-gen-key 'htc-fleet rehearsal' rsa3072 sign never
+          # The key that the build job made, and the packages carry.
+          gpg --batch --quiet --import in/rehearsal-package-key/secret.asc
           fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
           mkdir -p signed/packages
           cp in/zygote-packages/* signed/packages/
@@ -329,6 +370,7 @@ jobs:
           rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
           rpms=(signed/packages/*.rpm)
           [ "$(grep -c ': digests signatures OK$' "$RUNNER_TEMP/checksig")" = "${#rpms[@]}" ]
+          bash in/htc-release/repo-index.sh signed/packages "$VERSION" "$fpr"
           gpgconf --kill gpg-agent
       - name: Sign
         env:
@@ -935,9 +977,13 @@ jobs:
           for file in signed/releases/*.json; do
             bin/tools/htc-release verify -pub "$pub" "$file" > /dev/null
           done
-          # The update lists the packages as they are, signed.
+          # The update lists the packages as they are, signed, and names the
+          # repository indexes.
+          index=htc-zygote-repository-$VERSION.tar
           diff -u <(jq -r '.packages | to_entries[] | "\(.value)  \(.key)"' "$RUNNER_TEMP/update.json" | sort -k2) \
-            <(cd signed/packages && sha256sum -- * | sort -k2)
+            <(cd signed/packages && sha256sum -- * | grep -v "  $index\$" | sort -k2)
+          diff -u <(jq -r '.repository | to_entries[] | "\(.value)  \(.key)"' "$RUNNER_TEMP/update.json") \
+            <(cd signed/packages && sha256sum -- "$index")
           db=$(mktemp -d)
           rpmkeys --dbpath "$db" --import keys/htc-fleet-packages*.asc
           rpmkeys --dbpath "$db" --checksig signed/packages/*.rpm | tee "$RUNNER_TEMP/checksig"
@@ -1128,7 +1174,7 @@ jobs:
           INSTALLERS: ${{ needs.package.outputs.installers }}
         run: .github/scripts/image-tests.sh htc-fleetd:test
       - name: Install htc-zygote from the image's repository with dnf and apt, checking the RPMs' signatures
-        run: .github/scripts/repo-tests.sh htc-fleetd:test bin/signer.pub signed
+        run: .github/scripts/repo-tests.sh htc-fleetd:test bin/signer.pub
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: github.event_name == 'release'
         with:
