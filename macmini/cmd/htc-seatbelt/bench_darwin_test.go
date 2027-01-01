@@ -425,15 +425,25 @@ int main(void) { int n = 0; for (int fd = 3; fd < 65536; fd++) if (fcntl(fd, F_G
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	// Without close-on-exec, as a file that the starter inherited would be.
-	for _, fd := range []int{9, 5000, 20000} {
+	// Without close-on-exec, as a file that the starter inherited would be:
+	// a low one, one above 4096 if the limit allows it, and the highest allowed.
+	var rl syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err != nil {
+		t.Fatal(err)
+	}
+	highest := int(min(rl.Cur, 65536)) - 1 //nolint:gosec // bounded above
+	want := []int{9, highest}
+	if highest > 5000 {
+		want = append(want, 5000)
+	}
+	for _, fd := range want {
 		if err := syscall.Dup2(int(f.Fd()), fd); err != nil {
-			t.Fatal(err)
+			t.Fatal(fd, err)
 		}
 		defer func() { _ = syscall.Close(fd) }()
 	}
 	cmd := exec.CommandContext(t.Context(), fds) //nolint:gosec // the test's own
-	if out, _ := cmd.CombinedOutput(); !strings.Contains(string(out), "open 5000") {
+	if out, _ := cmd.CombinedOutput(); !strings.Contains(string(out), "open "+strconv.Itoa(highest)+"\n") {
 		t.Fatalf("the files do not reach a program without the wrapper, so this test proves nothing: %s", out)
 	}
 	if out, err := b.run(t, nil, fds); err != nil || out != "0 open\n" {
