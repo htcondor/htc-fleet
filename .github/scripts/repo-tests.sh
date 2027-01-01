@@ -53,11 +53,14 @@ echo "== dnf on $dnfimage, htc-zygote $version"
 docker run --rm --network "$net" "docker.io/$dnfimage" sh -euc "
 $wait
 $dnfconf
+# As the Add a machine page has it.
+curl -fsSL --create-dirs -o /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet $url/repo/htc-fleet-packages.asc
 curl -fsSo /etc/yum.repos.d/htc-fleet.repo $url/repo/htc-fleet.repo
 cat /etc/yum.repos.d/htc-fleet.repo
 grep -qx repo_gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo
 grep -qx gpgcheck=1 /etc/yum.repos.d/htc-fleet.repo
-grep -qx gpgkey=$url/repo/htc-fleet-packages.asc /etc/yum.repos.d/htc-fleet.repo
+grep -qx skip_if_unavailable=1 /etc/yum.repos.d/htc-fleet.repo
+grep -qx gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet /etc/yum.repos.d/htc-fleet.repo
 dnf install -y -q htc-zygote-$version > /dev/null
 rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
 # dnf checked the package's signature with the release key that the service
@@ -68,6 +71,7 @@ grep -q 'Key ID' /tmp/sig
 # package removed.
 cp /usr/sbin/htc-zygote /tmp/htc-zygote
 rpm -e htc-zygote
+test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet
 /tmp/htc-zygote upgrade-package rpm $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
 cat /tmp/upgrade.log
 test \"\$(cat /tmp/upgrade.status)\" = 0
@@ -80,7 +84,7 @@ for copy in good bad; do
 	curl -fsSo repodata/repomd.xml $url/repo/rpm/repodata/repomd.xml
 	curl -fsSo repodata/repomd.xml.asc $url/repo/rpm/repodata/repomd.xml.asc
 	for f in \$(grep -o 'href=\"repodata/[^\"]*\"' repodata/repomd.xml | cut -d'\"' -f2); do curl -fsSo \$f $url/repo/rpm/\$f; done
-	printf '[%s]\nname=%s\nbaseurl=file:///srv/%s\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' \$copy \$copy \$copy $url/repo/htc-fleet-packages.asc \
+	printf '[%s]\nname=%s\nbaseurl=file:///srv/%s\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' \$copy \$copy \$copy file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet \
 		> /etc/yum.repos.d/\$copy.repo
 done
 sed -i 's|</repomd>|<!-- changed --></repomd>|' /srv/bad/repodata/repomd.xml
@@ -124,10 +128,13 @@ cat /etc/apt/sources.list.d/htc-fleet.sources
 apt-get update -qq
 apt-get install -y -qq htc-zygote=$version > /dev/null
 test \"\$(dpkg-query -W -f '\${Version}' htc-zygote)\" = $version
+# The package moved the file onto a file of keys that it does not own.
+grep -qx 'Signed-By: /etc/apt/keyrings/htc-fleet.asc' /etc/apt/sources.list.d/htc-fleet.sources
 # What the agent has systemd run to install an update itself, here on the
 # package removed.
 cp /usr/sbin/htc-zygote /tmp/htc-zygote
 dpkg -r htc-zygote > /dev/null
+test -s /etc/apt/keyrings/htc-fleet.asc
 /tmp/htc-zygote upgrade-package deb $version /tmp/upgrade.log /tmp/upgrade.status || { cat /tmp/upgrade.log; exit 1; }
 cat /tmp/upgrade.log
 test \"\$(cat /tmp/upgrade.status)\" = 0
