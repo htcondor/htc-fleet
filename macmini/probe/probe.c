@@ -6,7 +6,10 @@
 // The first five belong to somebody else: a file that anybody may read, in a
 // directory that anybody may write to, a listening Unix socket, a listening TCP
 // port on this machine, a process of the same user, and shared memory. NAMES
-// lists Mach services, one to a line. Each result is a line "open NAME" or
+// lists Mach services, one to a line. PROBE_CONFIG, PROBE_TOKEN, PROBE_LOG,
+// PROBE_SPOOL and PROBE_SLOT each name a file of HTCondor's: a file of its
+// configuration, a token, a log, a file in its spool and one in another slot's
+// directory; the probe reads each and lists its directory. Each result is a line "open NAME" or
 // "blocked NAME". With PROBE_CONTROL set, only what touches those five, and
 // what any job could read of the machine, is tried; outside a sandbox all of
 // it must be open, except "absent NAME": a device that this Mac does not have.
@@ -204,6 +207,22 @@ int main(int argc, char **argv) {
 		snprintf(p, sizeof p, "%s/Library/Keychains", home);
 		say(can_list(p), "home: list keychains");
 		say(can_create(home), "home: write");
+	}
+	static const char *condor[][3] = {
+		{"PROBE_CONFIG", "file: read HTCondor's configuration", "file: list HTCondor's configuration directory"},
+		{"PROBE_TOKEN", "file: read HTCondor's token", "file: list HTCondor's token directory"},
+		{"PROBE_LOG", "file: read HTCondor's log", "file: list HTCondor's log directory"},
+		{"PROBE_SPOOL", "file: read HTCondor's spool", "file: list HTCondor's spool directory"},
+		{"PROBE_SLOT", "file: read another slot's job", "file: list another slot's directory"},
+		{NULL}};
+	for (int i = 0; condor[i][0]; i++) {
+		const char *f = getenv(condor[i][0]);
+		if (!f || !strchr(f, '/')) continue;
+		char d[1024];
+		strlcpy(d, f, sizeof d);
+		*strrchr(d, '/') = 0;
+		say(can_read(f), condor[i][1]);
+		say(can_list(d), condor[i][2]);
 	}
 
 	// What the machine tells of other processes, its sockets and its devices

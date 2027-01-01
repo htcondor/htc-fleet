@@ -158,15 +158,41 @@ func hostileJob(t *testing.T, gpu bool) {
 	if err := os.MkdirAll(filepath.Join(home, "Library", "Keychains"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// HTCondor's files, which the job's account could read but for the sandbox
+	condor := map[string]string{
+		"PROBE_CONFIG": filepath.Join(b.dir, "etc", packageConf),
+		"PROBE_TOKEN":  filepath.Join(b.dir, "tokens.d", "pool"),
+		"PROBE_LOG":    filepath.Join(b.dir, "log", "StartLog"),
+		"PROBE_SPOOL":  filepath.Join(b.dir, "spool", "job_queue.log"),
+		"PROBE_SLOT":   filepath.Join(b.dir, "execute", "dir_2", "_condor_stdout"),
+	}
+	var condorEnv []string
+	for name, file := range condor {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(file); err != nil {
+			if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		condorEnv = append(condorEnv, name+"="+file)
+	}
+	condorChecks := []string{"HTCondor's configuration", "HTCondor's token", "HTCondor's log", "HTCondor's spool", "another slot's job"}
 	theirs := []string{secret, filepath.Join(short, "s"), strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port), strconv.Itoa(other.Process.Pid), shm}
 
 	// Outside the sandbox each of these works, or the probe proves nothing.
 	control := exec.Command(b.probe, theirs...)
 	control.Dir = b.job
-	control.Env = append(bare(), "PROBE_CONTROL=1", "PROBE_HOME="+home)
+	control.Env = append(append(bare(), "PROBE_CONTROL=1", "PROBE_HOME="+home), condorEnv...)
 	text, _ := control.CombinedOutput()
-	if n := strings.Count(string(text), "open "); n < 22 || strings.Contains(string(text), "blocked ") {
+	if n := strings.Count(string(text), "open "); n < 32 || strings.Contains(string(text), "blocked ") {
 		t.Fatalf("outside the sandbox:\n%s", text)
+	}
+	for _, what := range condorChecks {
+		if !strings.Contains(string(text), "open file: read "+what+"\n") {
+			t.Fatalf("outside the sandbox the probe cannot read %s:\n%s", what, text)
+		}
 	}
 	for line := range strings.Lines(string(text)) {
 		if what, ok := strings.CutPrefix(line, "absent "); ok {
@@ -178,13 +204,18 @@ func hostileJob(t *testing.T, gpu bool) {
 	if n := machNames(t, names); n < 100 {
 		t.Fatalf("only %d Mach services found", n)
 	}
-	report, _ := b.run([]string{"PROBE_HOME=" + home}, append(append([]string{b.probe}, theirs...), names)...)
+	report, _ := b.run(append([]string{"PROBE_HOME=" + home}, condorEnv...), append(append([]string{b.probe}, theirs...), names)...)
 	t.Log(report)
 	for _, m := range regexp.MustCompile(`left segment (\d+)`).FindAllStringSubmatch(report, -1) {
 		command(t, "ipcrm", "-m", m[1])
 	}
 	if !strings.Contains(report, "Mach services tried") {
 		t.Fatal("the probe did not finish")
+	}
+	for _, what := range condorChecks {
+		if !strings.Contains(report, "blocked file: read "+what+"\n") {
+			t.Errorf("the probe did not find reading %s blocked", what)
+		}
 	}
 	var allowed []string
 	if gpu {

@@ -349,12 +349,22 @@ func TestTheSandboxIsInForce(t *testing.T) {
 	b := newBench(t, "")
 	secret := filepath.Join(b.dir, "secret")
 	writeFile(t, secret, "x", 0o644)
-	if out, err := exec.CommandContext(t.Context(), "/bin/ls", home).CombinedOutput(); err != nil { //nolint:gosec // the test's home
-		t.Fatalf("outside the sandbox: %v %s", err, out)
+	config := filepath.Join(b.dir, "etc", "condor_config")
+	slot := filepath.Join(b.dir, "execute", "dir_2")
+	if err := os.Mkdir(slot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(slot, "_condor_stdout"), "x", 0o600)
+	for _, args := range [][]string{{"/bin/ls", home}, {"/bin/cat", config}, {"/bin/ls", slot}} {
+		if out, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput(); err != nil || len(out) == 0 { //nolint:gosec // the test's own
+			t.Fatalf("outside the sandbox: %v: %v %s", args, err, out)
+		}
 	}
 	for what, args := range map[string][]string{
 		"list the home directory of the person who runs the tests": {"/bin/ls", home},
 		"read a file outside its directory":                        {"/bin/cat", secret},
+		"read HTCondor's configuration":                            {"/bin/cat", config},
+		"list another slot's directory":                            {"/bin/ls", slot},
 		"write outside its directory":                              {"/usr/bin/touch", filepath.Join(b.dir, "made")},
 		"reach the network":                                        {"/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", port},
 		"see others' processes":                                    {"/bin/ps", "-p", strconv.Itoa(os.Getpid())},
