@@ -238,7 +238,7 @@ func TestUpdateStopsAfterFailures(t *testing.T) { synctest.Test(t, testUpdateSto
 
 func testUpdateStopsAfterFailures(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(6)
+	g := f.group(7)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -322,7 +322,7 @@ func TestUpdateResumedWithoutTheFailed(t *testing.T) {
 // otherwise stop the update again at once, whatever staff did.
 func testUpdateResumedWithoutTheFailed(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(6)
+	g := f.group(7)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -380,7 +380,7 @@ func TestUpdateInstalledWithAProblem(t *testing.T) { synctest.Test(t, testUpdate
 // has not failed to install it.
 func testUpdateInstalledWithAProblem(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(6)
+	g := f.group(7)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -432,7 +432,7 @@ func testUpdateRules(t *testing.T) {
 		f.commit(map[string]any{"fleet.json": profile{"updates": profile{"only_profiles": []string{"other"}, "spread": "1h"}}})
 	})
 	stan := f.staff()
-	g := f.group(6)
+	g := f.group(7)
 	for _, h := range g.hosts[:2] {
 		stan.post("/machines/"+h.Token.HostID+"/profile", map[string]any{"profile": "other"})
 	}
@@ -569,11 +569,11 @@ func TestRepositoryTrustCount(t *testing.T) { synctest.Test(t, testRepositoryTru
 // lists those that cannot tell and those whose version does not say.
 func testRepositoryTrustCount(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(6)
+	g := f.group(7)
 	trust := func(state string) *api.RepositoryTrust {
 		return &api.RepositoryTrust{State: state, Reason: "because " + state}
 	}
-	silent, recent, released, older, unknown, onOwn := g.hosts[0], g.hosts[1], g.hosts[2], g.hosts[3], g.hosts[4], g.hosts[5]
+	silent, recent, released, older, unknown, onOwn, off := g.hosts[0], g.hosts[1], g.hosts[2], g.hosts[3], g.hosts[4], g.hosts[5], g.hosts[6]
 	silent.RepositoryTrust = trust(api.TrustService)
 	f.report(silent, api.SelfUpdatePackage, "v1", "")
 	time.Sleep(offlineAfter + time.Minute)
@@ -582,24 +582,30 @@ func testRepositoryTrustCount(t *testing.T) {
 		f.report(h, api.SelfUpdatePackage, "v1", "")
 	}
 	f.report(onOwn, api.SelfUpdateOn, "v1", "")
+	// A package whose updates its owner turned off.
+	off.PackageUpdates, off.RepositoryTrust = true, trust(api.TrustService)
+	f.report(off, api.SelfUpdateOff, "v1", "")
 
 	r := f.updates().Repository
 	ids := func(list []webImpact) (out []string) {
 		for _, i := range list {
 			out = append(out, i.ID)
 		}
+		slices.Sort(out)
 		return out
 	}
-	if r.Signs || r.ServiceKey != 2 || !slices.Equal(ids(r.Recent), []string{recent.Token.HostID}) || !slices.Equal(ids(r.Silent), []string{silent.Token.HostID}) ||
+	both := []string{recent.Token.HostID, off.Token.HostID}
+	slices.Sort(both)
+	if r.Signs || r.ServiceKey != 3 || !slices.Equal(ids(r.Recent), both) || !slices.Equal(ids(r.Silent), []string{silent.Token.HostID}) ||
 		!slices.Equal(ids(r.Unknown), []string{unknown.Token.HostID}) || !slices.Equal(ids(r.Older), []string{older.Token.HostID}) {
 		t.Errorf("%+v", r)
 	}
-	if r.Recent[0].Problem != "because service" || r.Older[0].Problem != "htc-zygote v1" {
+	if r.Silent[0].Problem != "because service" || r.Older[0].Problem != "htc-zygote v1" {
 		t.Errorf("%+v", r)
 	}
 	stan := f.staff()
 	for h, want := range map[*testhost.Host]string{
-		recent:   "The package manager trusts this service's repository key: because service.",
+		recent:   "The package manager trusts this service's repository key, or keys that the service sends: because service.",
 		released: "The package manager trusts the release package keys alone.",
 		older:    "Not known: this version of htc-zygote does not say.",
 		unknown:  "Not known: because unknown.",

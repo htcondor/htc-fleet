@@ -297,12 +297,14 @@ type webAgent struct {
 	Repository string `json:"repository,omitempty"`
 }
 
-// linuxPackage reports whether htc-zygote on the host is a deb or an RPM.
+// linuxPackage reports whether htc-zygote on the host is a deb or an RPM,
+// whether it installs updates itself or not.
 func linuxPackage(h *store.Host) bool {
 	if h.Status == nil || isMac(h) {
 		return false
 	}
-	return h.Status.RepositoryTrust != nil || h.Status.SelfUpdate == api.SelfUpdatePackage || api.InstallsPackages(h.Status.SelfUpdate)
+	s := h.Status
+	return s.RepositoryTrust != nil || s.PackageUpdates || s.SelfUpdate == api.SelfUpdatePackage || api.InstallsPackages(s.SelfUpdate)
 }
 
 // repositoryText says which keys the host's package manager trusts for the
@@ -319,7 +321,7 @@ func repositoryText(h *store.Host) string {
 	case api.TrustRelease:
 		return "The package manager trusts the release package keys alone."
 	case api.TrustService:
-		return "The package manager trusts this service's repository key: " + t.Reason + "."
+		return "The package manager trusts this service's repository key, or keys that the service sends: " + t.Reason + "."
 	case api.TrustNone:
 		return "The machine has no repository of this service."
 	}

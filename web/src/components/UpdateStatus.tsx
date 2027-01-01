@@ -74,8 +74,8 @@ export function UpdateStatus({ updates: u, onResume, pending, error }: { updates
 }
 
 const trustLists: { key: 'recent' | 'silent' | 'unknown' | 'older'; title: string }[] = [
-  { key: 'recent', title: 'Trust the service key, reported in the last 11 minutes' },
-  { key: 'silent', title: 'Trust the service key, not heard from in the last 11 minutes' },
+  { key: 'recent', title: 'Trust the service, reported in the last 11 minutes' },
+  { key: 'silent', title: 'Trust the service, not heard from in the last 11 minutes' },
   { key: 'unknown', title: 'Cannot tell which keys they trust' },
   { key: 'older', title: 'Packages of htc-zygote that do not say which keys they trust' },
 ];
@@ -89,8 +89,8 @@ function RepositoryKey({ trust: r }: { trust: RepositoryTrust }) {
       <p>
         {r.signs ? 'The service signs the package indexes with its own key too.' : 'The service does not sign the package indexes with its own key.'}{' '}
         {r.service_key === 0
-          ? 'No machine reports that it trusts that key.'
-          : `${count(r.service_key, 'machine')} still ${r.service_key === 1 ? 'trusts' : 'trust'} it.`}
+          ? 'No machine reports that it trusts that key or takes keys from the service.'
+          : `${count(r.service_key, 'machine')} still ${r.service_key === 1 ? 'trusts it or takes keys from the service' : 'trust it or take keys from the service'}.`}
       </p>
       {trustLists.map(
         ({ key, title }) =>

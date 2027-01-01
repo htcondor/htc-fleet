@@ -45,15 +45,15 @@ describe('UpdateStatus', () => {
   it('counts the machines that still trust the service key', () => {
     const repository = { signs: true, service_key: 2, recent: [{ id: 'h-3', label: 'Lab 9', problem: 'Signed-By' }], silent: [{ id: 'h-4', label: 'Lab 10', problem: '' }], unknown: [], older: [{ id: 'h-5', label: 'Lab 11', problem: 'htc-zygote v0.9' }] };
     render(<UpdateStatus {...props} updates={{ ...u, repository }} />);
-    expect(screen.getByText(/signs the package indexes with its own key too\. 2 machines still trust it\./)).toBeVisible();
-    expect(screen.getByText('Trust the service key, reported in the last 11 minutes')).toBeVisible();
+    expect(screen.getByText(/signs the package indexes with its own key too\. 2 machines still trust it or take keys from the service\./)).toBeVisible();
+    expect(screen.getByText('Trust the service, reported in the last 11 minutes')).toBeVisible();
     expect(screen.getByRole('link', { name: 'Lab 10' })).toHaveAttribute('href', '/machines/h-4');
     expect(screen.getByRole('link', { name: 'Lab 11' })).toBeVisible();
     expect(screen.queryByText('Cannot tell which keys they trust')).toBeNull();
   });
   it('says when no machine trusts the service key', () => {
     render(<UpdateStatus {...props} updates={{ ...u, repository: { ...u.repository, signs: false } }} />);
-    expect(screen.getByText(/does not sign the package indexes with its own key\. No machine reports that it trusts that key\./)).toBeVisible();
+    expect(screen.getByText(/does not sign the package indexes with its own key\. No machine reports that it trusts that key or takes keys from the service\./)).toBeVisible();
   });
   it('reads durations', () => {
     expect(spread('1h30m0s')).toBe('1 hour and 30 minutes');
