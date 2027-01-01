@@ -238,7 +238,7 @@ func TestUpdateStopsAfterFailures(t *testing.T) { synctest.Test(t, testUpdateSto
 
 func testUpdateStopsAfterFailures(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(7)
+	g := f.group(6)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -322,7 +322,7 @@ func TestUpdateResumedWithoutTheFailed(t *testing.T) {
 // otherwise stop the update again at once, whatever staff did.
 func testUpdateResumedWithoutTheFailed(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(7)
+	g := f.group(6)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -380,7 +380,7 @@ func TestUpdateInstalledWithAProblem(t *testing.T) { synctest.Test(t, testUpdate
 // has not failed to install it.
 func testUpdateInstalledWithAProblem(t *testing.T) {
 	f := newFleet(t, withUpdate)
-	g := f.group(7)
+	g := f.group(6)
 	g.pass(13 * time.Hour)
 	offered := g.offered()
 	if len(offered) != 4 {
@@ -432,7 +432,7 @@ func testUpdateRules(t *testing.T) {
 		f.commit(map[string]any{"fleet.json": profile{"updates": profile{"only_profiles": []string{"other"}, "spread": "1h"}}})
 	})
 	stan := f.staff()
-	g := f.group(7)
+	g := f.group(6)
 	for _, h := range g.hosts[:2] {
 		stan.post("/machines/"+h.Token.HostID+"/profile", map[string]any{"profile": "other"})
 	}
