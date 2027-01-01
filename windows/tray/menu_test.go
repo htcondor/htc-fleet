@@ -46,7 +46,7 @@ func TestMenu(t *testing.T) {
 			[]string{"*Not connected", "The service that lends this PC is not running.", "-", "!Connect this PC…"},
 			glance.NotConnected, "HTC Fleet: not connected"},
 		{"cannot ask", View{Problem: "The pipe is busy."},
-			[]string{"*Cannot tell how this PC is", "The pipe is busy.", "-", "!Connect this PC…"},
+			[]string{"*Cannot tell how this PC is", "The pipe is busy.", "-"},
 			glance.NotConnected, "HTC Fleet: cannot tell how this PC is"},
 		{"new", View{Glance: &glance.Glance{Service: fleet, State: glance.NotConnected, Reason: "This machine is not connected to a fleet."}},
 			[]string{"*Not connected", "This machine is not connected to a fleet.", "-", "!Connect this PC…"},

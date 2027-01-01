@@ -429,19 +429,61 @@ func emptyZero(n int) string {
 	return strconv.Itoa(n)
 }
 
+// FleetAddress checks the address of a fleet that a person typed, and
+// returns it as https://HOST[:PORT][/PATH], without a final slash. A host
+// name alone, such as fleet.example.org, gets https://. The address must be
+// plain enough to pass on unquoted.
+func FleetAddress(s string) (string, error) {
+	typed := strings.TrimSpace(s)
+	notHTTPS := fmt.Errorf("%q is not an https address, such as https://fleet.example.org", typed)
+	scheme, rest, found := strings.Cut(typed, "://")
+	switch {
+	case typed == "":
+		return "", errors.New("the fleet's address is empty")
+	case !found && hasPrefixFold(typed, "http:"):
+		return "", fmt.Errorf("%q is an http address: a fleet's address is https, such as https://fleet.example.org", typed)
+	case !found && hasPrefixFold(typed, "https:"):
+		return "", notHTTPS
+	case !found:
+		s = "https://" + typed
+	case strings.EqualFold(scheme, "https"):
+		s = "https://" + rest
+	case strings.EqualFold(scheme, "http"):
+		return "", fmt.Errorf("%q is an http address: a fleet's address is https, such as https://fleet.example.org", typed)
+	default:
+		return "", notHTTPS
+	}
+	u, err := url.Parse(s)
+	switch {
+	case err != nil || u.Opaque != "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":"):
+		return "", notHTTPS
+	case u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
+		return "", fmt.Errorf("%q has more than a host and a path", typed)
+	}
+	for _, r := range s {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/[]", r) {
+			return "", fmt.Errorf("%q has a character that a fleet's address does not: %q", typed, r)
+		}
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
 // InstallConf is config.d\00-install.conf, from the installer's properties
 // FLEETD_URL and FLEET_RELEASE_KEYS. Either may be empty.
 func InstallConf(fleetd, keys string) (string, error) {
 	var b strings.Builder
 	b.WriteString("# Written by the installer from its properties; it writes this file again on each install.\n")
 	// The setup program passes on what a person typed.
-	fleetd = strings.TrimRight(strings.TrimSpace(fleetd), "/")
-	if fleetd != "" {
-		u, err := url.Parse(fleetd)
-		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(fleetd, " \t\r\n\\$") {
-			return "", fmt.Errorf("FLEETD_URL %q is not an https address", fleetd)
+	if strings.TrimSpace(fleetd) != "" {
+		u, err := FleetAddress(fleetd)
+		if err != nil {
+			return "", fmt.Errorf("FLEETD_URL: %w", err)
 		}
-		fmt.Fprintf(&b, "%s = %s\n", KnobURL, fleetd)
+		fmt.Fprintf(&b, "%s = %s\n", KnobURL, u)
 	}
 	if keys != "" {
 		var list []string

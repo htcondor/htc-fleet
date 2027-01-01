@@ -4,8 +4,8 @@
 # htc-fleet-setup-VERSION-x64-unsigned.exe, with the release keys of
 # keys\ci.pub and keys\offline.pub. Needs WiX 5.0.2:
 #   dotnet tool install --global wix --version 5.0.2
-# For -Setup it adds WiX's extension for bundles, of the same version, to the
-# user's cache of extensions.
+# For -Setup it adds WiX's extensions for bundles and its Util extension, of
+# the same version, to the user's cache of extensions.
 #
 # With -Signed the names lack "-unsigned"; the release workflow's job
 # windows-sign signs each file before the next one packs it. With -Msi FILE,
@@ -54,19 +54,25 @@ if (-not $Setup) { return }
 
 $keys = @(Get-Content (Join-Path $root 'keys\ci.pub'), (Join-Path $root 'keys\offline.pub') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ','
-# WiX's extension for bundles. Its file is not named after its package, so
-# wix build cannot find it by the package's name: it gets the file's path.
-wix extension add -g "WixToolset.Bal.wixext/$wixVersion"
-if ($LASTEXITCODE -ne 0) { throw "wix extension add failed with $LASTEXITCODE" }
+# WiX's extensions for bundles and for searches. Their files are not named
+# after their packages, so wix build cannot find them by the packages' names:
+# it gets the files' paths.
 $cache = if ($env:WIX_EXTENSIONS) { $env:WIX_EXTENSIONS } else { $env:USERPROFILE }
-$balDir = Join-Path $cache ".wix\extensions\WixToolset.Bal.wixext\$wixVersion\wixext5"
-$bal = @(Get-ChildItem $balDir -Filter '*.wixext.dll')
-if ($bal.Count -ne 1) { throw "$balDir has $($bal.Count) extensions, not one" }
+function Get-Extension([string]$name) {
+    wix extension add -g "$name/$wixVersion" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "wix extension add $name failed with $LASTEXITCODE" }
+    $dir = Join-Path $cache ".wix\extensions\$name\$wixVersion\wixext5"
+    $found = @(Get-ChildItem $dir -Filter '*.wixext.dll')
+    if ($found.Count -ne 1) { throw "$dir has $($found.Count) extensions, not one" }
+    $found[0].FullName
+}
+$bal = Get-Extension 'WixToolset.Bal.wixext'
+$util = Get-Extension 'WixToolset.Util.wixext'
 
 # Signed, the bundle's engine is signed before the whole: wix burn detach,
 # then reattach.
 $exe = Join-Path $Out "htc-fleet-setup-$Version-x64$suffix.exe"
-wix build -arch x64 -ext $bal[0].FullName -d "Version=$msiVersion" -d "BinDir=$BinDir" -d "Msi=$Msi" -d "ReleaseKeys=$keys" `
+wix build -arch x64 -ext $bal -ext $util -d "Version=$msiVersion" -d "BinDir=$BinDir" -d "Msi=$Msi" -d "ReleaseKeys=$keys" `
     -d "Theme=$(Join-Path $here 'setup-theme.xml')" `
     -o $exe (Join-Path $here 'htc-fleet-setup.wxs')
 if ($LASTEXITCODE -ne 0) { throw "wix build of the setup program failed with $LASTEXITCODE" }

@@ -89,7 +89,8 @@ func Menu(v View) []Item {
 		line(v.Problem, false)
 	}
 	separator()
-	if g == nil || g.OffersConnect() {
+	// Without an answer, the PC may well be connected.
+	if g == nil && v.NotRunning || g != nil && g.OffersConnect() {
 		action("Connect this PC…", Connect)
 	}
 	if g != nil {

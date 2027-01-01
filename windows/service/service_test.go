@@ -635,6 +635,37 @@ func TestServiceLogLinkNotReading(t *testing.T) {
 	}
 }
 
+// Lines that overflow to the backlog before sendLines takes the rest stay
+// before the rest when the link fails.
+func TestServiceLogOverflowBeforeSend(t *testing.T) {
+	s := New(newFake(t, baseConf), log.New(&logBuffer{}, "", 0))
+	conn := newStuckConn()
+	_ = conn.Close() // every write fails
+	c := newLinkConn(conn)
+	s.mu.Lock()
+	s.conn = c
+	s.mu.Unlock()
+	// Twice over maxQueue, and some lines after, before sendLines runs.
+	const n = 2*maxQueue + 10
+	for i := range n {
+		s.Log.Printf("line %03d", i)
+	}
+	go s.sendLines(c)
+	within(t, "sendLines to return", c.done)
+	s.down(c)
+	s.mu.Lock()
+	backlog := slices.Clone(s.backlog)
+	s.mu.Unlock()
+	if len(backlog) != maxBacklog {
+		t.Fatalf("%d lines wait", len(backlog))
+	}
+	for i, l := range backlog {
+		if want := fmt.Sprintf(" line %03d", n-maxBacklog+i); !strings.HasSuffix(l, want) {
+			t.Fatalf("waiting line %d is %q, not ...%q", i, l, want)
+		}
+	}
+}
+
 // The lines reach the distribution in the order they were logged.
 func TestServiceLogOrder(t *testing.T) {
 	f := newFake(t, baseConf)

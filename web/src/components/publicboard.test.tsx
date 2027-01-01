@@ -166,6 +166,17 @@ describe('the landing page', () => {
     // The choices stay out of the address, which is where signing in returns.
     expect(window.location.search).toBe('');
   });
+  it('names the code of a machine that asks to join', () => {
+    show(<SignIn session={session} returnTo="/authorize?user_code=ABCD-EFGH" />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sign in to connect your machine');
+    expect(screen.getByText('ABCD-EFGH')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?return_to=' + encodeURIComponent('/authorize?user_code=ABCD-EFGH'));
+  });
+  it('names no code elsewhere', () => {
+    show(<SignIn session={session} returnTo="/machines?user_code=ABCD-EFGH" />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Contribute your machine to an HTCondor pool');
+    expect(screen.queryByText('ABCD-EFGH')).toBeNull();
+  });
   it('shows nothing of it otherwise', () => {
     const groups = vi.spyOn(api, 'publicGroups');
     show(<SignIn session={session} returnTo="/" />);

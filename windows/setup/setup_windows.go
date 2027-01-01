@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +33,11 @@ var (
 	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
 	procFreeConsole           = kernel32.NewProc("FreeConsole")
 	procAllocConsole          = kernel32.NewProc("AllocConsole")
+	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop      = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput     = user32.NewProc("AttachThreadInput")
+	procShowWindow            = user32.NewProc("ShowWindow")
+	procIsIconic              = user32.NewProc("IsIconic")
 )
 
 // displayFull is the setup program's WixBundleUILevel when it shows its
@@ -63,6 +70,9 @@ func Prepare(args []string) int {
 			out = io.MultiWriter(os.Stdout, f)
 		}
 	}
+	if *ui == displayFull {
+		raiseSetup()
+	}
 	fail := func(why string) int {
 		_, _ = fmt.Fprintln(out, "htc-fleet: "+why)
 		if *ui == displayFull {
@@ -92,6 +102,73 @@ func Prepare(args []string) int {
 		messageBox("HTC Fleet cannot be installed: " + why)
 	}
 	return 1
+}
+
+// raiseSetup brings the setup program's window to the front. After Windows
+// asks for an administrator, the window that had the focus before is often in
+// front of it.
+func raiseSetup() {
+	hwnd := setupWindow()
+	if hwnd == 0 {
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// Windows lets a thread that shares the foreground thread's input take
+	// the foreground.
+	if fg := windows.GetForegroundWindow(); fg != 0 && fg != hwnd {
+		if tid, err := windows.GetWindowThreadProcessId(fg, nil); err == nil && tid != 0 {
+			me := windows.GetCurrentThreadId()
+			if r, _, _ := procAttachThreadInput.Call(uintptr(me), uintptr(tid), 1); r != 0 {
+				defer func() { _, _, _ = procAttachThreadInput.Call(uintptr(me), uintptr(tid), 0) }()
+			}
+		}
+	}
+	if r, _, _ := procIsIconic.Call(uintptr(hwnd)); r != 0 {
+		_, _, _ = procShowWindow.Call(uintptr(hwnd), windows.SW_RESTORE)
+	}
+	_, _, _ = procBringWindowToTop.Call(uintptr(hwnd))
+	_, _, _ = procSetForegroundWindow.Call(uintptr(hwnd))
+}
+
+// setupWindow returns the setup program's window: the window of WiX's
+// bootstrapper application in a process above prepare, which the setup
+// program's elevated process runs.
+func setupWindow() windows.HWND {
+	up := ancestors(uint32(os.Getpid()), parents(), 4) //nolint:gosec // a process ID
+	if len(up) == 0 {
+		return 0
+	}
+	var found windows.HWND
+	each := syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+		var pid uint32
+		if _, err := windows.GetWindowThreadProcessId(h, &pid); err != nil || !slices.Contains(up, pid) || !windows.IsWindowVisible(h) {
+			return 1
+		}
+		var class [64]uint16
+		if n, err := windows.GetClassName(h, &class[0], int32(len(class))); err != nil || windows.UTF16ToString(class[:n]) != "WixStdBA" {
+			return 1
+		}
+		found = h
+		return 0
+	})
+	_ = windows.EnumWindows(each, nil) // an error when it stops early
+	return found
+}
+
+// parents maps each process to its parent.
+func parents() map[uint32]uint32 {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+	m := map[uint32]uint32{}
+	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err := windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		m[e.ProcessID] = e.ParentProcessID
+	}
+	return m
 }
 
 // setUp reports whether the installer has set this PC up for a fleet.

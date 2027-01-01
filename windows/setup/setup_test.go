@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,16 +14,39 @@ func TestCheckService(t *testing.T) {
 		"https://fleet.example.org":           "https://fleet.example.org",
 		"\thttps://fleet.example.org/\n":      "https://fleet.example.org",
 		"https://fleet.example.org:8443/a/b/": "https://fleet.example.org:8443/a/b",
+		"fleet.example.org":                   "https://fleet.example.org",
+		"\tfleet.example.org/\n":              "https://fleet.example.org",
+		"fleet.example.org:8443/a":            "https://fleet.example.org:8443/a",
+		"HTTPS://fleet.example.org":           "https://fleet.example.org",
+		"[2001:db8::1]:8443":                  "https://[2001:db8::1]:8443",
 	} {
 		if got, err := CheckService(in); err != nil || got != want {
 			t.Errorf("%q: %q, %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"", "fleet.example.org", "http://fleet.example.org", "https://", "https://a@fleet.example.org",
-		"https://fleet.example.org/?a=b", "https://fleet.example.org/#x", `https://fleet.example.org/" /x`, "https://fleet.example.org/a b"} {
+	for _, bad := range []string{"", " ", "http://fleet.example.org", "HTTP://fleet.example.org", "ftp://fleet.example.org", "https://",
+		"https:///a", "/a", ":8443", "https:/fleet.example.org", "https:fleet.example.org", "http:fleet.example.org", "https:443", "HTTP:80", "fleet.example.org:",
+		"fleet.example.org:https", "https://a@fleet.example.org", "a@fleet.example.org", "https://fleet.example.org/?a=b", "https://fleet.example.org/#x",
+		`https://fleet.example.org/" /x`, "https://fleet.example.org/a b", "fleet.example.org/a://b", "fléet.example.org"} {
 		if got, err := CheckService(bad); err == nil {
 			t.Errorf("%q: accepted as %q", bad, got)
 		}
+	}
+}
+
+func TestAncestors(t *testing.T) {
+	parent := map[uint32]uint32{10: 20, 20: 30, 30: 4, 4: 0, 7: 8, 8: 7}
+	if got := ancestors(10, parent, 2); !slices.Equal(got, []uint32{20, 30}) {
+		t.Errorf("two: %v", got)
+	}
+	if got := ancestors(10, parent, 9); !slices.Equal(got, []uint32{20, 30, 4}) {
+		t.Errorf("to the top: %v", got)
+	}
+	if got := ancestors(7, parent, 9); !slices.Equal(got, []uint32{8}) {
+		t.Errorf("a loop: %v", got)
+	}
+	if got := ancestors(99, parent, 9); len(got) != 0 {
+		t.Errorf("unknown: %v", got)
 	}
 }
 

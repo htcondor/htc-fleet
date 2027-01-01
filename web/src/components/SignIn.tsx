@@ -62,20 +62,40 @@ const day: { hours: string; pool: boolean }[] = [
   { hours: 'col-span-6', pool: true },
 ];
 
+// codeOf returns the code of a machine that asks to join, when signing in
+// returns to the page that authorizes it.
+function codeOf(returnTo: string): string {
+  const [path, query = ''] = returnTo.split('?', 2);
+  return path === '/authorize' ? (new URLSearchParams(query).get('user_code') ?? '') : '';
+}
+
 export function SignIn({ session, returnTo, reason }: { session: Session; returnTo: string; reason?: string | null }) {
+  const code = codeOf(returnTo);
   return (
     <main className="landing min-h-screen">
-      <title>Contribute your machine to an HTCondor pool - Fleet</title>
+      <title>{code ? 'Sign in to connect your machine - Fleet' : 'Contribute your machine to an HTCondor pool - Fleet'}</title>
       <div className="mx-auto flex max-w-5xl flex-col items-center px-5 pt-14 pb-12 text-center sm:px-8 sm:pt-24 sm:pb-16">
         {/* eslint-disable-next-line @next/next/no-img-element -- a static export, served as it is */}
         <img src="/htcondor.svg" alt="HTCondor" width={1868} height={681} className="h-auto w-44 drop-shadow-sm sm:w-60" />
         <p className="mt-8 text-sm font-semibold tracking-[0.2em] text-link uppercase">Fleet</p>
-        <h1 className="mt-3 max-w-3xl text-4xl font-bold tracking-tight text-balance text-strong sm:text-6xl">
-          Contribute your machine to an <span className="text-link">HTCondor</span> pool
-        </h1>
-        <p className="mt-5 max-w-2xl text-lg text-balance text-muted sm:text-xl">
-          Lend its idle hours to research computing, and manage it from one place.
-        </p>
+        {code ? (
+          <>
+            <h1 className="mt-3 max-w-3xl text-4xl font-bold tracking-tight text-balance text-strong sm:text-6xl">Sign in to connect your machine</h1>
+            <p className="mt-5 max-w-2xl text-lg text-balance text-muted sm:text-xl">
+              It asks to join the fleet with this code. After you sign in, check that the machine shows the same one.
+            </p>
+            <p className="mt-6 font-mono text-3xl font-bold tracking-widest text-strong">{code}</p>
+          </>
+        ) : (
+          <>
+            <h1 className="mt-3 max-w-3xl text-4xl font-bold tracking-tight text-balance text-strong sm:text-6xl">
+              Contribute your machine to an <span className="text-link">HTCondor</span> pool
+            </h1>
+            <p className="mt-5 max-w-2xl text-lg text-balance text-muted sm:text-xl">
+              Lend its idle hours to research computing, and manage it from one place.
+            </p>
+          </>
+        )}
         {reason && reasons[reason] && (
           <div className="mt-8 w-full max-w-md">
             <Notice tone="busy">{reasons[reason]}</Notice>

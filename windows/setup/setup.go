@@ -10,28 +10,18 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/htcondor/htc-fleet/windows/wsl"
 )
 
 // CheckService checks the address of a fleet that a person typed, and returns
-// it without a final slash. It must be https, with a host, and plain enough
-// to pass on unquoted.
+// it as wsl.FleetAddress does: https, with a host, and plain enough to pass on
+// unquoted. A host name alone gets https://.
 func CheckService(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	u, err := url.Parse(s)
-	switch {
-	case err != nil || !strings.HasPrefix(s, "https://") || u.Host == "" || u.Opaque != "":
-		return "", fmt.Errorf("%q is not an https address, such as https://fleet.example.org", s)
-	case u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return "", fmt.Errorf("%q has more than a host and a path", s)
-	}
-	for _, r := range s {
-		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/[]", r) {
-			return "", fmt.Errorf("%q has a character that a fleet's address does not: %q", s, r)
-		}
-	}
-	return strings.TrimRight(s, "/"), nil
+	return wsl.FleetAddress(s)
 }
 
 // Field returns a line of "htc-wsl status", such as Problem, or "".
@@ -219,6 +209,20 @@ func browsable(address string) error {
 		}
 	}
 	return nil
+}
+
+// ancestors returns up to n processes above pid, the nearest first, from
+// each process's parent.
+func ancestors(pid uint32, parent map[uint32]uint32, n int) []uint32 {
+	up := []uint32{pid}
+	for len(up) <= n {
+		p, ok := parent[up[len(up)-1]]
+		if !ok || p == 0 || slices.Contains(up, p) {
+			break
+		}
+		up = append(up, p)
+	}
+	return up[1:]
 }
 
 // ErrNoService is what prepare says when it has no fleet to set the PC up

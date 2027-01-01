@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -338,6 +339,56 @@ func TestClientsRefuseAnotherServer(t *testing.T) {
 	err = checkServer(c)
 	if err == nil || !strings.Contains(err.Error(), "not to the system account") {
 		t.Errorf("checkServer = %v", err)
+	}
+}
+
+// A client has only what pipeSDDL gives signed-in users, as the tray and
+// the session helper have without elevation: the pipe opens, and takes a
+// request.
+func TestPipeOpensWithTheUsersRights(t *testing.T) {
+	if want := fmt.Sprintf("(A;;0x%x;;;IU)", pipeClientAccess); !strings.Contains(pipeSDDL, want) {
+		t.Fatalf("pipeSDDL %s does not give users %s", pipeSDDL, want)
+	}
+	name := fmt.Sprintf(`\\.\pipe\htc-wsl-test-%d-users`, os.Getpid())
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(A;;0x%x;;;WD)", pipeClientAccess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	h, err := makePipe(name, true, sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan error, 1)
+	go func() { connected <- connect(h) }()
+	u16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, err := windows.CreateFile(u16, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0); err == nil {
+		_ = windows.CloseHandle(old)
+		t.Error("GENERIC_WRITE opened a pipe that gives only FILE_WRITE_DATA")
+	} else if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Errorf("GENERIC_WRITE: %v", err)
+	}
+	c, err := dialPipe(name)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal(err)
+	}
+	client := os.NewFile(uintptr(c), name)
+	defer func() { _ = client.Close() }()
+	if err := <-connected; err != nil {
+		t.Fatal(err)
+	}
+	server := os.NewFile(uintptr(h), name)
+	defer func() { _ = server.Close() }()
+	if _, err := client.Write([]byte{7}); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 1)
+	if _, err := server.Read(got); err != nil || got[0] != 7 {
+		t.Errorf("read %v, %v", got, err)
 	}
 }
 

@@ -428,8 +428,10 @@ func TestInstallConf(t *testing.T) {
 	if !strings.Contains(text, "\nFLEETD_URL = https://fleet.example.org\nFLEET_RELEASE_KEYS = "+k+", "+k+"\n") {
 		t.Error(text)
 	}
-	if typed, err := InstallConf(" https://fleet.example.org/ ", k+","+k); err != nil || typed != text {
-		t.Errorf("as typed: %v\n%s", err, typed)
+	for _, typed := range []string{" https://fleet.example.org/ ", "fleet.example.org", "HTTPS://fleet.example.org"} {
+		if got, err := InstallConf(typed, k+","+k); err != nil || got != text {
+			t.Errorf("as typed, %q: %v\n%s", typed, err, got)
+		}
 	}
 	for _, bad := range [][2]string{{"http://fleet.example.org", ""}, {"https://x\nZYGOTE_WSL_MEMORY_MB = 1", ""},
 		{"https://$(HOME)", ""}, {"", "ml-dsa-87:nonsense"}, {"", k + "\nFLEETD_URL = https://evil"}} {

@@ -195,7 +195,7 @@ function Windows({ service, keys, windows }: { service: string; keys: string[]; 
           <ol className="list-decimal space-y-3 pl-5">
             <li>Open the downloaded setup program, and let it make changes as an administrator.</li>
             <li className="space-y-1">
-              <p>When it asks for the fleet&rsquo;s address, paste this one, and click Install:</p>
+              <p>When it asks for the fleet&rsquo;s address, paste this one, then click Next and Install:</p>
               <CopyLine text={service} />
             </li>
             <li>
