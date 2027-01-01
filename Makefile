@@ -160,7 +160,8 @@ zygote-packages:
 	done
 
 # htc-fleetd offers the packages of htc-zygote in $(ZYGOTE_DIR)/packages to
-# machines, the Mac package of $(VERSION) if it is in $(PKG_DIR), and
+# machines, with their repository indexes and the Mac package of $(VERSION) if
+# they are in $(PKG_DIR), and
 # $(MAC_PACKAGE), $(WINDOWS_PACKAGE) and $(WINDOWS_SETUP). Run it after
 # "make zygote-packages".
 stage-packages: check-installers
@@ -173,6 +174,7 @@ stage-packages: check-installers
 		done; \
 	done
 	if [ -f $(PKG_DIR)/htc-mac-$(VERSION).pkg ]; then cp $(PKG_DIR)/htc-mac-$(VERSION).pkg $(ZYGOTE_DIR)/packages/; fi
+	if [ -f $(PKG_DIR)/htc-zygote-repository-$(VERSION).tar ]; then cp $(PKG_DIR)/htc-zygote-repository-$(VERSION).tar $(ZYGOTE_DIR)/packages/; fi
 	$(if $(strip $(INSTALLERS)),cp $(INSTALLERS) $(ZYGOTE_DIR)/packages/)
 
 # The installer package for arm64 Macs, unsigned unless the settings that

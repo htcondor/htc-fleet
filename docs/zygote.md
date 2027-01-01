@@ -44,8 +44,8 @@ sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo https://fleet.example.org/repo/
 sudo dnf install htc-zygote-1.2.3-1
 ```
 
-apt and dnf check the repository's signature with the service's repository
-key, and dnf checks the RPM's with the keys that sign releases' RPMs. Upgrades
+apt and dnf check the repository's signature, and dnf the RPM's, with the
+keys that sign releases' packages. Upgrades
 come with the system's own updates, or from the agent once automatic updates
 are on; see [Updates of htc-zygote](#updates-of-htc-zygote). A service without a repository offers
 the packages to download, with their SHA-256 sums; to upgrade, install the
