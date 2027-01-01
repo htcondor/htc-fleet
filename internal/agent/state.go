@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -247,12 +248,16 @@ func EnrolledWith(cfg *Config) (service string, enrolled bool, err error) {
 	return s.Service, true, nil
 }
 
-// UpdateMinimum reads the state that cfg names, without the agent, and
-// returns the lowest version of htc-zygote that this machine accepts, or ""
-// if there is none.
-func UpdateMinimum(cfg *Config) (string, error) {
+// UpdateMinimum reads the state in dir, the agent's StateDir, without the
+// agent, and returns the lowest version of htc-zygote that this machine
+// accepts, or "" if there is none. It is an error if there is no state.
+func UpdateMinimum(dir string) (string, error) {
+	path := filepath.Join(dir, "state.json")
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
 	var s State
-	if err := readJSON(filepath.Join(cfg.stateDir, "state.json"), &s); err != nil {
+	if err := readJSON(path, &s); err != nil {
 		return "", err
 	}
 	minimum, _ := s.Minimums.ofUpdate()

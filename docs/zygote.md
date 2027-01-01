@@ -608,24 +608,24 @@ default, leaves it to the page. `self_update` is then `package`, `package-on`,
 `package-local` or `off`, as on a Mac. With it on, and an update whose signed list of packages names the
 machine's package, whose epoch is not below the highest installed, whose
 version is not below the minimum version, and with no component being changed, the agent has `systemd-run` start
-`htc-zygote upgrade-package` in the transient unit `htc-zygote-upgrade`, which
-runs, with the version of the update's package:
+`htc-zygote upgrade-package` in the transient unit `htc-zygote-upgrade`. It
+refuses a version below the machine's minimum version of `htc-zygote`, and
+otherwise runs, with the version of the update's package:
 
 ```
 apt-get update -o Dir::Etc::SourceList=/etc/apt/sources.list.d/htc-fleet.sources -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=300
 apt-get install --yes --no-install-recommends --no-remove -o APT::Get::allow-downgrades=DOWNGRADE -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold htc-zygote=VERSION
 ```
 
-where `DOWNGRADE` is `true` if `VERSION` is at or above the machine's minimum
-version of `htc-zygote`, or it has none, and `false` otherwise,
-
 or
 
 ```
-dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False install htc-zygote-VERSION
+dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False COMMAND htc-zygote-VERSION
 ```
 
-with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
+where `DOWNGRADE` is `true` and `COMMAND` is `install`, or, if the agent's
+state cannot be read, so that the minimum is not known, `false` and
+`upgrade`; with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
 package's script reloads the agent, whose new version reports the update as
 installed; containers keep running. A version that the package manager fails
 to install, or that takes more than 15 minutes, is not tried again; the

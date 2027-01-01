@@ -96,7 +96,7 @@ func checkUpgrade(format, version string) error {
 // service's repository again, and no other's, then installs that one version,
 // what it strictly needs and nothing else, keeping changed configuration
 // files; it installs an older version only if downgrade is set. dnf uses the
-// service's repository alone.
+// service's repository alone, and upgrades only unless downgrade is set.
 func upgradeCommands(format, version string, downgrade bool) [][]string {
 	switch format {
 	case release.Deb:
@@ -108,15 +108,15 @@ func upgradeCommands(format, version string, downgrade bool) [][]string {
 				"htc-zygote=" + version},
 		}
 	case release.RPM:
+		verb := "install"
+		if !downgrade {
+			verb = "upgrade"
+		}
 		return [][]string{{dnf, "--assumeyes", "--refresh", "--repo=" + fleetRepo, "--setopt=install_weak_deps=False",
-			"install", "htc-zygote-" + version}}
+			verb, "htc-zygote-" + version}}
 	}
 	return nil
 }
-
-// updateMinimum is the lowest version of htc-zygote that the machine
-// accepts, or "". An older version may be installed only at or above it.
-var updateMinimum = func() (string, error) { return agent.UpdateMinimum(agent.DefaultPaths()) }
 
 // upgradeEnv is added to the environment of the package manager. needrestart
 // would otherwise restart services, Docker among them.
@@ -184,11 +184,15 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, UpgradeLimit)
 	defer cancel()
-	minimum, err := updateMinimum()
+	// A version below the minimum is refused. Without a known minimum, no
+	// older version is installed.
+	minimum, err := agent.UpdateMinimum(h.path(agent.DefaultPaths().StateDir()))
 	if err != nil {
-		return 1, fmt.Sprintf("could not read the minimum version: %v", err)
+		_, _ = fmt.Fprintf(out, "the minimum version is not known, so no older version is installed: %v\n", err)
+	} else if why := release.PackageBelowMinimum(version, minimum); why != "" {
+		return 1, fmt.Sprintf("htc-zygote %s is refused: %s", version, why)
 	}
-	for _, argv := range upgradeCommands(format, version, release.PackageBelowMinimum(version, minimum) == "") {
+	for _, argv := range upgradeCommands(format, version, err == nil) {
 		code, err := run(ctx, out, upgradeEnv, argv)
 		switch {
 		case ctx.Err() != nil:

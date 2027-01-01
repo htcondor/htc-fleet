@@ -109,27 +109,27 @@ func TestMinimumsAreKept(t *testing.T) {
 	if m := again.get().Minimums; m.Signed["a"] != "v1.2.0" || m.Fleet["a"] != "v1.3.0" || m.Update != "v1.4.0" {
 		t.Errorf("%+v", m)
 	}
-	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.4.0" {
+	if v, err := UpdateMinimum(cfg.stateDir); err != nil || v != "v1.4.0" {
 		t.Errorf("%q %v", v, err)
 	}
 	// UpdateMinimum is the higher of the signed one and the service's.
 	if err := st.update(func(s *State) { s.Minimums = s.Minimums.signedUpdate("v1.6.0") }); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.6.0" {
+	if v, err := UpdateMinimum(cfg.stateDir); err != nil || v != "v1.6.0" {
 		t.Errorf("signed: %q %v", v, err)
 	}
 	if err := st.update(func(s *State) { s.Minimums = s.Minimums.fleet("v1.7.0", "", "", "v2.0.0") }); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.7.0" {
+	if v, err := UpdateMinimum(cfg.stateDir); err != nil || v != "v1.7.0" {
 		t.Errorf("the service's: %q %v", v, err)
 	}
 	if again, err = openStore(cfg.stateDir); err != nil || again.get().Minimums.SignedUpdate != "v1.6.0" {
 		t.Errorf("%v %+v", err, again.get().Minimums)
 	}
 	cfg.stateDir = filepath.Join(t.TempDir(), "none")
-	if v, err := UpdateMinimum(cfg); err != nil || v != "" {
+	if v, err := UpdateMinimum(cfg.stateDir); err == nil || v != "" {
 		t.Errorf("without a state: %q %v", v, err)
 	}
 }
