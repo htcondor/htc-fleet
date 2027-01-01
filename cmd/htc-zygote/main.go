@@ -233,6 +233,27 @@ func checkSelf(goos, self string, rootOnly func(string) error) error {
 	return nil
 }
 
+// packageUpdates is what installs the packages of updates on a Mac, or on a
+// Linux machine whose htc-zygote is a package that systemd runs, and what
+// reads the keys that the package manager trusts where htc-zygote is a
+// Linux package.
+func packageUpdates(ctx context.Context, cfg *agent.Config) (*agent.Installer, func(context.Context) *api.RepositoryTrust) {
+	var installer *agent.Installer
+	var repoTrust func(context.Context) *api.RepositoryTrust
+	if runtime.GOOS == "darwin" {
+		installer = agent.NewInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"))
+	} else if format := setup.PackageFormat(ctx); format != "" {
+		installer = agent.NewPackageInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"), format, func(v, log, status string) error {
+			return setup.StartUpgrade(ctx, format, v, log, status)
+		})
+	}
+	if runtime.GOOS == "linux" && setup.Packaged(ctx) {
+		format := setup.OwnerFormat(ctx)
+		repoTrust = func(ctx context.Context) *api.RepositoryTrust { return setup.CheckRepository(ctx, format) }
+	}
+	return installer, repoTrust
+}
+
 // handOffLimit is how long requests to the Docker sockets of components get
 // to end, or to become streams, before the agent starts again.
 const handOffLimit = 5 * time.Second
@@ -267,19 +288,7 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		// This very program, even after an update replaced the file.
 		isolate = []string{running, "htc-zygote", "isolate"}
 	}
-	var installer *agent.Installer
-	var repoTrust func(context.Context) *api.RepositoryTrust
-	if runtime.GOOS == "darwin" {
-		installer = agent.NewInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"))
-	} else if format := setup.PackageFormat(ctx); format != "" {
-		installer = agent.NewPackageInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"), format, func(v, log, status string) error {
-			return setup.StartUpgrade(ctx, format, v, log, status)
-		})
-	}
-	if runtime.GOOS == "linux" && setup.Packaged(ctx) {
-		format := setup.OwnerFormat(ctx)
-		repoTrust = func(ctx context.Context) *api.RepositoryTrust { return setup.CheckRepository(ctx, format) }
-	}
+	installer, repoTrust := packageUpdates(ctx, cfg)
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer, RepositoryTrust: repoTrust,
 		Mode: func(ctx context.Context) string { return setup.SelfUpdate(ctx, cfg) },

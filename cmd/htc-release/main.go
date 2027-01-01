@@ -148,70 +148,82 @@ func run(args []string) error {
 		return endorsementCommand(args[0], arg, &endorsing{key: *keyFile, pub: *pub, names: *names, fleets: *fleets, allFleets: *allFleets,
 			fleet: *fleet, days: *days, note: *note, endorsements: endorsements})
 	case "sign-update":
-		u, err := newUpdate(arg, *version, *epoch)
-		if err != nil {
-			return err
-		}
-		var sums map[string]string
-		var repoSum string
-		if *packages != "" {
-			if sums, err = packageSums(*packages, *version); err != nil {
-				return err
-			}
-			if repoSum, err = repositorySum(*packages, *version); err != nil {
-				return err
-			}
-		}
-		key, err := readKey(*keyFile)
-		if err != nil {
-			return err
-		}
-		f, err := release.SignUpdateFile(u, sums, key)
-		if err != nil {
-			return err
-		}
-		if repoSum != "" {
-			if err := f.SignRepository(release.RepositoryFile(*version), repoSum, key); err != nil {
-				return err
-			}
-		}
-		return printJSON(f)
+		return signUpdate(arg, *version, *epoch, *packages, *keyFile)
 	case "verify-update":
-		e, keys, err := readEnvelope(arg, *pub)
-		if err != nil {
-			return err
-		}
-		f := &release.UpdateFile{Envelope: *e}
-		if err := readJSON(arg, f); err != nil {
-			return err
-		}
-		u, err := release.OpenUpdate(&f.Envelope, keys)
-		if err != nil {
-			return err
-		}
-		l, err := release.OpenPackages(f, keys)
-		if err != nil {
-			return err
-		}
-		x, err := release.OpenRepository(f, keys)
-		if err != nil {
-			return err
-		}
-		out := struct {
-			*release.Update
-			Packages   map[string]string `json:"packages,omitempty"`
-			Repository map[string]string `json:"repository,omitempty"`
-		}{Update: u}
-		if l != nil {
-			out.Packages = l.Packages
-		}
-		if x != nil {
-			out.Repository = map[string]string{x.Name: x.SHA256}
-		}
-		return printJSON(out)
+		return verifyUpdate(arg, *pub)
 	}
 	fs.Usage()
 	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// signUpdate signs the update of the builds in dir, with the packages in
+// packagesDir, if it is not "", and their repository indexes.
+func signUpdate(dir, version string, epoch int, packages, keyFile string) error {
+	u, err := newUpdate(dir, version, epoch)
+	if err != nil {
+		return err
+	}
+	var sums map[string]string
+	var repoSum string
+	if packages != "" {
+		if sums, err = packageSums(packages, version); err != nil {
+			return err
+		}
+		if repoSum, err = repositorySum(packages, version); err != nil {
+			return err
+		}
+	}
+	key, err := readKey(keyFile)
+	if err != nil {
+		return err
+	}
+	f, err := release.SignUpdateFile(u, sums, key)
+	if err != nil {
+		return err
+	}
+	if repoSum != "" {
+		if err := f.SignRepository(release.RepositoryFile(version), repoSum, key); err != nil {
+			return err
+		}
+	}
+	return printJSON(f)
+}
+
+// verifyUpdate checks an update.json against the public keys in pub and
+// prints what it says.
+func verifyUpdate(arg, pub string) error {
+	e, keys, err := readEnvelope(arg, pub)
+	if err != nil {
+		return err
+	}
+	f := &release.UpdateFile{Envelope: *e}
+	if err := readJSON(arg, f); err != nil {
+		return err
+	}
+	u, err := release.OpenUpdate(&f.Envelope, keys)
+	if err != nil {
+		return err
+	}
+	l, err := release.OpenPackages(f, keys)
+	if err != nil {
+		return err
+	}
+	x, err := release.OpenRepository(f, keys)
+	if err != nil {
+		return err
+	}
+	out := struct {
+		*release.Update
+		Packages   map[string]string `json:"packages,omitempty"`
+		Repository map[string]string `json:"repository,omitempty"`
+	}{Update: u}
+	if l != nil {
+		out.Packages = l.Packages
+	}
+	if x != nil {
+		out.Repository = map[string]string{x.Name: x.SHA256}
+	}
+	return printJSON(out)
 }
 
 // endorsing are the flags of the commands that know endorsements.
