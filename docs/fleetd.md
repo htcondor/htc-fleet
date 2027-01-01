@@ -1160,6 +1160,7 @@ Settings for the whole fleet:
 | `FLEET_DEFAULT_PROFILE_WSL` | `FLEET_DEFAULT_PROFILE` | The profile of a new Windows PC |
 | `FLEET_DEFAULT_PROFILE_MAC` | `FLEET_DEFAULT_PROFILE` | The profile of a new Mac |
 | `FLEET_RELEASE_VERSION` | none | The version of the release of a profile whose `FLEET_RELEASE` is a name alone, such as `v0.1.1-rc.14`, unless the profile sets `FLEET_RELEASE_VERSION` |
+| `FLEET_MINIMUM_VERSION` | none | The lowest version, such as `v0.1.1`, of a release and of `htc-zygote` that machines accept from now on. A machine lowers it to the version it runs, and never lowers the value it keeps. A commit whose profiles name a release below it, or whose version is not of that form, is refused |
 | `FLEET_UPDATE_OFFER` | `true` | Offer machines newer builds of `htc-zygote` |
 | `FLEET_UPDATE_PROFILES` | every profile | Offer them only to machines with these profiles. An empty value is refused |
 | `FLEET_UPDATE_SPREAD` | `24h` | Offer an update to machines in turn over this time, between `1h` and `720h` |
