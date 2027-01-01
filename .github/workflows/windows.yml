@@ -289,7 +289,7 @@ jobs:
         with:
           name: windows-packages
           path: bin/packages
-      - name: An address that is not https stops it before anything is installed
+      - name: An http address stops it before anything is installed
         shell: pwsh
         run: |
           $logs = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\setup"
@@ -299,7 +299,7 @@ jobs:
           if ($p.ExitCode -eq 0) { throw 'setup accepted an http address' }
           $said = Get-Content "$logs\refused_*Prepare*.log" -Raw
           $said
-          if ($said -notmatch 'is not an https address') { throw 'htc-wsl prepare did not say why' }
+          if ($said -notmatch '"http://fleet\.invalid" is an http address: a fleet''s address is https') { throw 'htc-wsl prepare did not say why' }
           if (Get-Service htc-wsl -ErrorAction SilentlyContinue) { throw 'the service was installed all the same' }
           exit 0
       - name: setup.exe SERVICE=https://fleet.invalid /quiet /norestart
