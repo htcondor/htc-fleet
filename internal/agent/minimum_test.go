@@ -72,6 +72,22 @@ func TestMinimumsOnlyRise(t *testing.T) {
 	if m.checkUpdate("v1.1.0") != "" || (Minimums{}).checkUpdate("dev") != "" {
 		t.Error("an update at the minimum, or with none, is refused")
 	}
+
+	// The signed minimum of htc-zygote is not lowered to what runs, and the
+	// higher of the two applies to updates.
+	m = m.signedUpdate("v1.3.0")
+	m = m.signedUpdate("v1.2.0")
+	m = m.signedUpdate("")
+	if m.SignedUpdate != "v1.3.0" || m.Update != "v1.1.0" {
+		t.Errorf("signed update: %+v", m)
+	}
+	if why := m.checkUpdate("v1.2.5"); why != "update v1.2.5 is refused: version v1.2.5 is below the minimum version v1.3.0, which this machine keeps for htc-zygote (signed in a release that ran here)" {
+		t.Errorf("%q", why)
+	}
+	m = m.fleet("v1.4.0", "", "", "v1.5.0")
+	if why := m.checkUpdate("v1.3.5"); why != "update v1.3.5 is refused: version v1.3.5 is below the minimum version v1.4.0, which this machine keeps for htc-zygote (FLEET_MINIMUM_VERSION of the service)" {
+		t.Errorf("%q", why)
+	}
 }
 
 // The minimums are kept with the state, across a restart, and
@@ -95,6 +111,22 @@ func TestMinimumsAreKept(t *testing.T) {
 	}
 	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.4.0" {
 		t.Errorf("%q %v", v, err)
+	}
+	// UpdateMinimum is the higher of the signed one and the service's.
+	if err := st.update(func(s *State) { s.Minimums = s.Minimums.signedUpdate("v1.6.0") }); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.6.0" {
+		t.Errorf("signed: %q %v", v, err)
+	}
+	if err := st.update(func(s *State) { s.Minimums = s.Minimums.fleet("v1.7.0", "", "", "v2.0.0") }); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := UpdateMinimum(cfg); err != nil || v != "v1.7.0" {
+		t.Errorf("the service's: %q %v", v, err)
+	}
+	if again, err = openStore(cfg.stateDir); err != nil || again.get().Minimums.SignedUpdate != "v1.6.0" {
+		t.Errorf("%v %+v", err, again.get().Minimums)
 	}
 	cfg.stateDir = filepath.Join(t.TempDir(), "none")
 	if v, err := UpdateMinimum(cfg); err != nil || v != "" {
@@ -189,7 +221,8 @@ func TestFleetMinimum(t *testing.T) {
 }
 
 // A release signed by an endorsed key raises the minimum of its own name
-// alone, and one of a name that its key may not sign raises nothing.
+// alone, and not that of htc-zygote; one of a name that its key may not sign
+// raises nothing.
 func TestEndorsedMinimum(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		fleetKey, err := release.GenerateKey()
@@ -197,8 +230,10 @@ func TestEndorsedMinimum(t *testing.T) {
 			t.Fatal(err)
 		}
 		endorsed := []*release.Envelope{w.endorsement(w.signer, fleetKey.PublicKey(), nil)} // for "sample"
-		runningVersion(w, api.Desired{Release: signedBy(t, versioned("v2.0.0", "v2.0.0"), fleetKey), Endorsements: endorsed})
-		if m := w.agent.store.get().Minimums; m.Signed["sample"] != "v2.0.0" || len(m.Signed) != 1 {
+		r := versioned("v2.0.0", "v2.0.0")
+		r.ZygoteMinimumVersion = "v3.0.0" // ignored: it is not for a name of a release
+		runningVersion(w, api.Desired{Release: signedBy(t, r, fleetKey), Endorsements: endorsed})
+		if m := w.agent.store.get().Minimums; m.Signed["sample"] != "v2.0.0" || len(m.Signed) != 1 || m.SignedUpdate != "" {
 			t.Fatalf("%+v", m)
 		}
 		other := versioned("v9.0.0", "v9.0.0")
@@ -248,6 +283,64 @@ func TestPackageBelowTheMinimum(t *testing.T) {
 		w.fleet.Want(d)
 		w.until("a refusal", 10*time.Minute, func() bool {
 			return strings.Contains(w.fleet.Status().UpdateError, "update v1.1.0 is refused: version v1.1.0 is below the minimum version v1.2.0")
+		})
+		if got := f.installs(); len(got) != 0 {
+			t.Errorf("installed %q", got)
+		}
+	})
+}
+
+// zygoteMinimum is sample of a version, with a minimum version of htc-zygote.
+func zygoteMinimum(version, minimum string) *release.Release {
+	r := sample(version)
+	r.ZygoteMinimumVersion = minimum
+	return r
+}
+
+// A release that ran well raises the minimum of htc-zygote to its own, even
+// above the version that runs, which goes on. An update to the program that
+// runs is not refused, and one below the minimum is.
+func TestSignedUpdateMinimum(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		w.installed()
+		w.program.Version = "v1.2.0"
+		rel := w.signed(zygoteMinimum("1", "v1.3.0"))
+		runningVersion(w, api.Desired{Release: rel})
+		if m := w.agent.store.get().Minimums; m.SignedUpdate != "v1.3.0" || m.Update != "" {
+			t.Fatalf("%+v", m)
+		}
+
+		g := w.fleet.Want(api.Desired{Release: rel, Update: w.update("v1.2.0", goodProgram+"v1", 1)})
+		w.until("the update of what runs", 10*time.Minute, func() bool {
+			return w.settled(g) && w.agent.store.get().UpdateEpoch == 1
+		})
+		if why := w.fleet.Status().UpdateError; why != "" {
+			t.Errorf("the program that runs: %q", why)
+		}
+
+		w.fleet.Offer(buildName, []byte(goodProgram+"v1.2.5"))
+		w.fleet.Want(api.Desired{Release: rel, Update: w.update("v1.2.5", goodProgram+"v1.2.5", 1)})
+		w.until("a refusal", 10*time.Minute, func() bool {
+			return w.fleet.Status().UpdateError == "update v1.2.5 is refused: version v1.2.5 is below the minimum version v1.3.0, which this machine keeps for htc-zygote (signed in a release that ran here)"
+		})
+		if !w.runs("ep", "1") {
+			t.Error("what ran stopped")
+		}
+	})
+}
+
+// A package below the signed minimum of htc-zygote is not installed.
+func TestPackageBelowTheSignedMinimum(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		f := &fakeManager{}
+		w.linuxProgram("v1.2.0", api.SelfUpdatePackage, release.RPM, f)
+		rel := w.signed(zygoteMinimum("1", "v1.3.0"))
+		runningVersion(w, api.Desired{Release: rel})
+		d := w.linuxUpdate("v1.2.5", 0, release.RPM, true)
+		d.Release = rel
+		w.fleet.Want(d)
+		w.until("a refusal", 10*time.Minute, func() bool {
+			return strings.Contains(w.fleet.Status().UpdateError, "update v1.2.5 is refused: version v1.2.5 is below the minimum version v1.3.0, which this machine keeps for htc-zygote (signed in a release that ran here)")
 		})
 		if got := f.installs(); len(got) != 0 {
 			t.Errorf("installed %q", got)

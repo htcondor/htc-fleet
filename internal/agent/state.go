@@ -98,6 +98,9 @@ type Minimums struct {
 	// to the version of this program that ran when it came. It is of
 	// htc-zygote.
 	Update string `json:"update,omitempty"`
+	// SignedUpdate is the highest minimum version of htc-zygote of the
+	// releases signed by this machine's own keys that ran well here.
+	SignedUpdate string `json:"signed_update,omitempty"`
 }
 
 // ofRelease is the minimum version of a release name, and what set it.
@@ -121,11 +124,23 @@ func (m Minimums) checkRelease(r *release.Release) error {
 	return nil
 }
 
+// ofUpdate is the minimum version of htc-zygote, and what set it.
+func (m Minimums) ofUpdate() (minimum, from string) {
+	switch minimum = release.HigherMinimum(m.SignedUpdate, m.Update); minimum {
+	case "":
+		return "", ""
+	case m.SignedUpdate:
+		return minimum, "signed in a release that ran here"
+	}
+	return minimum, "FLEET_MINIMUM_VERSION of the service"
+}
+
 // checkUpdate says why an update of this program to a version is refused, or
 // returns "".
 func (m Minimums) checkUpdate(version string) string {
-	if why := release.BelowMinimum(version, m.Update); why != "" {
-		return fmt.Sprintf("update %s is refused: %s, which this machine keeps for htc-zygote (FLEET_MINIMUM_VERSION of the service)", version, why)
+	minimum, from := m.ofUpdate()
+	if why := release.BelowMinimum(version, minimum); why != "" {
+		return fmt.Sprintf("update %s is refused: %s, which this machine keeps for htc-zygote (%s)", version, why, from)
 	}
 	return ""
 }
@@ -133,6 +148,14 @@ func (m Minimums) checkUpdate(version string) string {
 // signed is m with the minimum version of a release that ran well.
 func (m Minimums) signed(name, minimum string) Minimums {
 	m.Signed = raised(m.Signed, name, minimum)
+	return m
+}
+
+// signedUpdate is m with the minimum version of htc-zygote of a release,
+// signed by one of this machine's own keys, that ran well. Being signed, it
+// is not lowered to the version of this program that runs.
+func (m Minimums) signedUpdate(minimum string) Minimums {
+	m.SignedUpdate = release.HigherMinimum(m.SignedUpdate, minimum)
 	return m
 }
 
@@ -232,7 +255,8 @@ func UpdateMinimum(cfg *Config) (string, error) {
 	if err := readJSON(filepath.Join(cfg.stateDir, "state.json"), &s); err != nil {
 		return "", err
 	}
-	return s.Minimums.Update, nil
+	minimum, _ := s.Minimums.ofUpdate()
+	return minimum, nil
 }
 
 // WaitingAt reads the state that cfg names, without the agent, and returns

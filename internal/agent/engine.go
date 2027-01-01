@@ -1704,7 +1704,7 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
 			s.Epochs = epochRan(s.Epochs, p.rel.Name, p.rel.Epoch)
-			s.Minimums = s.Minimums.signed(p.rel.Name, p.rel.MinimumVersion)
+			s.Minimums = e.ranWell(s.Minimums, p)
 			if !p.endorsed {
 				s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
 			}
@@ -1715,6 +1715,22 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 	if !e.working() && !e.goal.trial {
 		e.prune(ctx, p, s)
 	}
+}
+
+// ranWell is m once the release of p has run well. The minimum version of
+// htc-zygote comes only from a release signed by one of this machine's own
+// keys: an endorsement is for names of releases, and that minimum is for the
+// whole machine.
+func (e *engine) ranWell(m Minimums, p *plan) Minimums {
+	m = m.signed(p.rel.Name, p.rel.MinimumVersion)
+	switch {
+	case !p.endorsed:
+		m = m.signedUpdate(p.rel.ZygoteMinimumVersion)
+	case p.rel.ZygoteMinimumVersion != "":
+		e.log.Warn("ignored the minimum version of htc-zygote of a release signed by an endorsed key",
+			"release", p.rel.Name, "version", p.rel.Version, "minimum", p.rel.ZygoteMinimumVersion)
+	}
+	return m
 }
 
 func (e *engine) applied(s *State) {
