@@ -291,6 +291,39 @@ type webAgent struct {
 	// Package says that the machine installs the packages of updates itself
 	// where it is let.
 	Package bool `json:"package,omitempty"`
+	// Repository says which keys the machine's package manager trusts for
+	// the service's repository; it is empty where htc-zygote is not a Linux
+	// package.
+	Repository string `json:"repository,omitempty"`
+}
+
+// linuxPackage reports whether htc-zygote on the host is a deb or an RPM.
+func linuxPackage(h *store.Host) bool {
+	if h.Status == nil || isMac(h) {
+		return false
+	}
+	return h.Status.RepositoryTrust != nil || h.Status.SelfUpdate == api.SelfUpdatePackage || api.InstallsPackages(h.Status.SelfUpdate)
+}
+
+// repositoryText says which keys the host's package manager trusts for the
+// service's repository, or "" if htc-zygote there is not a Linux package.
+func repositoryText(h *store.Host) string {
+	if !linuxPackage(h) {
+		return ""
+	}
+	t := h.Status.RepositoryTrust
+	if t == nil {
+		return "Not known: this version of htc-zygote does not say."
+	}
+	switch t.State {
+	case api.TrustRelease:
+		return "The package manager trusts the release package keys alone."
+	case api.TrustService:
+		return "The package manager trusts this service's repository key: " + t.Reason + "."
+	case api.TrustNone:
+		return "The machine has no repository of this service."
+	}
+	return "Not known: " + t.Reason + "."
 }
 
 func (s *Server) agent(h *store.Host) webAgent {
@@ -307,6 +340,7 @@ func (s *Server) agent(h *store.Host) webAgent {
 		return out
 	}
 	out.Updates, out.Error, out.Last, out.Package = h.Status.SelfUpdate, h.Status.UpdateError, h.Status.Updated, installsPackages(h)
+	out.Repository = repositoryText(h)
 	if d := h.Status.UpdateDigest; d != "" && st != nil && st.update != nil && (d != st.update.Digest || runsUpdate(h, st.update)) {
 		out.Error = "" // it is about an update that is no longer offered, or about the installation
 	}
@@ -373,6 +407,23 @@ type webUpdateInfo struct {
 	// Excused could not install it when staff resumed it, and are offered
 	// it again only through Update now.
 	Excused []webImpact `json:"excused"`
+
+	Repository webRepositoryTrust `json:"repository"`
+}
+
+// webRepositoryTrust is which machines still trust the service's
+// repository key.
+type webRepositoryTrust struct {
+	// Signs is FLEETD_SIGN_PACKAGE_INDEXES.
+	Signs bool `json:"signs"`
+	// ServiceKey counts the machines whose package manager trusts the
+	// service's key: Recent reported it within offlineAfter, Silent before.
+	ServiceKey int         `json:"service_key"`
+	Recent     []webImpact `json:"recent"`
+	Silent     []webImpact `json:"silent"`
+	// Unknown cannot tell, and Older run a version that does not say.
+	Unknown []webImpact `json:"unknown"`
+	Older   []webImpact `json:"older"`
 }
 
 func (s *Server) webUpdates(w http.ResponseWriter, r *http.Request, _ *request) {
@@ -389,7 +440,8 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}, Excused: []webImpact{}}
+	out := &webUpdateInfo{OnlyProfiles: []string{}, Failing: []webImpact{}, Excused: []webImpact{},
+		Repository: webRepositoryTrust{Signs: s.cfg.SignPackageIndexes, Recent: []webImpact{}, Silent: []webImpact{}, Unknown: []webImpact{}, Older: []webImpact{}}}
 	if snap := s.snapshot(); snap != nil {
 		u := snap.Fleet.Updates
 		out.Offer, out.Spread, out.StopAfter = u.Offer, u.Spread.D().String(), u.StopAfter
@@ -405,6 +457,22 @@ func (s *Server) updateInfo(ctx context.Context) (*webUpdateInfo, error) {
 	for _, h := range hosts {
 		if h.State != store.StateActive {
 			continue
+		}
+		if linuxPackage(h) {
+			r := &out.Repository
+			switch t := h.Status.RepositoryTrust; {
+			case t == nil:
+				r.Older = append(r.Older, webImpact{ID: h.ID, Label: h.Label, Problem: "htc-zygote " + h.Machine.Zygote})
+			case t.State == api.TrustService:
+				r.ServiceKey++
+				if time.Since(h.SeenAt) <= offlineAfter {
+					r.Recent = append(r.Recent, webImpact{ID: h.ID, Label: h.Label, Problem: t.Reason})
+				} else {
+					r.Silent = append(r.Silent, webImpact{ID: h.ID, Label: h.Label, Problem: t.Reason})
+				}
+			case t.State == api.TrustUnknown:
+				r.Unknown = append(r.Unknown, webImpact{ID: h.ID, Label: h.Label, Problem: t.Reason})
+			}
 		}
 		a := s.agent(h)
 		if a.Error != "" {
