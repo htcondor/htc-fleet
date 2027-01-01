@@ -368,12 +368,8 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 			bad(file, err)
 			continue
 		}
-		if err = p.check(r.Release); err != nil {
+		if err = p.checkWith(r.Release, confFleet.MinimumVersion); err != nil {
 			bad(file, err)
-			continue
-		}
-		if why := release.BelowMinimum(r.Version, confFleet.MinimumVersion); why != "" {
-			bad(file, fmt.Errorf("release %s: %s (%s of %s)", p.Release, why, knobMinimumVersion.Name(), fleetConf))
 			continue
 		}
 		p.File = file
@@ -406,6 +402,18 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		return nil, err
 	}
 	return s, nil
+}
+
+// checkWith is check, and also requires that the profile's release is not
+// below minimum, FLEET_MINIMUM_VERSION of fleet.conf.
+func (p *Profile) checkWith(r *release.Release, minimum string) error {
+	if err := p.check(r); err != nil {
+		return err
+	}
+	if why := release.BelowMinimum(r.Version, minimum); why != "" {
+		return fmt.Errorf("release %s: %s (%s of %s)", p.Release, why, knobMinimumVersion.Name(), fleetConf)
+	}
+	return nil
 }
 
 // check requires that the profile's values render. A variable without a value
