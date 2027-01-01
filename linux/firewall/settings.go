@@ -211,6 +211,11 @@ func BrokerState() Broker {
 // refuse, and whether its default route may be used.
 type WindowsReport struct {
 	Refused []netip.Prefix
+	// NotLANs are Windows' own addresses and those of its networks that are
+	// not its LANs, such as a VPN's: HTCondor's daemons do not reach access
+	// points there either. A report that does not say which are its LANs
+	// has every network here.
+	NotLANs []netip.Prefix
 	Usable  bool
 }
 
@@ -236,12 +241,28 @@ func windowsHost(now *float64) (*WindowsReport, error) {
 			values[name] = value
 		}
 	}
-	words := strings.Fields(strings.ReplaceAll(values["HostNets"]+","+values["HostAddresses"], ",", " "))
-	nets, err := Networks(words, 4)
+	list := func(name string) ([]netip.Prefix, error) {
+		return Networks(strings.Fields(strings.ReplaceAll(values[name], ",", " ")), 4)
+	}
+	nets, err := list("HostNets")
 	if err != nil {
 		return nil, err
 	}
-	report := &WindowsReport{Refused: nets}
+	own, err := list("HostAddresses")
+	if err != nil {
+		return nil, err
+	}
+	lans, err := list("HostLANs")
+	if err != nil {
+		return nil, err
+	}
+	report := &WindowsReport{Refused: slices.Concat(nets, own)}
+	for _, n := range nets {
+		if !slices.Contains(lans, n) {
+			report.NotLANs = append(report.NotLANs, n)
+		}
+	}
+	report.NotLANs = append(report.NotLANs, own...)
 	t, err := strconv.ParseFloat(values["Time"], 64)
 	if err != nil {
 		return report, nil

@@ -101,7 +101,7 @@ reload=true
 default=
 type=string
 pattern=([0-9.]+(/[0-9]+)?(,[0-9.]+(/[0-9]+)?)*)?
-description=Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas
+description=Private or local networks that jobs and HTCondor may reach: IPv4 CIDRs separated by commas. HTCondor needs none for the pool, nor for access points on the LAN on port 9618
 
 [HTC_EP_BLOCKED_NETWORKS]
 reload=true

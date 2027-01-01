@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -871,12 +872,119 @@ func TestThePoolIsNoExceptionWhenHTCondorGoesThroughTheBroker(t *testing.T) {
 	if len(Lookup("")) != 0 {
 		t.Error("lookup of nothing")
 	}
-	_, lines := rules(t, rulesCase{pool: []netip.Addr{}})
+	_, lines := rules(t, rulesCase{pool: []netip.Addr{}, conf: map[string]string{"OUTBOUND_CCB": "true"}})
 	for _, l := range lines {
 		if strings.Contains(l, "9618") {
 			t.Error(l)
 		}
 	}
+}
+
+const accessPoints = `iifname { "htc-ep0", "chtc-ep0" } oifname { "lan0" } ip daddr != @not_access_points tcp dport 9618 accept`
+
+// forJobs are the lines of the chain that jobs' traffic passes through, with
+// those that name only the execution point's bridges left out.
+func forJobs(lines []string) []string {
+	var out []string
+	for _, l := range chain(lines) {
+		if !strings.HasPrefix(l, `iifname { "htc-ep0", "chtc-ep0" } `) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// notAccessPoints is the not_access_points set's elements as the rules
+// give them.
+func notAccessPoints(t *testing.T, lines []string) []string {
+	t.Helper()
+	i := slices.Index(lines, "set not_access_points {")
+	if i < 0 || !strings.HasPrefix(lines[i+4], "elements = { ") {
+		t.Fatal(lines)
+	}
+	return strings.Split(strings.TrimSuffix(strings.TrimPrefix(lines[i+4], "elements = { "), " }"), ", ")
+}
+
+func TestAccessPointsOnTheLANAreReachedByHTCondorOnPort9618(t *testing.T) {
+	_, lines := rules(t, rulesCase{})
+	beforeRefusal(t, chain(lines), accessPoints)
+	got := notAccessPoints(t, lines)
+	// Not the LAN, nor the private ranges that a LAN may use
+	for _, n := range []string{"203.0.113.0/24", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"} {
+		if slices.Contains(got, n) {
+			t.Error(n)
+		}
+	}
+	// The gateway, and the reserved ranges and the clouds' services
+	for _, n := range []string{"203.0.113.254/32", "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "224.0.0.0/4"} {
+		if !slices.Contains(got, n) {
+			t.Error(n)
+		}
+	}
+}
+
+func TestJobsAreRefusedTheLANAsBefore(t *testing.T) {
+	// The same machine, with HTCondor going through the broker, has no
+	// exception for the access points; what applies to the jobs is the same.
+	for _, c := range []rulesCase{
+		{},
+		{conf: map[string]string{"ALLOW_NETS": "10.1.2.0/24", "BLOCK_NETS": "198.51.100.0/24"}},
+		{found: [][]byte{route(dst("10.0.0.0", 8), scope(rtScopeLink), oif(vpn))}, farEnds: []string{"10.8.0.1"}},
+	} {
+		_, with := rules(t, c)
+		if !slices.Contains(with, accessPoints) {
+			t.Fatal(with)
+		}
+		conf := maps.Clone(c.conf)
+		if conf == nil {
+			conf = map[string]string{}
+		}
+		conf["OUTBOUND_CCB"] = "true"
+		c.conf = conf
+		_, without := rules(t, c)
+		if slices.Contains(without, accessPoints) {
+			t.Error("the exception through the broker")
+		}
+		equal(t, forJobs(with), forJobs(without))
+		for _, l := range forJobs(with) {
+			if strings.Contains(l, "not_access_points") || strings.Contains(l, "9618") {
+				t.Error("for the jobs:", l)
+			}
+		}
+	}
+}
+
+func TestAccessPointsAreNotReachedThroughATunnelNorInBlockedNetworks(t *testing.T) {
+	l := scope(rtScopeLink)
+	s, lines := rules(t, rulesCase{found: [][]byte{route(dst("198.51.100.0", 24), l, oif(vpn)),
+		route(dst("192.0.2.0", 24), multipath(through("203.0.113.254"), hop{"10.8.0.1", vpn}), oif(0))},
+		farEnds: []string{"10.8.0.1"}, conf: map[string]string{"BLOCK_NETS": "203.0.113.128/25"}})
+	if !slices.Contains(lines, accessPoints) {
+		t.Error("only the way out's interface:", lines)
+	}
+	got := notAccessPoints(t, lines)
+	for _, n := range []string{"203.0.113.128/25", "192.0.2.0/24", "10.8.0.1/32", "203.0.113.254/32"} {
+		if !slices.Contains(got, n) {
+			t.Error(n)
+		}
+	}
+	equal(t, texts(s.NotAccessPoints), got)
+}
+
+func TestWithoutAWayOutHTCondorReachesNoAccessPoint(t *testing.T) {
+	_, lines := rules(t, rulesCase{found: [][]byte{route(scope(rtScopeLink), oif(vpn))}, noDefault: true})
+	if strings.Contains(strings.Join(lines, "\n"), "@not_access_points tcp dport") {
+		t.Error(lines)
+	}
+	closed := Rules(Closed(addrs("203.0.113.50")), Comment)
+	if strings.Contains(closed, "@not_access_points tcp dport") {
+		t.Error(closed)
+	}
+	var trimmed []string
+	for _, l := range strings.Split(closed, "\n") {
+		trimmed = append(trimmed, strings.TrimSpace(l))
+	}
+	equal(t, notAccessPoints(t, trimmed), texts(reserved), "the set of rules that let nothing out")
 }
 
 func TestALookupThatFailsKeepsTheLastAnswerForAWhile(t *testing.T) {
@@ -1111,6 +1219,39 @@ func TestWindowsNetworksAreRefused(t *testing.T) {
 	}
 }
 
+func TestHTCondorReachesAccessPointsOnWindowsLANsAlone(t *testing.T) {
+	report := "HostAddresses = 198.51.100.5, 172.28.0.1\nHostNets = 10.1.0.0/16, 172.28.0.0/20, 198.51.100.0/24, 198.51.100.5/32\n" +
+		"HostLANs = 198.51.100.0/24, 198.51.100.5/32\nDefaultRouteOK = True\nNetworkingMode = nat\nTime = 95\n"
+	w, err := host(t, ptr(report), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows itself, its VPN's network and its own switch's, but not its LAN
+	equal(t, texts(w.NotLANs), []string{"10.1.0.0/16", "172.28.0.0/20", "198.51.100.5/32", "172.28.0.1/32"})
+	s, text := windowsRules(t, w)
+	if !strings.Contains(text, accessPoints) {
+		t.Error(text)
+	}
+	for _, n := range []string{"10.1.0.0/16", "172.28.0.0/20", "198.51.100.5/32", "172.28.0.1/32"} {
+		if !slices.Contains(s.NotAccessPoints, netip.MustParsePrefix(n)) {
+			t.Error(n)
+		}
+	}
+	if slices.Contains(s.NotAccessPoints, netip.MustParsePrefix("198.51.100.0/24")) {
+		t.Error("the LAN")
+	}
+	// The jobs are refused the LAN as before.
+	if !slices.Contains(strings.Split(s.Blocked(), ","), "198.51.100.0/24") {
+		t.Error(s.Blocked())
+	}
+	// A report that does not say which are the LANs has none.
+	w, err = host(t, ptr(windowsReport), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, texts(w.NotLANs), texts(w.Refused))
+}
+
 func TestWithoutAUsableDefaultRouteThereIsNoGateway(t *testing.T) {
 	w, err := host(t, nil, true)
 	if err != nil {
@@ -1198,6 +1339,13 @@ table inet htc_ep {
         type ipv4_addr . ifname . ipv4_addr
         elements = { 203.0.113.53 . "lan0" . 203.0.113.53 }
     }
+    # Where HTCondor's daemons may not reach an access point, even out of a way out
+    set not_access_points {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = { 0.0.0.0/8, 127.0.0.0/8, 168.63.129.16/32, 169.254.0.0/16, 192.0.0.0/24, 198.18.0.0/15, 203.0.113.254/32, 224.0.0.0/4, 240.0.0.0/4 }
+    }
     chain from_container {
         ct state established,related accept
         # This machine, and the ports that it publishes for containers
@@ -1206,6 +1354,7 @@ table inet htc_ep {
         meta nfproto ipv6 drop
         meta l4proto { tcp, udp } th dport 53 ip daddr . oifname . rt ip nexthop @resolvers accept
         iifname { "htc-ep0", "chtc-ep0" } ip daddr { 203.0.113.50 } tcp dport 9618 accept
+        iifname { "htc-ep0", "chtc-ep0" } oifname { "lan0" } ip daddr != @not_access_points tcp dport 9618 accept
         ip daddr @blocked reject with icmp admin-prohibited
         oifname . ip daddr @gateways reject with icmp admin-prohibited
         tcp dport 25 reject

@@ -379,11 +379,16 @@ func TestHostFrom(t *testing.T) {
 		{Prefix: p("224.0.0.0/4"), Up: true},
 		{Prefix: p("192.168.5.0/24"), Hardware: true, Up: false},
 		{Prefix: p("10.1.0.0/16"), NextHop: a("10.255.0.1"), Up: true},
+		{Prefix: p("10.2.0.0/16"), NextHop: a("128.104.10.1"), Hardware: true, Up: true},
+		// A network that the LAN and a VPN's adapter both lead to
+		{Prefix: p("198.51.100.0/24"), Hardware: true, Up: true},
+		{Prefix: p("198.51.100.0/24"), NextHop: a("10.255.0.1"), Up: true},
 	}
 	h := HostFrom(routes, []netip.Addr{a("128.104.10.5"), a("127.0.0.1"), a("172.28.0.1"), a("fe80::1")}, "nat")
 	r := h.Report().Text()
-	want := "HostAddresses = 128.104.10.5, 172.28.0.1\nHostNets = 10.1.0.0/16, 128.104.10.0/24, 128.104.10.5/32, 172.28.0.0/20\n" +
-		"DefaultRouteOK = True\nNetworkingMode = nat\n"
+	want := "HostAddresses = 128.104.10.5, 172.28.0.1\n" +
+		"HostNets = 10.1.0.0/16, 10.2.0.0/16, 128.104.10.0/24, 128.104.10.5/32, 172.28.0.0/20, 198.51.100.0/24\n" +
+		"HostLANs = 10.2.0.0/16, 128.104.10.0/24, 128.104.10.5/32\nDefaultRouteOK = True\nNetworkingMode = nat\n"
 	if r != want {
 		t.Errorf("got\n%swant\n%s", r, want)
 	}

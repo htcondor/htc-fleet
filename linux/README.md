@@ -7,7 +7,7 @@ of its own.
 
 | Component | |
 |---|---|
-| `guard` | Keeps jobs and HTCondor off the machine and its local networks. Nothing else starts before it. |
+| `guard` | Keeps jobs off the machine and its local networks, and HTCondor too but for the pool and access points on port 9618. Nothing else starts before it. |
 | `watch` | Sees whether the owner is using the machine, and how much memory is free |
 | `vpn` | Carries jobs' traffic through a broker (`chtc-spark-vpn` only) |
 | `cache` | Keeps public objects of the [OSDF](https://osg-htc.org/services/osdf) that jobs download, if it is given disk space |
@@ -43,8 +43,9 @@ how the parts work together.
 The machine needs Linux on ARM or x86-64, Docker 23 or later with the NVIDIA Container
 Toolkit, systemd, cgroup v2 and nftables. Jobs never reach the machine's
 networks, including its own VPNs. The exceptions: the execution point reaches
-the pool on port 9618 at any address, unless `USE_OUTBOUND_CCB` is on, and the
-broker on its port at public
+the pool on port 9618 at any address, and access points on port 9618 on the
+networks of the way out described below, the LAN included, unless
+`USE_OUTBOUND_CCB` is on; and the broker on its port at public
 addresses or in `HTC_EP_ALLOWED_NETWORKS`; jobs and the execution point reach
 `HTC_EP_ALLOWED_NETWORKS`, and the machine's name servers on port 53 where
 they are on the machine itself, or where the route that the kernel chooses
@@ -97,8 +98,8 @@ lists them.
 | `EvictFreeMemory` | 16384 | Free memory, in MB, below which the job is asked to leave; at most a sixth of the machine's |
 | `HurryFreeMemory` | 10240 | Free memory, in MB, below which the startd kills the job; at most an eighth of the machine's |
 | `KillFreeMemory` | 6144 | Free memory, in MB, below which jobs are killed without the startd or Docker; at most a twelfth of the machine's |
-| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
-| `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach |
+| `HTC_EP_ALLOWED_NETWORKS` | | Private or local networks, or networks of the machine's VPNs, that jobs may reach anyway. The pool's `CONDOR_HOST` needs none, nor an access point on the LAN, and the broker of `CCB_OUTBOUND_NEXT_HOP` none at a public address. |
+| `HTC_EP_BLOCKED_NETWORKS` | | More networks that jobs may not reach, nor HTCondor |
 | `HTC_EP_DEFAULT_IMAGE` | `docker://` the release's own image | The image for jobs that name none |
 
 `chtc-wsl`, `chtc-wsl-vpn` and `chtc-wsl-nogpu`, for [Windows PCs](../windows/docs/DESIGN.md), have other
@@ -127,6 +128,12 @@ once the running job has finished, or after four hours. `CONDOR_HOST` and the
 network lists reach the firewall at once.
 
 ### HTCondor's own connections
+
+The execution point's daemons connect to the pool, and to the access points'
+schedds and shadows, on port 9618. They reach an access point on the
+machine's LAN, or further away through its router, out of the interface of
+the way out; not one through the machine's VPN, at its router, on the machine
+itself or in `HTC_EP_BLOCKED_NETWORKS`. Jobs still reach none of them.
 
 With `USE_OUTBOUND_CCB = true` in `chtc-spark-vpn`, the execution point's
 daemons make every connection through the tunnel: to the collector, to the

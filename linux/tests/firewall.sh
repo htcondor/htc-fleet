@@ -207,6 +207,20 @@ try "execution point to the pool" yes ep 203.0.113.50 9618
 try "earlier execution point to the pool" yes oldep 203.0.113.50 9618
 try "execution point to the pool's other ports" no ep 203.0.113.50 80
 try "job to the pool" no job 203.0.113.50 9618
+echo "With an access point on the LAN, and the pool elsewhere"
+configure 192.0.2.80 "" ""; /files/firewall
+try "execution point to an access point on the LAN" yes ep 203.0.113.50 9618
+try "earlier execution point to an access point on the LAN" yes oldep 203.0.113.50 9618
+try "execution point to an access point in a private network further away" yes ep 10.1.2.3 9618
+try "execution point to the access point's other ports" no ep 203.0.113.50 80
+try "execution point to the LAN's router on port 9618" no ep 203.0.113.254 9618
+try "execution point to the desktop on port 9618" no ep 203.0.113.1 9618
+try "job to an access point on the LAN" no job 203.0.113.50 9618
+try "job to an access point in a private network further away" no job 10.1.2.3 9618
+configure 192.0.2.80 "" 203.0.113.0/25; /files/firewall
+try "execution point to an access point in a blocked network" no ep 203.0.113.50 9618
+printf 'POOL=192.0.2.80\nOUTBOUND_CCB=true\n' > /etc/htc-ep/network; /files/firewall
+try "execution point to an access point on the LAN, through the broker" no ep 203.0.113.50 9618
 echo "With the LAN's own name server"
 mkdir -p /run/systemd/resolve; echo 'nameserver 203.0.113.50' > /run/systemd/resolve/resolv.conf
 configure 192.0.2.80 "" ""; /files/firewall
@@ -262,7 +276,11 @@ for from in job ep; do
     try "$from to the reserved range through the tunnel" no $from 240.0.0.9 80
     try "$from to a neighbour on the LAN" no $from 203.0.113.50 80
     try "$from to the LAN's router itself" no $from 203.0.113.254 80
+    try "$from to an access point in a private network through the tunnel" no $from 10.88.0.5 9618
+    try "$from to an access point in a public network through the tunnel" no $from 128.105.82.217 9618
+    try "$from to the tunnel's far end on port 9618" no $from 128.105.82.1 9618
 done
+try "execution point to an access point on the LAN, with the tunnel up" yes ep 203.0.113.50 9618
 blocked=$(/files/firewall --blocked)
 [[ ,$blocked, == *,128.105.82.0/23,* ]] && pass "the tunnel's public network is reported" || fail "the tunnel's public network is reported: $blocked"
 [[ ,$blocked, == *,128.105.82.1/32,* ]] && pass "the tunnel's far end is reported" || fail "the tunnel's far end is reported: $blocked"

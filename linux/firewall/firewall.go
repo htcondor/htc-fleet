@@ -20,12 +20,16 @@
 //	firewall --blocked   print the networks they block
 //
 // Jobs never reach this machine's networks, its own VPNs included. The
-// exceptions: the pool on port 9618 at any address, unless HTCondor reaches it
-// through the broker; the broker on its port at its public addresses, or at
-// those in ALLOW_NETS; the networks of ALLOW_NETS; and the machine's resolvers
-// on port 53, but only those on the machine itself, on the network of a way
-// out, or reached through one of its gateways: not one behind a VPN, and none
-// when there is no way out.
+// exceptions: the networks of ALLOW_NETS, and the machine's resolvers on port
+// 53, but only those on the machine itself, on the network of a way out, or
+// reached through one of its gateways: not one behind a VPN, and none when
+// there is no way out. The execution point, where HTCondor's daemons run,
+// also reaches the broker on its port at its public addresses, or at those
+// in ALLOW_NETS; and, unless HTCondor goes through the broker, the pool on
+// port 9618 at any address, and access points on port 9618 out of the
+// interface of a way out, on the LAN as well: not through a tunnel, nor at
+// the gateways, in BLOCK_NETS, in the reserved ranges or, in WSL, at
+// Windows itself or on its networks other than its LANs.
 //
 // The rules decide each packet as it comes, without a list of this machine's
 // networks: a packet from the jobs or the execution point is let out only if
@@ -92,6 +96,13 @@ var eps = []string{"htc-ep0", "chtc-ep0"}
 var private = mustNetworks("0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 	"169.254.0.0/16", "127.0.0.0/8", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "168.63.129.16/32")
 
+// privateUse are the ranges of private that a LAN may use, and so that
+// HTCondor's daemons may find access points in.
+var privateUse = mustNetworks("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+
+// reserved are the rest of private, which hold no access point.
+var reserved = slices.DeleteFunc(slices.Clone(private), func(n netip.Prefix) bool { return slices.Contains(privateUse, n) })
+
 func mustNetworks(texts ...string) []netip.Prefix {
 	out := make([]netip.Prefix, len(texts))
 	for i, t := range texts {
@@ -116,6 +127,15 @@ type State struct {
 	// Broker are the broker's addresses that the execution point may reach:
 	// its public ones, and those the owner allows.
 	Broker []netip.Addr
+	// Direct is whether HTCondor's daemons reach the pool and the access
+	// points themselves, rather than through the broker.
+	Direct bool
+	// NotAccessPoints are where HTCondor's daemons may not reach an access
+	// point, even out of a way out: the reserved ranges, BLOCK_NETS, the
+	// networks spread over a tunnel, the gateways and the far ends of
+	// point-to-point addresses, and, in WSL, Windows itself and its networks
+	// other than its LANs.
+	NotAccessPoints []netip.Prefix
 }
 
 // NewState works out the rules' state from the pool's addresses, the
@@ -157,6 +177,20 @@ func NewState(pool []netip.Addr, routes []Route, toward Toward, links map[int32]
 	if s.Block, err = Networks(conf["BLOCK_NETS"], 4); err != nil {
 		return nil, err
 	}
+	s.Direct = !slices.Equal(conf["OUTBOUND_CCB"], []string{"true"})
+	notAccessPoints := map[netip.Prefix]bool{}
+	for _, n := range slices.Concat(reserved, s.Block, s.Multipath) {
+		notAccessPoints[n] = true
+	}
+	for _, g := range s.RefusedGateways {
+		notAccessPoints[netip.PrefixFrom(g, g.BitLen())] = true
+	}
+	if windows != nil {
+		for _, n := range windows.NotLANs {
+			notAccessPoints[n] = true
+		}
+	}
+	s.NotAccessPoints = sortedPrefixes(notAccessPoints)
 	if windows != nil {
 		block := map[netip.Prefix]bool{}
 		for _, n := range slices.Concat(s.Block, windows.Refused) {
@@ -264,6 +298,11 @@ func Rules(s *State, comment string) string {
 	if len(s.Pool) > 0 {
 		exceptions = append(exceptions, "iifname { "+ep+" } ip daddr { "+Elements(s.Pool)+" } tcp dport 9618 accept")
 	}
+	// So may the access points whose schedds and shadows HTCondor's daemons
+	// connect to, on the networks of a way out.
+	if ways := s.wayOutInterfaces(); s.Direct && len(ways) > 0 {
+		exceptions = append(exceptions, "iifname { "+ep+" } oifname { "+ways+" } ip daddr != @not_access_points tcp dport 9618 accept")
+	}
 	if len(s.Broker) > 0 && s.BrokerPort != 0 {
 		exceptions = append(exceptions, "iifname { "+ep+" } ip daddr { "+Elements(s.Broker)+" } tcp dport "+
 			strconv.Itoa(s.BrokerPort)+" accept")
@@ -286,7 +325,26 @@ func Rules(s *State, comment string) string {
 	// first two lines remove: left in place, its old settings would still
 	// apply to the jobs' network.
 	return fmt.Sprintf(rulesText, Table, Table, Table, comment, joinPrefixes(blocked, ", "), gateways, resolvers,
-		strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
+		joinPrefixes(s.notAccessPoints(), ", "), strings.Join(exceptions, "\n        "), bridges, bridges, bridges, local, bridges)
+}
+
+// wayOutInterfaces are the interfaces of Nexthops, as a set's elements.
+func (s *State) wayOutInterfaces() string {
+	var names []string
+	for _, h := range s.Nexthops {
+		names = append(names, `"`+h.Interface+`"`)
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
+}
+
+// notAccessPoints are NotAccessPoints, or the reserved ranges for a state
+// made without them, as Closed's is.
+func (s *State) notAccessPoints() []netip.Prefix {
+	if len(s.NotAccessPoints) == 0 {
+		return reserved
+	}
+	return s.NotAccessPoints
 }
 
 // NameServers are the name servers that jobs may reach: with a way out,
@@ -391,6 +449,13 @@ table inet %s {
     set resolvers {
         type ipv4_addr . ifname . ipv4_addr
         %s
+    }
+    # Where HTCondor's daemons may not reach an access point, even out of a way out
+    set not_access_points {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = { %s }
     }
     chain from_container {
         ct state established,related accept

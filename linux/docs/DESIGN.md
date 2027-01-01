@@ -231,7 +231,7 @@ minute to leave. `ep drain` writes what HTCondor answered to the container's log
 
 | | Can reach |
 |---|---|
-| `htc-ep` | the pool and the internet, for HTCondor's own traffic, images and file transfers |
+| `htc-ep` | the pool, access points on port 9618, and the internet, for HTCondor's own traffic, images and file transfers |
 | `chtc-jobs` (`nat`) | the internet |
 | `chtc-vpn` (`vpn`) | what the broker's exit allows; the cache is on it too |
 | none (`none`) | nothing |
@@ -244,8 +244,13 @@ and reserved ranges, to the host's gateways and the far ends of its
 point-to-point links, to the other bridge and to port 25, and everything over
 IPv6. Before those refusals, DNS to the host's resolvers on port 53 is allowed
 where they are on the host itself or reached through the way out described
-next, and so are `HTC_EP_ALLOWED_NETWORKS`, the pool's port 9618
-from `htc-ep` at any address unless `USE_OUTBOUND_CCB` is on, and, with `vpn`, the broker's port of
+next, and so are `HTC_EP_ALLOWED_NETWORKS`; unless `USE_OUTBOUND_CCB` is on, the pool's
+port 9618 from `htc-ep` at any address, and port 9618 from `htc-ep` out of the
+interface of a gateway of the way out, for the access points' schedds and
+shadows, at any address but the gateways, the far ends of point-to-point
+addresses, `HTC_EP_BLOCKED_NETWORKS`, networks spread over a tunnel, the
+reserved ranges and, in WSL, Windows itself and its networks other than its
+LANs; and, with `vpn`, the broker's port of
 `CCB_OUTBOUND_NEXT_HOP` from `htc-ep` at the broker's public addresses and at
 those in `HTC_EP_ALLOWED_NETWORKS`. Nothing outside can open a connection to
 them. The pool reaches the startd through CCB.

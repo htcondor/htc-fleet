@@ -233,15 +233,16 @@ WSL runs in NAT mode. The distribution's only route leads to the Windows host, w
    ```
    HostAddresses = 128.104.10.5, 172.28.0.1
    HostNets = 128.104.10.0/24, 10.0.0.0/8, 172.28.0.0/20
+   HostLANs = 128.104.10.0/24
    DefaultRouteOK = True
    NetworkingMode = nat
    Time = 81234.56
    ```
 
-   `HostNets` holds the destination of every route that is not a default route: the networks Windows is directly on, and those that a VPN adds. `DefaultRouteOK` is `True` when Windows' best default route leaves through a hardware interface, and `False` for a VPN that takes all traffic, or when it cannot tell.
-3. `firewall` adds `HostAddresses` and `HostNets` to the networks it refuses. It keeps the gateway in its list of gateways only while the file is less than 15 seconds old, `DefaultRouteOK` is `True` and `NetworkingMode` is `nat`; otherwise nothing leaves through it, and only the exceptions are reachable. `guard` checks every 5 seconds.
+   `HostNets` holds the destination of every route that is not a default route: the networks Windows is directly on, and those that a VPN adds. `HostLANs` holds those of them that every route to leaves through a hardware interface. `DefaultRouteOK` is `True` when Windows' best default route leaves through a hardware interface, and `False` for a VPN that takes all traffic, or when it cannot tell.
+3. `firewall` adds `HostAddresses` and `HostNets` to the networks it refuses. HTCondor's daemons in `ep` still reach access points on port 9618 in `HostLANs`, but not at `HostAddresses` nor on Windows' other networks; with a report that has no `HostLANs`, on none of them. It keeps the gateway in its list of gateways only while the file is less than 15 seconds old, `DefaultRouteOK` is `True` and `NetworkingMode` is `nat`; otherwise nothing leaves through it, and only the exceptions are reachable. `guard` checks every 5 seconds.
 
-The exceptions: the pool's port 9618 from `ep`, the name servers on port 53, `HTC_EP_ALLOWED_NETWORKS`, and, in the VPN releases, the broker on its port from `ep`, as on Linux.
+The exceptions: the pool's port 9618 from `ep`, access points' port 9618 from `ep` on Windows' LANs, the name servers on port 53, `HTC_EP_ALLOWED_NETWORKS`, and, in the VPN releases, the broker on its port from `ep`, as on Linux.
 
 A network that Windows joins is reachable from the distribution until the service hears of the change and `guard` loads new rules.
 
