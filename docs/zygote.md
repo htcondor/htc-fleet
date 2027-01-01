@@ -170,8 +170,11 @@ machine has run a higher epoch of the same name. A machine also refuses a
 release below the minimum version of its name: the highest minimum version of
 the releases of that name that ran well here, or the highest
 `FLEET_MINIMUM_VERSION` the service sent, lowered to the version of that name
-that ran well when it came. An update of `htc-zygote` below the highest
-`FLEET_MINIMUM_VERSION` sent, lowered to the running version, is refused too.
+that ran well when it came. An update of `htc-zygote` is refused too below
+the higher of the highest minimum version of `htc-zygote` of the releases that
+ran well here, and the highest `FLEET_MINIMUM_VERSION` sent, lowered to the
+running version. The first is not lowered to the running version, which keeps
+running, and comes only from releases signed by the machine's own keys.
 Minimum versions never go down; a version such as `v1.2.3-rc.4` is below
 `v1.2.3`. A release signed by a key that is not
 endorsed, whose endorsement expired or was revoked, or whose name the
@@ -550,7 +553,7 @@ its report says `Failing`, or it has not said `Ready = true` within 30 minutes
 of its start, the previous release returns with that reason, and the new one is
 not tried again until the service assigns another or the owner resumes. Without
 a previous release, the wait for `Ready` ends after those 30 minutes. The
-release's epoch and minimum version count only once it is good.
+release's epoch and minimum versions count only once it is good.
 
 ## When things go wrong
 

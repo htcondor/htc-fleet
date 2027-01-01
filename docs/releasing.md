@@ -7,10 +7,11 @@
    when a fix must not be undone, put that version, such as `v1.2.3`, in
    `packaging/MINIMUM_VERSION`; empty means none. Each release signed from then
    on carries it, and its own version must be at or above it. Hosts that have
-   run one refuse releases of the same name below it. A host whose
+   run one refuse releases of the same name below it, and updates of
+   `htc-zygote` below it; the one file sets both minimums. A host whose
    `htc-zygote` is older than minimum versions is sent such a release only
-   after it updates. The update of `htc-zygote` does not carry it; a fleet's
-   `FLEET_MINIMUM_VERSION` (see [htc-fleetd](fleetd.md)) covers both.
+   after it updates. A fleet's `FLEET_MINIMUM_VERSION` (see
+   [htc-fleetd](fleetd.md)) also covers both.
 2. Run the `Release` workflow by hand on `main`. This is a rehearsal: it builds
    everything, signs with a key made on the spot, and publishes nothing.
 3. `gh release create v1.2.3 --generate-notes`
