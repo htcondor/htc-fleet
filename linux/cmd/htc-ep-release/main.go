@@ -24,8 +24,9 @@
 // a directory, named by a path with a "/", render writes each of its
 // variants, NAME.json, to OUTDIR/NAME.
 // --image is the image for the releases that name it, and ignored by the
-// others. --minimum-version is the releases' minimum version, such as
-// v1.2.3; --version must then be of the same shape and at or above it. --source names the release's source and --files the image's
+// others. --minimum-version is the releases' minimum version and their
+// minimum version of htc-zygote, such as v1.2.3; --version must then be of
+// the same shape and at or above it. --source names the release's source and --files the image's
 // files; they are linux/release and linux/files of the repository that holds
 // the working directory.
 //

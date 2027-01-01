@@ -249,6 +249,9 @@ func TestBadVariants(t *testing.T) {
 		`{"base": "chtc-spark", "components": [{"name": "ep", "files": [{"path": "a", "$add": true, "template": "@none.conf"}]}]}`: "@none.conf: in none of",
 		`{"base": "chtc-spark", "components": [{"name": "ep", "gpus": false}]}`:                                                    "gpus without the component's gpus",
 		`{"base": "chtc-spark"} {}`:                                                                                                "more than one JSON value",
+
+		`{"base": "chtc-spark", "minimum_version": "v1.2.3"}`:        "may not set minimum_version",
+		`{"base": "chtc-spark", "zygote_minimum_version": "v1.2.3"}`: "may not set zygote_minimum_version",
 	} {
 		_, err := buildVariant(t, text, nil)
 		if err == nil || !strings.Contains(err.Error(), want) {

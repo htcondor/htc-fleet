@@ -42,7 +42,7 @@ const (
 	FeatureDNS        = "dns"         // the name servers of a container
 	FeatureDockerJobs = "docker_jobs" // a Docker socket for a component's jobs
 	FeatureHostID     = "host_id"     // a file of the host layer
-	FeatureMinimum    = "minimum"     // a minimum version (Release.MinimumVersion)
+	FeatureMinimum    = "minimum"     // a minimum version (MinimumVersion, ZygoteMinimumVersion)
 	// FeatureEndorsed is a release signed by an endorsed key (Endorsement).
 	// Needs does not report it: it is about the signature.
 	FeatureEndorsed = "endorsed"
@@ -67,7 +67,7 @@ func (r *Release) Needs() []string {
 	if r.UsesHostID() {
 		out = append(out, FeatureHostID)
 	}
-	if r.MinimumVersion != "" {
+	if r.MinimumVersion != "" || r.ZygoteMinimumVersion != "" {
 		out = append(out, FeatureMinimum)
 	}
 	return out
@@ -100,6 +100,11 @@ type Release struct {
 	// Empty means none. Version must then be of that shape, and at or above
 	// it. Hosts from before it refuse a release that has it.
 	MinimumVersion string `json:"minimum_version,omitempty"`
+	// ZygoteMinimumVersion is the lowest version of htc-zygote that a host
+	// updates to once it has run this release, such as v1.2.3. Empty means
+	// none. A host takes it only from a release signed by one of its own
+	// keys. Hosts from before it refuse a release that has it.
+	ZygoteMinimumVersion string `json:"zygote_minimum_version,omitempty"`
 
 	// OfflineLimitHours is how long a host keeps running without reaching the
 	// service. Zero means 168 hours.
@@ -403,6 +408,9 @@ func (r *Release) Validate() error {
 		bad("minimum_version: %w", err)
 	} else if why := BelowMinimum(r.Version, r.MinimumVersion); why != "" {
 		bad("release %s: %s", r.Name, why)
+	}
+	if err := CheckMinimumVersion(r.ZygoteMinimumVersion); err != nil {
+		bad("zygote_minimum_version: %w", err)
 	}
 	for _, err := range r.checkVariables() {
 		bad("%w", err)

@@ -148,3 +148,42 @@ func TestPackageBelowMinimum(t *testing.T) {
 		}
 	}
 }
+
+// A release may carry a minimum version of htc-zygote, which alone needs the
+// feature. A release without it signs the same bytes as before it.
+func TestReleaseZygoteMinimumVersion(t *testing.T) {
+	r := &Release{Format: 1, Name: "n", Version: "v1.0.0", Epoch: 2, Components: []Component{{Name: "c", Image: "example.org/c@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Network: "none"}}}
+	_, key := newKey(t)
+	e, err := Sign(r, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const was = `{"format":1,"name":"n","version":"v1.0.0","epoch":2,"components":[{"name":"c","image":"example.org/c@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","network":"none"}]}`
+	if string(e.Payload) != was {
+		t.Errorf("payload\n got %s\nwant %s", e.Payload, was)
+	}
+
+	r = sample()
+	r.ZygoteMinimumVersion = "v1.3.0"
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Needs(), FeatureMinimum) {
+		t.Error("a release with a minimum version of htc-zygote does not need the feature")
+	}
+	if e, err = Sign(r, key); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(e, []*mldsa.PublicKey{key.PublicKey()})
+	if err != nil || got.ZygoteMinimumVersion != "v1.3.0" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	out, err := got.Render(map[string]string{"host_name": "h"})
+	if err != nil || out.ZygoteMinimumVersion != "v1.3.0" {
+		t.Errorf("rendered: %v %q", err, out.ZygoteMinimumVersion)
+	}
+	r.ZygoteMinimumVersion = "1.3"
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "zygote_minimum_version") {
+		t.Errorf("a bad minimum version of htc-zygote: %v", err)
+	}
+}

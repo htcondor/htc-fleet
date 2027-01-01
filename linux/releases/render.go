@@ -47,7 +47,8 @@ type Options struct {
 	Image   string
 	Version string
 	Epoch   int64
-	// MinimumVersion is the release's minimum version, or empty for none.
+	// MinimumVersion is the release's minimum version, and its minimum
+	// version of htc-zygote, or empty for none.
 	MinimumVersion string
 	// Variant is the variant file, or the name of one of Source's variants;
 	// chtc-spark if empty.
@@ -123,7 +124,7 @@ func Build(o Options) (*Release, error) {
 	}
 	r.Name = VariantName(path)
 	r.Epoch = int(o.Epoch)
-	r.MinimumVersion = o.MinimumVersion
+	r.MinimumVersion, r.ZygoteMinimumVersion = o.MinimumVersion, o.MinimumVersion
 	files := map[string]string{}
 	err = inline(r, func(name string) (string, error) {
 		if _, ok := files[name]; !ok {

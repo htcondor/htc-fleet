@@ -1070,8 +1070,8 @@ func TestMinimumVersion(t *testing.T) {
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if r.Release.MinimumVersion != "v1.2.0" {
-		t.Errorf("%q", r.Release.MinimumVersion)
+	if r.Release.MinimumVersion != "v1.2.0" || r.Release.ZygoteMinimumVersion != "v1.2.0" {
+		t.Errorf("%q %q", r.Release.MinimumVersion, r.Release.ZygoteMinimumVersion)
 	}
 	o.MinimumVersion = "v1.3.0"
 	if r, err := Build(o); err != nil {
@@ -1085,9 +1085,9 @@ func TestMinimumVersion(t *testing.T) {
 		t.Errorf("a bad minimum: %v", err)
 	}
 	a := m{"name": "r", "version": "v1.2.3", "epoch": json.Number("0")}
-	b := m{"name": "r", "version": "v1.2.4", "epoch": json.Number("0"), "minimum_version": "v1.2.4"}
+	b := m{"name": "r", "version": "v1.2.4", "epoch": json.Number("0"), "minimum_version": "v1.2.4", "zygote_minimum_version": "v1.2.4"}
 	text, err := Diff(a, b)
-	if err != nil || !strings.Contains(text, "| Minimum version | none | v1.2.4 |") || !strings.Contains(text, "\n0 lines differ") {
+	if err != nil || !strings.Contains(text, "| Minimum version | none | v1.2.4 |") || !strings.Contains(text, "| Minimum htc-zygote version | none | v1.2.4 |") || !strings.Contains(text, "\n0 lines differ") {
 		t.Errorf("%v\n%s", err, text)
 	}
 	if text, _ := Diff(a, a); strings.Contains(text, "Minimum") { //nolint:errcheck // as above
