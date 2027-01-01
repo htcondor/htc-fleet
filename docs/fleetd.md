@@ -1323,12 +1323,27 @@ first block of `repomd.xml.asc` and refuses the repository with that file,
 and dnf on EL9 takes the second block. An apt repository file written by an
 earlier version trusts the repository key alone.
 
-Turn the setting off once no machine needs the repository key. On a machine
-that still trusts it alone, `apt-get update` then warns that the repository
-is not signed and keeps the earlier indexes, and dnf refuses the repository.
-To fix one, install the package file of the current version from
-`/download/packages/`, or add the repository again with the command on the Add
-a machine page.
+The `htc-zygote` package of this version holds the release package keys in
+`/usr/share/htc-zygote/htc-fleet-packages.asc`. Installed, it points
+`Signed-By` in `/etc/apt/sources.list.d/htc-fleet.sources`, and `gpgkey` in
+`/etc/yum.repos.d/htc-fleet.repo`, at that file, with `gpgcheck=1`, if the
+service wrote the file; it leaves other files as they are. It removes the
+repository key from the RPM database once the package manager is done.
+
+A machine whose `htc-zygote` is a deb or an RPM reports which keys its
+package manager trusts for the repository. The htc-zygote card of the
+Configuration page counts the machines that still trust the repository key,
+lists them, those heard from in the last 11 minutes apart, and lists the
+machines that cannot tell and those whose version does not report it. A
+machine's page shows it under Repository keys.
+
+Turn the setting off when the count is zero, or when the machines left can be
+fixed by hand. On a machine that still trusts the repository key alone,
+`apt-get update` then warns that the repository is not signed and keeps the
+earlier indexes, and dnf refuses the repository; a machine that installs
+updates itself reports that as the update's error. To fix one, install the
+package file of the current version from `/download/packages/`, or add the
+repository again with the command on the Add a machine page.
 
 `Release` has no `Valid-Until`, so apt takes an old copy of it as current. If
 the release's signing clock is ahead of a machine's, apt on that machine

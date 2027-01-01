@@ -45,7 +45,9 @@ sudo dnf install htc-zygote-1.2.3-1
 ```
 
 apt and dnf check the repository's signature, and dnf the RPM's, with the
-keys that sign releases' packages. Upgrades
+keys that sign releases' packages. The package holds those keys in
+`/usr/share/htc-zygote/htc-fleet-packages.asc`, and points the repository
+files that the service wrote at that file. Upgrades
 come with the system's own updates, or from the agent once automatic updates
 are on; see [Updates of htc-zygote](#updates-of-htc-zygote). A service without a repository offers
 the packages to download, with their SHA-256 sums; to upgrade, install the
