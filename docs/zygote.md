@@ -176,7 +176,9 @@ ran well here, and the highest `FLEET_MINIMUM_VERSION` sent, lowered to the
 running version. The first is not lowered to the running version, which keeps
 running, and comes only from releases signed by the machine's own keys.
 Minimum versions never go down; a version such as `v1.2.3-rc.4` is below
-`v1.2.3`. A release signed by a key that is not
+`v1.2.3`. A build after a tag, such as `v1.2.3-rc.4-5-gabc1234`, comes just after
+`v1.2.3-rc.4` and before the next tag, and a version without a tag, such as
+`dev`, is refused wherever there is a minimum. A release signed by a key that is not
 endorsed, whose endorsement expired or was revoked, or whose name the
 endorsement does not cover, is refused, and the machine's page says why.
 `status` lists each key the machine trusts, where it came from, and what it may

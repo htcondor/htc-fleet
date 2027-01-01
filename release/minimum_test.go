@@ -27,6 +27,14 @@ func TestBelowMinimum(t *testing.T) {
 		{"v1.2.3-rc.10", "v1.2.3-rc.2", false},
 		{"v1.10.0", "v1.9.9", false},
 		{"v2.0.0-rc.1", "v1.99.99", false},
+		// A build after a tag comes just after it, and before the next.
+		{"v0.1.1-rc.17-41-g09b7a3b6", "v0.1.1-rc.17", false},
+		{"v0.1.1-rc.17-41-g09b7a3b6-dirty", "v0.1.1-rc.17", false},
+		{"v0.1.1-rc.17-41-g09b7a3b6", "v0.1.1-rc.16", false},
+		{"v0.1.1-rc.17-41-g09b7a3b6", "v0.1.1-rc.18", true},
+		{"v0.1.1-rc.17-41-g09b7a3b6", "v0.1.1", true},
+		{"v1.2.3-4-gabcdef0", "v1.2.3", false},
+		{"v1.2.3-4-gabcdef0", "v1.2.4-rc.1", true},
 	} {
 		why := BelowMinimum(c.version, c.minimum)
 		if (why != "") != c.below {
@@ -34,7 +42,7 @@ func TestBelowMinimum(t *testing.T) {
 		}
 	}
 	// What cannot be ordered is not accepted where there is a minimum.
-	for _, v := range []string{"dev", "abc1234", "v1.2.3-4-gabcdef0", "1.2.3", ""} {
+	for _, v := range []string{"dev", "abc1234", "1.2.3", "", "v1.2-4-gabcdef0", "v1.2.3-4-g", "v1.2.3-rc.17-dirty"} {
 		if why := BelowMinimum(v, "v0.0.1"); !strings.Contains(why, "cannot be compared") {
 			t.Errorf("%q: %q", v, why)
 		}
@@ -50,6 +58,8 @@ func TestCappedAndHigherMinimum(t *testing.T) {
 		{"v1.4.0", "v1.3.0", "v1.3.0"},
 		{"v1.3.0", "v1.3.0-rc.2", "v1.3.0-rc.2"},
 		{"v1.3.0", "dev", ""},
+		{"v1.3.0", "v1.2.0-5-gabcdef0", "v1.2.0"},
+		{"v1.3.0", "v1.3.0-5-gabcdef0", "v1.3.0"},
 		{"", "v1.3.0", ""},
 	} {
 		if got := CappedMinimum(c.minimum, c.running); got != c.want {
@@ -134,13 +144,18 @@ func TestPackageBelowMinimum(t *testing.T) {
 		{"1.2.4-1", "v1.2.3", false},
 		{"0.0.0-0.abc1234", "v0.0.1", true},
 		{"1.2.3-2", "v1.0.0", true}, // not of a release: cannot be compared
+		{"0.1.1-0.rc.17.41.g09b7a3b6", "v0.1.1-rc.17", false},
+		{"0.1.1-0.rc.17.41.g09b7a3b6", "v0.1.1-rc.18", true},
+		{"1.2.3-0.5.gabc1234.dirty", "v1.2.3", false},
+		{"1.2.3-0.5.gabc1234", "v1.2.4", true},
 	} {
 		if got := PackageBelowMinimum(c.pkg, c.minimum) != ""; got != c.below {
 			t.Errorf("%s with minimum %q: %v", c.pkg, c.minimum, got)
 		}
 	}
 	// A package is ordered as the version that it was made from.
-	for _, tag := range []string{"v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc4", "v1.2.2", "v1.3.0-beta.1"} {
+	for _, tag := range []string{"v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc4", "v1.2.2", "v1.3.0-beta.1",
+		"v1.2.3-5-gabc1234", "v1.2.3-5-gabc1234-dirty", "v1.2.3-rc.4-5-gabc1234", "v1.2.3-rc.3-12-g0123456789ab", "abc1234"} {
 		for _, minimum := range []string{"v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc.5"} {
 			if (PackageBelowMinimum(PackageVersion(tag), minimum) == "") != (BelowMinimum(tag, minimum) == "") {
 				t.Errorf("%s (%s) with minimum %s", tag, PackageVersion(tag), minimum)
