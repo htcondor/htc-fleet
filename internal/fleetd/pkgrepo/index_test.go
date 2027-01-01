@@ -3,6 +3,7 @@ package pkgrepo
 import (
 	"bytes"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,7 +86,7 @@ func TestReadIndex(t *testing.T) {
 func TestReadIndexRefuses(t *testing.T) {
 	rk, other := newReleaseKey(t), newTestKey(t)
 	if x, err := ReadIndex(bytes.NewReader(pkgrepotest.Tar(testFiles(t, other))), ring(rk)); x != nil || err == nil ||
-		!strings.Contains(err.Error(), "the rpm index: repomd.xml.asc") || !strings.Contains(err.Error(), "the deb index: Release.gpg") {
+		!strings.Contains(err.Error(), "the rpm index: repomd.xml.asc") || !strings.Contains(err.Error(), "the deb index: deb/Release.gpg") {
 		t.Errorf("another key: %v %v", x != nil, err)
 	}
 	change := func(f func(map[string][]byte)) map[string][]byte {
@@ -209,15 +210,17 @@ func TestSignToo(t *testing.T) {
 	inline := x.File("deb/InRelease")
 	orig := files["deb/InRelease"]
 	text := func(b []byte) string {
-		b = b[:bytes.Index(b, []byte("\n-----BEGIN PGP SIGNATURE-----"))]
-		return string(b[bytes.Index(b, []byte("\n\n")):])
+		b, _, _ = bytes.Cut(b, []byte("\n-----BEGIN PGP SIGNATURE-----"))
+		_, body, _ := bytes.Cut(b, []byte("\n\n"))
+		return string(body)
 	}
 	// The test's key signs with SHA-256, the service's with SHA-512.
 	if text(inline) != text(orig) || !bytes.Contains(inline, []byte("\nHash: SHA256,SHA512\n\n")) {
 		t.Errorf("InRelease's text changed:\n%s", inline)
 	}
 	b, _ := clearsign.Decode(inline)
-	if b == nil || !equal(signers(t, inline[bytes.Index(inline, []byte("-----BEGIN PGP SIGNATURE-----")):]), rid, sid) {
+	i := bytes.Index(inline, []byte("-----BEGIN PGP SIGNATURE-----"))
+	if b == nil || i < 0 || !equal(signers(t, inline[i:]), rid, sid) {
 		t.Fatalf("InRelease:\n%s", inline)
 	}
 	for _, k := range []*Key{rk, sk} {
@@ -236,15 +239,7 @@ func TestSignToo(t *testing.T) {
 }
 
 func equal(got []uint64, want ...uint64) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(got, want)
 }
 
 func TestWithHash(t *testing.T) {

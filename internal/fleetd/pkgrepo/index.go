@@ -282,32 +282,32 @@ func checkApt(files map[string][]byte, release openpgp.EntityList) (map[string]s
 		return nil, errors.New("there is no Release, Release.gpg, InRelease or Packages")
 	}
 	if _, err := openpgp.CheckArmoredDetachedSignature(release, bytes.NewReader(rel), bytes.NewReader(sig), nil); err != nil {
-		return nil, fmt.Errorf("Release.gpg: %w", err)
+		return nil, fmt.Errorf("deb/Release.gpg: %w", err)
 	}
 	b, _ := clearsign.Decode(inline)
 	if b == nil {
-		return nil, errors.New("InRelease is not signed in the clear")
+		return nil, errors.New("deb/InRelease is not signed in the clear")
 	}
 	if _, err := b.VerifySignature(release, nil); err != nil {
-		return nil, fmt.Errorf("InRelease: %w", err)
+		return nil, fmt.Errorf("deb/InRelease: %w", err)
 	}
 	if !sameText(b.Plaintext, rel) {
-		return nil, errors.New("InRelease does not hold Release")
+		return nil, errors.New("deb/InRelease does not hold Release")
 	}
 	listed, err := releaseSums(rel)
 	if err != nil {
 		return nil, err
 	}
 	if _, ok := listed["Packages"]; !ok {
-		return nil, errors.New("Release does not list Packages")
+		return nil, errors.New("deb/Release does not list Packages")
 	}
 	for name, want := range listed {
 		data := files[DebDir+"/"+name]
 		if data == nil {
-			return nil, fmt.Errorf("Release lists %s, which is not there", name)
+			return nil, fmt.Errorf("deb/Release lists %s, which is not there", name)
 		}
 		if got := sum(data) + " " + strconv.Itoa(len(data)); got != want {
-			return nil, fmt.Errorf("Release gives %s the SHA-256 and size %s, not %s", name, want, got)
+			return nil, fmt.Errorf("deb/Release gives %s the SHA-256 and size %s, not %s", name, want, got)
 		}
 	}
 	return packageSums(packages)
@@ -330,10 +330,10 @@ func releaseSums(rel []byte) (map[string]string, error) {
 		}
 		f := strings.Fields(line)
 		if len(f) != 3 || !sha256Hex.MatchString(f[0]) || strings.Contains(f[2], "/") {
-			return nil, fmt.Errorf("Release has a bad line in SHA256: %q", line)
+			return nil, fmt.Errorf("deb/Release has a bad line in SHA256: %q", line)
 		}
 		if _, err := strconv.ParseUint(f[1], 10, 63); err != nil {
-			return nil, fmt.Errorf("Release has a bad line in SHA256: %q", line)
+			return nil, fmt.Errorf("deb/Release has a bad line in SHA256: %q", line)
 		}
 		out[f[2]] = f[0] + " " + f[1]
 	}
@@ -349,10 +349,10 @@ func packageSums(packages []byte) (map[string]string, error) {
 			return nil
 		}
 		if pp := builds.ParsePackageName(name); pp == nil || pp.Format != builds.Deb {
-			return fmt.Errorf("Packages lists %q, which is not a deb of htc-zygote", name)
+			return fmt.Errorf("deb/Packages lists %q, which is not a deb of htc-zygote", name)
 		}
 		if !sha256Hex.MatchString(sha) {
-			return fmt.Errorf("Packages gives %s no SHA-256", name)
+			return fmt.Errorf("deb/Packages gives %s no SHA-256", name)
 		}
 		out[name] = sha
 		name, sha = "", ""
@@ -378,7 +378,7 @@ func packageSums(packages []byte) (map[string]string, error) {
 		return nil, err
 	}
 	if len(out) == 0 {
-		return nil, errors.New("Packages lists no deb")
+		return nil, errors.New("deb/Packages lists no deb")
 	}
 	return out, nil
 }

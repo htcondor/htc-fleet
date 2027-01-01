@@ -54,17 +54,17 @@ func (x *Index) SignToo(k *Key) error {
 		}
 		detached, err := addSignature(x.files[releaseSig], sig)
 		if err != nil {
-			return fmt.Errorf("Release.gpg: %w", err)
+			return fmt.Errorf("deb/Release.gpg: %w", err)
 		}
 		if err := checkBoth(k, x.keyring, func(ring openpgp.EntityList, _ bool) error {
 			_, err := openpgp.CheckArmoredDetachedSignature(ring, bytes.NewReader(rel), bytes.NewReader(detached), nil)
 			return err
 		}); err != nil {
-			return fmt.Errorf("Release.gpg: %w", err)
+			return fmt.Errorf("deb/Release.gpg: %w", err)
 		}
 		inline, err := k.signInRelease(x.files[inRelease])
 		if err != nil {
-			return fmt.Errorf("InRelease: %w", err)
+			return fmt.Errorf("deb/InRelease: %w", err)
 		}
 		if err := checkBoth(k, x.keyring, func(ring openpgp.EntityList, _ bool) error {
 			b, _ := clearsign.Decode(inline)
@@ -74,7 +74,7 @@ func (x *Index) SignToo(k *Key) error {
 			_, err := b.VerifySignature(ring, nil)
 			return err
 		}); err != nil {
-			return fmt.Errorf("InRelease: %w", err)
+			return fmt.Errorf("deb/InRelease: %w", err)
 		}
 		x.files[releaseSig], x.files[inRelease] = detached, inline
 	}

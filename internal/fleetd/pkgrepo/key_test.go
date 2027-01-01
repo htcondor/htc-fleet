@@ -129,7 +129,7 @@ func TestRepositoryFiles(t *testing.T) {
 	}
 	// The key block, taken back out as apt does, is the keyring.
 	var back strings.Builder
-	for line := range strings.Lines(strings.TrimPrefix(sources, head[:strings.Index(head, " -----")])) {
+	for line := range strings.Lines(strings.TrimPrefix(sources, strings.Split(head, " -----")[0])) {
 		line = strings.TrimPrefix(line, " ")
 		if line == ".\n" {
 			line = "\n"

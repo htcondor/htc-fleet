@@ -92,10 +92,10 @@ func TestRepositoryTrust(t *testing.T) {
 			h := &host{root: t.TempDir()}
 			for name, data := range c.files {
 				p := h.path(name)
-				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+				if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

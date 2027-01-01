@@ -454,7 +454,7 @@ func TestRepositoryRefused(t *testing.T) {
 			files := signed(f.t)
 			files["deb/Release.gpg"] = indexFiles(f.t, pkgs, otherPGPKey())["deb/Release.gpg"]
 			f.putRelease("v1.2.3", pkgs, pkgrepotest.Tar(files), "")
-		}, []string{"rpm"}, "the deb index: Release.gpg"},
+		}, []string{"rpm"}, "the deb index: deb/Release.gpg"},
 		{"an extra file", func(f *fleet) {
 			files := signed(f.t)
 			files["deb/extra"] = []byte("x")
