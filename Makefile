@@ -137,6 +137,7 @@ define package
 		cp $(ZYGOTE_DIR)/htc-zygote-linux-* $(UPDATE) $(PKG_STAGE)/share/)
 	$(if $(and $(filter htc-fleetd,$(PKG_NAMES)),$(strip $(INSTALLERS))),install -m 644 $(INSTALLERS) $(PKG_STAGE)/share/packages/)
 	cat keys/ci.pub keys/offline.pub > $(PKG_STAGE)/release-keys
+	cat keys/htc-fleet-packages*.asc > $(PKG_STAGE)/htc-fleet-packages.asc
 	$(HOSTGO) $(GO) run ./cmd/htc-zygote package-files $(PKG_STAGE)/units
 	set -e; set -- $$(packaging/version.sh "$(VERSION)"); \
 	for name in $(PKG_NAMES); do \
