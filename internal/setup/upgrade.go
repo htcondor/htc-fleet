@@ -58,6 +58,21 @@ func (h *host) packageFormat(ctx context.Context) string {
 	return format
 }
 
+// OwnerFormat is the kind of package, release.Deb or release.RPM, that owns
+// this program, whether systemd runs or not, or "" if no package manager says
+// that it does.
+func OwnerFormat(ctx context.Context) string {
+	h := machine
+	if h.mac {
+		return ""
+	}
+	self, err := h.self()
+	if err != nil || self != PackagedBinary {
+		return ""
+	}
+	return h.format(ctx, self)
+}
+
 // packageFormatOf asks dpkg and rpm whether a file is theirs.
 func packageFormatOf(ctx context.Context, path string) string {
 	for format, query := range map[string][]string{release.Deb: {"dpkg-query", "--search", path}, release.RPM: {"rpm", "--query", "--file", path}} {

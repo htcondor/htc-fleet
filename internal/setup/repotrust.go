@@ -33,11 +33,11 @@ const (
 	maxKeyFile     = 1 << 20
 )
 
-// rpmPubkeys returns the summaries of the keys in the RPM database.
-var rpmPubkeys = func(ctx context.Context) ([]string, error) {
+// rpmPubkeys returns the keys in the RPM database.
+var rpmPubkeys = func(ctx context.Context) ([]rpmKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "rpm", "--query", "gpg-pubkey", "--queryformat", "%{SUMMARY}\\n").Output()
+	out, err := exec.CommandContext(ctx, "rpm", "--query", "gpg-pubkey", "--queryformat", "%{NAME}-%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\n").Output()
 	if err != nil && len(out) == 0 {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -45,16 +45,17 @@ var rpmPubkeys = func(ctx context.Context) ([]string, error) {
 		}
 		return nil, err
 	}
-	return strings.Split(strings.TrimSpace(string(out)), "\n"), nil
+	var keys []rpmKey
+	for line := range strings.Lines(string(out)) {
+		name, summary, _ := strings.Cut(strings.TrimRight(line, "\n"), "\t")
+		keys = append(keys, rpmKey{name, summary})
+	}
+	return keys, nil
 }
 
-// RepositoryTrust says which keys apt or dnf trusts for the service's
+// repositoryTrust says which keys apt or dnf trusts for the service's
 // repository on this machine, whose htc-zygote is a package of the format,
 // release.Deb or release.RPM.
-func RepositoryTrust(ctx context.Context, format string) *api.RepositoryTrust {
-	return machine.repositoryTrust(ctx, format)
-}
-
 func (h *host) repositoryTrust(ctx context.Context, format string) *api.RepositoryTrust {
 	switch format {
 	case release.Deb:
@@ -237,10 +238,15 @@ func (h *host) dnfTrust(ctx context.Context) *api.RepositoryTrust {
 		return &api.RepositoryTrust{State: api.TrustUnknown, Reason: err.Error()}
 	}
 	var t trust
-	if summaries, err := rpmPubkeys(ctx); err != nil {
+	if all, err := rpmPubkeys(ctx); err != nil {
 		return &api.RepositoryTrust{State: api.TrustUnknown, Reason: "the keys in the RPM database: " + err.Error()}
-	} else if i := slices.IndexFunc(summaries, func(s string) bool { return strings.Contains(s, serviceKeyName) }); i >= 0 {
-		return &api.RepositoryTrust{State: api.TrustService, Reason: "the RPM database holds " + summaries[i]}
+	} else if i := slices.IndexFunc(all, func(k rpmKey) bool { return strings.Contains(k.summary, serviceKeyName) }); i >= 0 {
+		return &api.RepositoryTrust{State: api.TrustService, Reason: "the RPM database holds " + all[i].summary}
+	}
+	for _, check := range []string{"gpgcheck", "repo_gpgcheck"} {
+		if v := strings.ToLower(iniValue(data, fleetRepo, check)); v != "1" && v != "yes" && v != "true" && v != "on" {
+			return &api.RepositoryTrust{State: api.TrustService, Reason: dnfRepoFile + " does not have " + check + "=1, so dnf takes what the service sends unchecked"}
+		}
 	}
 	gpgkey := iniValue(data, fleetRepo, "gpgkey")
 	for _, u := range strings.FieldsFunc(gpgkey, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
@@ -248,25 +254,22 @@ func (h *host) dnfTrust(ctx context.Context) *api.RepositoryTrust {
 		if err != nil {
 			return &api.RepositoryTrust{State: api.TrustUnknown, Reason: dnfRepoFile + " names " + u}
 		}
-		if parsed.Scheme == "file" {
-			data, err := h.readSmall(parsed.Path)
-			if err == nil {
-				var list openpgp.EntityList
-				if list, err = readKeys(data); err == nil {
-					t.add(list)
-					continue
-				}
+		if parsed.Scheme != "file" {
+			// dnf takes whatever keys are at the address.
+			if b := path.Base(parsed.Path); b == serviceKeyFile || b == releaseKeyFile {
+				return &api.RepositoryTrust{State: api.TrustService, Reason: dnfRepoFile + " takes keys from " + u + ", which the service serves"}
 			}
-			return &api.RepositoryTrust{State: api.TrustUnknown, Reason: "the keys in " + parsed.Path + ", which " + dnfRepoFile + " names: " + err.Error()}
+			return &api.RepositoryTrust{State: api.TrustUnknown, Reason: dnfRepoFile + " takes keys from " + u}
 		}
-		switch path.Base(parsed.Path) {
-		case serviceKeyFile:
-			t.service = append(t.service, u)
-		case releaseKeyFile:
-			t.release = append(t.release, u)
-		default:
-			t.other = append(t.other, u)
+		data, err := h.readSmall(parsed.Path)
+		if err == nil {
+			var list openpgp.EntityList
+			if list, err = readKeys(data); err == nil {
+				t.add(list)
+				continue
+			}
 		}
+		return &api.RepositoryTrust{State: api.TrustUnknown, Reason: "the keys in " + parsed.Path + ", which " + dnfRepoFile + " names: " + err.Error()}
 	}
 	return t.result(dnfRepoFile)
 }

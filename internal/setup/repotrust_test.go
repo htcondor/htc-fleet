@@ -40,7 +40,7 @@ func TestRepositoryTrust(t *testing.T) {
 		name   string
 		format string
 		files  map[string]string
-		rpm    []string
+		rpm    []rpmKey
 		want   string
 	}{
 		{"no apt file", release.Deb, nil, nil, api.TrustNone},
@@ -60,15 +60,33 @@ func TestRepositoryTrust(t *testing.T) {
 		{"apt, a missing file", release.Deb, map[string]string{aptSources: "Types: deb\nSigned-By: /k/none.asc\n"}, nil, api.TrustUnknown},
 		{"no dnf file", release.RPM, nil, nil, api.TrustNone},
 		{"dnf, as earlier versions wrote it", release.RPM, map[string]string{dnfRepoFile: oldRepo}, nil, api.TrustService},
-		{"dnf, as this version writes it", release.RPM, map[string]string{dnfRepoFile: string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org"))}, nil, api.TrustRelease},
+		{"dnf, as this version writes it", release.RPM, map[string]string{
+			dnfRepoFile: string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")),
+			dnfKeyFile:  string(released),
+		}, nil, api.TrustRelease},
+		{"dnf, as this version writes it, without the keys", release.RPM, map[string]string{
+			dnfRepoFile: string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")),
+		}, nil, api.TrustUnknown},
 		{"dnf, migrated", release.RPM, map[string]string{
-			dnfRepoFile: strings.Replace(oldRepo, "gpgkey=https", "gpgkey=file:///usr/share/htc-zygote/htc-fleet-packages.asc\nx=https", 1),
-			"/usr/share/htc-zygote/htc-fleet-packages.asc": string(released),
-		}, []string{"Rocky Enterprise Software Foundation - Release key 2022 <releng@rockylinux.org> public key"}, api.TrustRelease},
+			dnfRepoFile: strings.Replace(oldRepo, "gpgkey=https", "gpgkey=file://"+dnfKeyFile+"\nx=https", 1),
+			dnfKeyFile:  string(released),
+		}, []rpmKey{{"gpg-pubkey-1-1", "Rocky Enterprise Software Foundation - Release key 2022 <releng@rockylinux.org> public key"}}, api.TrustRelease},
+		{"dnf, gpgcheck=0", release.RPM, map[string]string{
+			dnfRepoFile: strings.Replace(string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")), "\ngpgcheck=1", "\ngpgcheck=0", 1),
+			dnfKeyFile:  string(released),
+		}, nil, api.TrustService},
+		{"dnf, no repo_gpgcheck", release.RPM, map[string]string{
+			dnfRepoFile: strings.Replace(string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")), "repo_gpgcheck=1\n", "", 1),
+			dnfKeyFile:  string(released),
+		}, nil, api.TrustService},
+		{"dnf, the release keys from the service", release.RPM, map[string]string{
+			dnfRepoFile: strings.Replace(oldRepo, "https://fleet.example.org/repo/htc-fleet-repository.asc ", "", 1),
+		}, nil, api.TrustService},
 		{"dnf, the service key in the RPM database", release.RPM, map[string]string{
 			dnfRepoFile: string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")),
-		}, []string{"htc-fleet repository (fleet.example.org) public key"}, api.TrustService},
-		{"dnf, another address", release.RPM, map[string]string{dnfRepoFile: "[htc-fleet]\ngpgkey=https://example.org/key.asc\n"}, nil, api.TrustUnknown},
+			dnfKeyFile:  string(released),
+		}, []rpmKey{{"gpg-pubkey-2-2", "htc-fleet repository (fleet.example.org) public key"}}, api.TrustService},
+		{"dnf, another address", release.RPM, map[string]string{dnfRepoFile: "[htc-fleet]\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://example.org/key.asc\n"}, nil, api.TrustUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := &host{root: t.TempDir()}
@@ -82,7 +100,7 @@ func TestRepositoryTrust(t *testing.T) {
 				}
 			}
 			was := rpmPubkeys
-			rpmPubkeys = func(context.Context) ([]string, error) { return c.rpm, nil }
+			rpmPubkeys = func(context.Context) ([]rpmKey, error) { return c.rpm, nil }
 			t.Cleanup(func() { rpmPubkeys = was })
 			got := h.repositoryTrust(t.Context(), c.format)
 			if got == nil || got.State != c.want {
@@ -95,5 +113,16 @@ func TestRepositoryTrust(t *testing.T) {
 	}
 	if got := (&host{root: t.TempDir()}).repositoryTrust(t.Context(), ""); got != nil {
 		t.Errorf("without a package: %+v", got)
+	}
+}
+
+// The files that the service's commands and the package write are where
+// the service's repository files name them.
+func TestKeyFiles(t *testing.T) {
+	if dnfKeyFile != pkgrepo.DNFKeyPath || aptKeyFile != pkgrepo.AptKeyPath {
+		t.Errorf("%s %s, the service %s %s", dnfKeyFile, aptKeyFile, pkgrepo.DNFKeyPath, pkgrepo.AptKeyPath)
+	}
+	if !strings.Contains(string(pkgrepo.DNFRepo("https://fleet.example.org", "fleet.example.org")), "\ngpgkey=file://"+dnfKeyFile+"\n") {
+		t.Error("the dnf repository file names another file")
 	}
 }

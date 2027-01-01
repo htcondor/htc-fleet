@@ -591,16 +591,24 @@ func (e *engine) start(ctx context.Context, about, what string, limit time.Durat
 }
 
 // repoTrustEvery is how often the keys that the package manager trusts are
-// read again.
-const repoTrustEvery = 15 * time.Minute
+// read again, and repoTrustSoon how often while it trusts a service.
+const (
+	repoTrustEvery = 15 * time.Minute
+	repoTrustSoon  = time.Minute
+)
 
 // repositoryTrust is what Program.RepositoryTrust says, asked again every
-// repoTrustEvery.
+// repoTrustEvery, or repoTrustSoon while the package manager trusts the
+// service.
 func (e *engine) repositoryTrust(ctx context.Context) *api.RepositoryTrust {
 	if e.program.RepositoryTrust == nil {
 		return nil
 	}
-	if e.repoTrustAt.IsZero() || time.Since(e.repoTrustAt) >= repoTrustEvery {
+	every := repoTrustEvery
+	if e.repoTrust != nil && e.repoTrust.State == api.TrustService {
+		every = repoTrustSoon
+	}
+	if e.repoTrustAt.IsZero() || time.Since(e.repoTrustAt) >= every {
 		e.repoTrust, e.repoTrustAt = e.program.RepositoryTrust(ctx), time.Now()
 	}
 	return e.repoTrust

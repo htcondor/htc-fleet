@@ -275,7 +275,10 @@ func runAgent(ctx context.Context, cfg *agent.Config, _ flags, _ []string) error
 		installer = agent.NewPackageInstaller(version.Version, filepath.Join(cfg.StateDir(), "package"), format, func(v, log, status string) error {
 			return setup.StartUpgrade(ctx, format, v, log, status)
 		})
-		repoTrust = func(ctx context.Context) *api.RepositoryTrust { return setup.RepositoryTrust(ctx, format) }
+	}
+	if runtime.GOOS == "linux" && setup.Packaged(ctx) {
+		format := setup.OwnerFormat(ctx)
+		repoTrust = func(ctx context.Context) *api.RepositoryTrust { return setup.CheckRepository(ctx, format) }
 	}
 	a, unlock, err := agent.New(cfg, agent.Options{Program: &agent.Program{
 		Path: self, Sum: sum, Notice: setup.Stale(), Installer: installer, RepositoryTrust: repoTrust,

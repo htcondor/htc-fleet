@@ -283,31 +283,39 @@ func TestRepositoryTrustReport(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.linuxProgram("v1", api.SelfUpdatePackage, release.Deb, &fakeManager{})
 		var mu sync.Mutex
-		state, asked := api.TrustService, 0
+		state, asked := api.TrustRelease, 0
+		set := func(s string) {
+			mu.Lock()
+			defer mu.Unlock()
+			state = s
+		}
 		w.program.RepositoryTrust = func(context.Context) *api.RepositoryTrust {
 			mu.Lock()
 			defer mu.Unlock()
 			asked++
 			return &api.RepositoryTrust{State: state, Reason: "a reason"}
 		}
-		running(w)
-		w.until("a report", time.Minute, func() bool {
-			st := w.fleet.Status()
-			return st.RepositoryTrust != nil && st.RepositoryTrust.State == api.TrustService
-		})
-		mu.Lock()
-		state = api.TrustRelease
-		mu.Unlock()
-		time.Sleep(repoTrustEvery / 2)
-		if st := w.fleet.Status(); st.RepositoryTrust.State != api.TrustService {
-			t.Errorf("read again too soon: %+v", st.RepositoryTrust)
+		trusts := func(s string) func() bool {
+			return func() bool {
+				st := w.fleet.Status()
+				return st.RepositoryTrust != nil && st.RepositoryTrust.State == s
+			}
 		}
-		w.until("the keys read again", repoTrustEvery, func() bool {
-			return w.fleet.Status().RepositoryTrust.State == api.TrustRelease
-		})
+		running(w)
+		w.until("a report", time.Minute, trusts(api.TrustRelease))
+		set(api.TrustService)
+		time.Sleep(repoTrustEvery / 2)
+		if trusts(api.TrustService)() {
+			t.Error("read again too soon")
+		}
+		w.until("the keys read again", repoTrustEvery, trusts(api.TrustService))
+		// While the machine trusts the service, the keys are read again
+		// sooner.
+		set(api.TrustRelease)
+		w.until("the keys read again soon", 3*repoTrustSoon, trusts(api.TrustRelease))
 		mu.Lock()
 		defer mu.Unlock()
-		if asked > 3 {
+		if asked > 8 {
 			t.Errorf("asked %d times", asked)
 		}
 	})
