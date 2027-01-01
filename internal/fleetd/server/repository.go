@@ -36,6 +36,10 @@ const (
 	repoKeyFile = "repository.key"
 	maxKeyFile  = 64 << 10
 
+	// lastIndexesFile keeps the file of indexes of the last release that
+	// named one, in the data directory.
+	lastIndexesFile = "repository-indexes.tar"
+
 	// releaseKeysPath serves the release keys, one per line.
 	releaseKeysPath = "/release-keys"
 
@@ -55,13 +59,20 @@ type repoState struct {
 	current *repository // nil if there is none
 	failed  string      // the SHA-256 of the file of indexes that failed last
 	problem string      // logged last
+	// kept is set while the update names no indexes, and the service serves
+	// those of the last release that did, if it can; keptFor is the digest
+	// of the update that it checked them for.
+	kept    bool
+	keptFor string
 }
 
 // repository is the apt and dnf repository that the service serves: the
 // indexes of a release, as the release signed them.
 type repository struct {
 	sum      string // of the file of indexes
+	data     []byte // the file of indexes
 	version  string
+	kept     bool // that of an earlier release, while the update names none
 	index    *pkgrepo.Index
 	repoFile []byte
 	sources  []byte
@@ -127,23 +138,75 @@ func (s *Server) repository() *repository {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	switch {
+	case p == nil && err == nil:
+		digest := ""
+		if u, _ := s.builds.Update(s.cfg.Keys()); u != nil {
+			digest = u.Digest
+		}
+		if !st.kept || st.keptFor != digest {
+			st.kept, st.keptFor = true, digest
+			repo, err := s.lastRepository(st.current)
+			st.current = repo
+			s.repoProblem(err, repo)
+		}
+		return st.current
 	case p == nil:
-		st.current = nil
+		st.current, st.kept = nil, false
 		s.repoProblem(err, nil)
 		return nil
-	case st.current != nil && st.current.sum == p.SHA256:
+	case st.current != nil && st.current.sum == p.SHA256 && !st.kept:
 		return st.current
-	case st.failed == p.SHA256:
+	case st.failed == p.SHA256 && !st.kept:
 		return nil
 	}
-	repo, err := s.readRepository(p)
+	st.kept = false
+	data, err := readIndexes(p)
+	var repo *repository
+	if err == nil {
+		repo, err = s.readRepository(data, p.SHA256, p.Version)
+	}
 	st.current = repo
 	st.failed = ""
 	if repo == nil {
 		st.failed = p.SHA256
+	} else if werr := writeKeyFile(filepath.Join(s.cfg.DataDir, lastIndexesFile), data); werr != nil {
+		s.log.Warn("the repository indexes could not be kept for when an update names none", "err", werr)
 	}
 	s.repoProblem(err, repo)
 	return repo
+}
+
+// lastRepository is the repository of the last release that named
+// indexes, those in memory or else those kept in the data directory, checked
+// again against the release keys and the packages beside the builds. It is
+// nil if there is none.
+func (s *Server) lastRepository(current *repository) (*repository, error) {
+	var data []byte
+	if current != nil {
+		data = current.data
+	} else {
+		f, err := os.Open(filepath.Join(s.cfg.DataDir, lastIndexesFile)) //nolint:gosec // in the configured data directory
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		data, err = io.ReadAll(io.LimitReader(f, maxIndexes+1))
+		_ = f.Close() // only read
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxIndexes {
+			return nil, fmt.Errorf("%s is larger than %d bytes", lastIndexesFile, maxIndexes)
+		}
+	}
+	h := sha256.Sum256(data)
+	repo, err := s.readRepository(data, hex.EncodeToString(h[:]), "")
+	if repo != nil {
+		repo.kept = true
+	}
+	return repo, err
 }
 
 // repoProblem logs what is wrong with the repository, once, or that it is
@@ -174,6 +237,9 @@ func (s *Server) repoProblem(err error, repo *repository) {
 			s.log.Warn("part of the repository of htc-zygote is left out", "err", err)
 		}
 		args := []any{"version", repo.version, "apt", repo.index.Has(builds.Deb), "dnf", repo.index.Has(builds.RPM)}
+		if repo.kept {
+			args = append(args, "note", "the update names no repository indexes; these are those of the last release that did")
+		}
 		if st.key != nil {
 			args = append(args, "service_key", st.key.Fingerprint())
 		}
@@ -181,11 +247,8 @@ func (s *Server) repoProblem(err error, repo *repository) {
 	}
 }
 
-// readRepository reads the file of indexes and checks it: each index against
-// the release keys, and each package that it lists against the package that
-// the service offers. It adds the service's signature if the service signs
-// the indexes too.
-func (s *Server) readRepository(p *builds.Package) (*repository, error) {
+// readIndexes reads the file of indexes that the builds name.
+func readIndexes(p *builds.Package) ([]byte, error) {
 	f, err := p.Open()
 	if err != nil {
 		return nil, err
@@ -198,28 +261,37 @@ func (s *Server) readRepository(p *builds.Package) (*repository, error) {
 	if h := sha256.Sum256(data); len(data) > maxIndexes || hex.EncodeToString(h[:]) != p.SHA256 {
 		return nil, fmt.Errorf("%s changed while it was read", p.Name)
 	}
+	return data, nil
+}
+
+// readRepository reads a file of indexes and checks it: each index against
+// the release keys, and each package that it lists against the package of
+// that name beside the builds. It adds the service's signature if the service
+// signs the indexes too. version is the release's, or "" to take it from the
+// packages.
+func (s *Server) readRepository(data []byte, sum, version string) (*repository, error) {
 	st := &s.pkgRepo
 	if len(st.releaseRing) == 0 {
 		return nil, errors.New("there is no key that signs packages of releases")
 	}
 	x, err := pkgrepo.ReadIndex(bytes.NewReader(data), st.releaseRing)
 	if x == nil {
-		return nil, fmt.Errorf("%s: %w", p.Name, err)
+		return nil, fmt.Errorf("the repository indexes: %w", err)
 	}
 	errs := []error{err}
-	offered := map[string]string{}
-	for _, pkg := range s.packages() {
-		offered[pkg.Name] = pkg.SHA256
-	}
 	for _, format := range []string{builds.Deb, builds.RPM} {
 		if !x.Has(format) {
 			continue
 		}
 		for _, name := range x.Listed(format) {
-			if sum, ok := offered[name]; !ok || sum != x.Lists(format, name) {
-				errs = append(errs, fmt.Errorf("the %s index lists %s, which the service does not offer with that SHA-256", format, name))
+			p, err := s.builds.RepositoryPackage(name)
+			if err != nil || p == nil || p.SHA256 != x.Lists(format, name) {
+				errs = append(errs, errors.Join(fmt.Errorf("the %s index lists %s, which is not beside the builds with that SHA-256", format, name), err))
 				x.Drop(format)
 				break
+			}
+			if version == "" {
+				version = p.Version
 			}
 		}
 	}
@@ -232,7 +304,7 @@ func (s *Server) readRepository(p *builds.Package) (*repository, error) {
 		}
 	}
 	host := s.serviceHost()
-	return &repository{sum: p.SHA256, version: p.Version, index: x, repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host),
+	return &repository{sum: sum, data: data, version: version, index: x, repoFile: pkgrepo.DNFRepo(s.cfg.PublicURL, host),
 		sources: pkgrepo.AptSources(s.cfg.PublicURL, host, st.keyring)}, errors.Join(errs...)
 }
 
@@ -415,13 +487,7 @@ func (s *Server) repoContent(w http.ResponseWriter, r *http.Request, _ *request)
 		http.Error(w, "There is no such file.", http.StatusNotFound)
 		return
 	}
-	for _, p := range s.packages() {
-		if p.Name != file {
-			continue
-		}
-		if p.SHA256 != sum {
-			break
-		}
+	if p, err := s.builds.RepositoryPackage(file); err == nil && p != nil && p.SHA256 == sum {
 		f, err := p.Open()
 		if err != nil {
 			s.log.Error("serving a package of the repository", "file", file, "err", err)

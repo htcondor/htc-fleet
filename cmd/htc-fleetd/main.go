@@ -381,7 +381,7 @@ func checkBuilds(cfg *config.Config) error {
 		fmt.Println("there are no packages of htc-zygote to offer")
 	}
 	if len(pkgs) > 0 {
-		checkRepository(cfg, set, pkgs)
+		checkRepository(cfg, set)
 	}
 	if m := builds.Mac(); m != nil {
 		checkInstaller(set, "Mac package", m.Name, m.SHA256)
@@ -397,17 +397,18 @@ func checkBuilds(cfg *config.Config) error {
 
 // checkRepository says whether the release's indexes of the apt and dnf
 // repositories check, and whether the service signs them too.
-func checkRepository(cfg *config.Config, set *builds.Set, pkgs []*builds.Package) {
+func checkRepository(cfg *config.Config, set *builds.Set) {
 	if cfg.SignPackageIndexes {
 		fmt.Println("the service signs the package indexes with its own key too (FLEETD_SIGN_PACKAGE_INDEXES)")
 	} else {
 		fmt.Println("the service does not sign the package indexes (FLEETD_SIGN_PACKAGE_INDEXES)")
 	}
 	p, err := set.RepositoryIndex(cfg.Keys())
+	if p == nil && err == nil {
+		fmt.Println("the update names no repository indexes: the service serves those of the last release that named some, if their packages are beside the builds")
+		return
+	}
 	if p == nil {
-		if err == nil {
-			err = errors.New("the update names no repository indexes")
-		}
 		fmt.Printf("no repository of htc-zygote is offered: %v\n", err)
 		return
 	}
@@ -426,10 +427,6 @@ func checkRepository(cfg *config.Config, set *builds.Set, pkgs []*builds.Package
 	if err != nil {
 		fmt.Printf("repository indexes %s: %v\n", p.Name, err)
 	}
-	offered := map[string]string{}
-	for _, pkg := range pkgs {
-		offered[pkg.Name] = pkg.SHA256
-	}
 	for _, format := range []string{builds.Deb, builds.RPM} {
 		if !x.Has(format) {
 			fmt.Printf("no %s repository is offered\n", format)
@@ -437,8 +434,8 @@ func checkRepository(cfg *config.Config, set *builds.Set, pkgs []*builds.Package
 		}
 		ok := true
 		for _, name := range x.Listed(format) {
-			if offered[name] != x.Lists(format, name) {
-				fmt.Printf("no %s repository is offered: its index lists %s, which is not offered with that SHA-256\n", format, name)
+			if pkg, err := set.RepositoryPackage(name); err != nil || pkg == nil || pkg.SHA256 != x.Lists(format, name) {
+				fmt.Printf("no %s repository is offered: its index lists %s, which is not beside the builds with that SHA-256\n", format, name)
 				ok = false
 				break
 			}

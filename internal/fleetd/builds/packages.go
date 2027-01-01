@@ -188,6 +188,22 @@ func (s *Set) RepositoryIndex(trusted []*mldsa.PublicKey) (*Package, error) {
 	return p, nil
 }
 
+// RepositoryPackage returns the package of htc-zygote of that file name in
+// the directory PackagesDir beside the builds, of whatever version, with its
+// SHA-256, or nil if there is none.
+func (s *Set) RepositoryPackage(name string) (*Package, error) {
+	p := ParsePackageName(name)
+	if p == nil {
+		return nil, nil
+	}
+	f, err := s.besideBuilds(name)
+	if err != nil || f == nil {
+		return nil, err
+	}
+	p.path, p.fsys, p.SHA256 = f.path, f.fsys, f.SHA256
+	return p, nil
+}
+
 // Installer returns the Mac package, the MSI or the setup program of that
 // file name in the directory PackagesDir beside the builds, if its SHA-256 is
 // sum. It is nil if there is none.

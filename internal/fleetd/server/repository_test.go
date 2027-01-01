@@ -389,6 +389,44 @@ func TestRepositoryFollowsRelease(t *testing.T) {
 	}
 }
 
+// While the update names no indexes, the service serves those of the last
+// release that did, as long as that release's packages are beside the
+// builds, also after a restart.
+func TestRepositoryKept(t *testing.T) {
+	f, _, _ := packageFleet(t, withRepository)
+	pkgs := testPackages(packageNames...)
+	files := indexFiles(t, pkgs, releasePGPKey())
+	get200(t, f, "/repo/rpm/repodata/repomd.xml")
+
+	dev := testPackages("htc-zygote_1.2.4-1_amd64.deb", "htc-zygote-1.2.4-1.x86_64.rpm")
+	both := maps.Clone(dev)
+	maps.Copy(both, pkgs)
+	f.putRelease("v1.2.4", both, nil, "")
+	check := func(when string) {
+		t.Helper()
+		if got := get200(t, f, "/repo/rpm/repodata/repomd.xml"); got != string(files["rpm/repodata/repomd.xml"]) {
+			t.Errorf("%s: repomd.xml is not the last release's", when)
+		}
+		if got := get200(t, f, "/repo/rpm/"+packageNames[2]); got != "package "+packageNames[2] {
+			t.Errorf("%s: the RPM: %q", when, got)
+		}
+		get200(t, f, "/repo/"+pkgrepo.RepoFile)
+		if offers := f.srv.repositoryOffers(f.srv.packages()); offers != nil {
+			t.Errorf("%s: machines are offered the repository for packages that it does not hold: %v", when, offers)
+		}
+	}
+	check("kept")
+	f.stop()
+	f.start()
+	check("after a restart")
+
+	// Without the last release's packages, nothing is served.
+	f.putRelease("v1.2.5", testPackages("htc-zygote-1.2.5-1.x86_64.rpm"), nil, "")
+	if resp, _ := fetch(t, f, "GET", "/repo/rpm/repodata/repomd.xml", ""); resp.StatusCode != 404 {
+		t.Errorf("without the packages: %d", resp.StatusCode)
+	}
+}
+
 // A file of indexes that does not check leaves no repository of that
 // format, and the packages are offered for download.
 func TestRepositoryRefused(t *testing.T) {
@@ -411,7 +449,7 @@ func TestRepositoryRefused(t *testing.T) {
 			other := maps.Clone(pkgs)
 			other[packageNames[2]] = []byte("another")
 			f.putRelease("v1.2.3", pkgs, pkgrepotest.Tar(indexFiles(f.t, other, releasePGPKey())), "")
-		}, []string{"deb"}, "the rpm index lists " + packageNames[2] + ", which the service does not offer"},
+		}, []string{"deb"}, "the rpm index lists " + packageNames[2] + ", which is not beside the builds with that SHA-256"},
 		{"a Release.gpg that does not check", func(f *fleet) {
 			files := signed(f.t)
 			files["deb/Release.gpg"] = indexFiles(f.t, pkgs, otherPGPKey())["deb/Release.gpg"]
