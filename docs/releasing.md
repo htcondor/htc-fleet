@@ -48,9 +48,10 @@ The `release-signing` environment holds the key `keys/ci.pub` belongs to, as
 `RELEASE_SIGNING_KEY`, and the signing subkey of
 `keys/htc-fleet-packages.asc`, as `PACKAGE_SIGNING_KEY` (an armored export of
 the secret subkey) and `PACKAGE_SIGNING_PASSPHRASE`. Its primary key is held
-outside GitHub. The environment admits only `v*` tags and has no reviewer:
-each job in it needs the job `approve`, in `release-approval`, which has the
-required reviewer and also admits only `v*` tags. The job that signs checks out no code. It installs `rpm` if the runner
+outside GitHub. The environment admits only `v*` tags and has a required
+reviewer. Each job in it also needs the job `approve`, in `release-approval`,
+which has the same required reviewer and also admits only `v*` tags. The job
+that signs checks out no code. It installs `rpm` if the runner
 lacks it, and runs `rpmsign`, with `gpg` in a temporary `GNUPGHOME`, and
 `htc-release`. The job names the signing subkey's fingerprint, and checks the
 secret and the signatures against it.
