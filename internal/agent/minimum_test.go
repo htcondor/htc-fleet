@@ -236,6 +236,12 @@ func TestEndorsedMinimum(t *testing.T) {
 		if m := w.agent.store.get().Minimums; m.Signed["sample"] != "v2.0.0" || len(m.Signed) != 1 || m.SignedUpdate != "" {
 			t.Fatalf("%+v", m)
 		}
+		// Rebuilt from the release that ran well, the same way.
+		dropMinimums(w)
+		w.until("the minimums again", 10*time.Minute, func() bool { return w.agent.store.get().Minimums.Signed["sample"] == "v2.0.0" })
+		if m := w.agent.store.get().Minimums; m.SignedUpdate != "" {
+			t.Fatalf("rebuilt: %+v", m)
+		}
 		other := versioned("v9.0.0", "v9.0.0")
 		other.Name = "other"
 		g := w.fleet.Want(api.Desired{Release: signedBy(t, other, fleetKey), Endorsements: endorsed})
@@ -345,5 +351,109 @@ func TestPackageBelowTheSignedMinimum(t *testing.T) {
 		if got := f.installs(); len(got) != 0 {
 			t.Errorf("installed %q", got)
 		}
+	})
+}
+
+// dropMinimums stops the machine and starts it again without the minimums,
+// as after a version of this program from before them wrote the state.
+func dropMinimums(w *world) {
+	w.t.Helper()
+	w.kill()
+	st, err := openStore(w.cfg.stateDir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := st.update(func(s *State) { s.Minimums = Minimums{} }); err != nil {
+		w.t.Fatal(err)
+	}
+	w.start(0)
+}
+
+// The minimums of the release that ran well come back after they were
+// dropped, without another trial.
+func TestMinimumsFromGood(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		r := zygoteMinimum("v1.3.0", "v1.4.0")
+		r.MinimumVersion = "v1.2.0"
+		runningVersion(w, api.Desired{Release: w.signed(r)})
+		want := Minimums{Signed: map[string]string{"sample": "v1.2.0"}, SignedUpdate: "v1.4.0"}
+		if m := w.agent.store.get().Minimums; hash(m) != hash(want) {
+			t.Fatalf("%+v", m)
+		}
+		dropMinimums(w)
+		w.until("the minimums again", 10*time.Minute, func() bool { return hash(w.agent.store.get().Minimums) == hash(want) })
+		if w.agent.store.get().Trial != nil || !w.runs("ep", "v1.3.0") {
+			t.Error("another trial")
+		}
+	})
+}
+
+// A release on trial that fails raises no minimum.
+func TestFailedTrialRaisesNoMinimum(t *testing.T) {
+	inWorld(t, func(t *testing.T, w *world) {
+		running(w)
+		r := zygoteMinimum("v1.3.0", "v1.4.0")
+		r.MinimumVersion = "v1.3.0"
+		w.docker.dies[image("ep-v1.3.0")] = time.Second
+		w.want(r)
+		w.until("the rollback", time.Hour, func() bool { st := w.fleet.Status(); return w.runs("ep", "1") && st.RolledBack })
+		if m := w.agent.store.get().Minimums; len(m.Signed) != 0 || m.SignedUpdate != "" {
+			t.Errorf("%+v", m)
+		}
+	})
+}
+
+// The service's minimum of htc-zygote is kept without a release that ran
+// well, or where that release is refused; one that cannot be ordered with
+// the version that runs keeps nothing.
+func TestFleetMinimumWithoutGood(t *testing.T) {
+	off := func(context.Context) string { return api.SelfUpdateOff }
+	t.Run("none ran", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.program = &Program{Version: "v1.0.0", Mode: off}
+			other, err := release.GenerateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := w.fleet.Want(api.Desired{Release: signedBy(t, sample("v1.2.0"), other), MinimumVersion: "v1.5.0"})
+			w.start(0)
+			w.until("a refusal", 10*time.Minute, w.refusedWith(g, "trusted"))
+			w.until("the minimum", 10*time.Minute, func() bool { return w.agent.store.get().Minimums.Update == "v1.0.0" })
+			if m := w.agent.store.get().Minimums; len(m.Fleet) != 0 {
+				t.Errorf("%+v", m)
+			}
+		})
+	})
+	t.Run("dev", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.program = &Program{Version: "dev", Mode: off}
+			runningVersion(w, api.Desired{Release: w.signed(sample("v1.2.0")), MinimumVersion: "v1.5.0"})
+			w.until("the minimum", 10*time.Minute, func() bool { return w.agent.store.get().Minimums.Fleet["sample"] == "v1.2.0" })
+			if m := w.agent.store.get().Minimums; m.Update != "" {
+				t.Errorf("%+v", m)
+			}
+		})
+	})
+	t.Run("refused", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.program = &Program{Version: "v1.0.0", Mode: off}
+			rel := w.signed(sample("v1.2.0"))
+			runningVersion(w, api.Desired{Release: rel})
+			w.kill()
+			st, err := openStore(w.cfg.stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.update(func(s *State) { s.Minimums = s.Minimums.signed("sample", "v9.0.0") }); err != nil {
+				t.Fatal(err)
+			}
+			g := w.fleet.Want(api.Desired{Release: rel, MinimumVersion: "v1.5.0"})
+			w.start(0)
+			w.until("a refusal", 10*time.Minute, w.refusedWith(g, "below the minimum version v9.0.0"))
+			w.until("the minimum", 10*time.Minute, func() bool { return w.agent.store.get().Minimums.Update == "v1.0.0" })
+			if m := w.agent.store.get().Minimums; len(m.Fleet) != 0 {
+				t.Errorf("%+v", m)
+			}
+		})
 	})
 }

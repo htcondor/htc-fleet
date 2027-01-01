@@ -488,6 +488,7 @@ func (e *engine) decide(s *State) (d decision) {
 	if s.Good != nil && s.Good.Release != nil {
 		d.fallback, _ = e.planFor(s.Good, s)
 	}
+	e.keepGoodMinimums(s, d.fallback)
 	e.keepFleetMinimum(s, d.fallback)
 	if s.Desired != nil && s.Desired.Release != nil {
 		var err error
@@ -549,6 +550,22 @@ func (e *engine) decide(s *State) (d decision) {
 // keepFleetMinimum takes the service's minimum version into Minimums,
 // lowered to the versions that run: of htc-zygote, and of ran, the release
 // that ran well, if there is one.
+// keepGoodMinimums raises the minimum versions to those of the release that
+// ran well, as when it ran: an older version of this program drops them
+// when it writes the state. good is that release, verified, or nil.
+func (e *engine) keepGoodMinimums(s *State, good *plan) {
+	if good == nil {
+		return
+	}
+	m := good.minimums(s.Minimums)
+	if hash(m) == hash(s.Minimums) {
+		return
+	}
+	e.log.Info("raised the minimum versions to those of the release that ran well", "release", good.rel.Name, "version", good.rel.Version)
+	e.save(func(s *State) { s.Minimums = good.minimums(s.Minimums) })
+	s.Minimums = m
+}
+
 func (e *engine) keepFleetMinimum(s *State, ran *plan) {
 	if s.Desired == nil || s.Desired.MinimumVersion == "" {
 		return
@@ -1717,18 +1734,24 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 	}
 }
 
-// ranWell is m once the release of p has run well. The minimum version of
-// htc-zygote comes only from a release signed by one of this machine's own
-// keys: an endorsement is for names of releases, and that minimum is for the
-// whole machine.
+// ranWell is m once the release of p has run well, and logs that a minimum
+// version of htc-zygote that it does not take is ignored.
 func (e *engine) ranWell(m Minimums, p *plan) Minimums {
-	m = m.signed(p.rel.Name, p.rel.MinimumVersion)
-	switch {
-	case !p.endorsed:
-		m = m.signedUpdate(p.rel.ZygoteMinimumVersion)
-	case p.rel.ZygoteMinimumVersion != "":
+	if p.endorsed && p.rel.ZygoteMinimumVersion != "" {
 		e.log.Warn("ignored the minimum version of htc-zygote of a release signed by an endorsed key",
 			"release", p.rel.Name, "version", p.rel.Version, "minimum", p.rel.ZygoteMinimumVersion)
+	}
+	return p.minimums(m)
+}
+
+// minimums is m with the minimum versions of the release of p, which ran
+// well. The minimum version of htc-zygote comes only from a release signed
+// by one of this machine's own keys: an endorsement is for names of
+// releases, and that minimum is for the whole machine.
+func (p *plan) minimums(m Minimums) Minimums {
+	m = m.signed(p.rel.Name, p.rel.MinimumVersion)
+	if !p.endorsed {
+		m = m.signedUpdate(p.rel.ZygoteMinimumVersion)
 	}
 	return m
 }
