@@ -202,6 +202,7 @@ type engine struct {
 	effect    string
 	learned   map[*api.Desired]bool
 	plans     map[*api.Desired]planned
+	minimums  string // a hash of the Minimums that plans were checked against
 	goal      goal
 	goalAt    time.Time
 	stopping  bool
@@ -407,6 +408,10 @@ func (e *engine) save(f func(*State)) {
 
 // planFor verifies a desired state once and remembers the outcome.
 func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
+	if m := hash(s.Minimums); m != e.minimums {
+		e.minimums = m
+		clear(e.plans)
+	}
 	if known, ok := e.plans[d]; ok {
 		return known.plan, known.err
 	}
@@ -414,6 +419,11 @@ func (e *engine) planFor(d *api.Desired, s *State) (*plan, error) {
 	// A release that this program cannot read is refused, even if it panics.
 	err := panics.Catch("reading a release", func() (err error) {
 		p, err = e.makePlan(d, e.trust, e.cfg.Allow, s.Epochs, e.cfg.hostPlatform(), e.cfg.hostKind())
+		if err == nil {
+			if err = s.Minimums.checkRelease(p.rel); err != nil {
+				p = nil
+			}
+		}
 		return err
 	})
 	e.panics.Log(e.log, err)
@@ -475,14 +485,15 @@ type decision struct {
 
 func (e *engine) decide(s *State) (d decision) {
 	e.learn(s)
+	if s.Good != nil && s.Good.Release != nil {
+		d.fallback, _ = e.planFor(s.Good, s)
+	}
+	e.keepFleetMinimum(s, d.fallback)
 	if s.Desired != nil && s.Desired.Release != nil {
 		var err error
 		if d.want, err = e.planFor(s.Desired, s); err != nil {
 			d.refused = err.Error()
 		}
-	}
-	if s.Good != nil && s.Good.Release != nil {
-		d.fallback, _ = e.planFor(s.Good, s)
 	}
 	run := d.want
 	if run == nil {
@@ -533,6 +544,27 @@ func (e *engine) decide(s *State) (d decision) {
 		d.goal = goal{key: "nothing before " + d.want.key, why: "getting the release ready", grace: -1}
 	}
 	return d
+}
+
+// keepFleetMinimum takes the service's minimum version into Minimums,
+// lowered to the versions that run: of htc-zygote, and of ran, the release
+// that ran well, if there is one.
+func (e *engine) keepFleetMinimum(s *State, ran *plan) {
+	if s.Desired == nil || s.Desired.MinimumVersion == "" {
+		return
+	}
+	var name, version string
+	if ran != nil {
+		name, version = ran.rel.Name, ran.rel.Version
+	}
+	minimum, program := s.Desired.MinimumVersion, e.program.version()
+	m := s.Minimums.fleet(minimum, name, version, program)
+	if hash(m) == hash(s.Minimums) {
+		return
+	}
+	e.log.Info("raised the minimum versions", "minimum", minimum, "release", name, "version", version, "program", program)
+	e.save(func(s *State) { s.Minimums = s.Minimums.fleet(minimum, name, version, program) })
+	s.Minimums = m
 }
 
 func (e *engine) setGoal(g goal) {
@@ -1672,6 +1704,7 @@ func (e *engine) judge(ctx context.Context, d *decision, s *State, v *view) {
 		e.save(func(s *State) {
 			s.Good, s.Trial, s.Failed = good, nil, nil
 			s.Epochs = epochRan(s.Epochs, p.rel.Name, p.rel.Epoch)
+			s.Minimums = s.Minimums.signed(p.rel.Name, p.rel.MinimumVersion)
 			if !p.endorsed {
 				s.MaxEpoch = max(s.MaxEpoch, p.rel.Epoch)
 			}

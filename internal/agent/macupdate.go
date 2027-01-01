@@ -170,6 +170,9 @@ func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view
 		}
 	}
 	name, sum, why := in.choose(u, l, s.UpdateEpoch)
+	if below := s.Minimums.checkUpdate(u.Version); why == "" && name != "" && below != "" {
+		name, sum, why = "", "", below
+	}
 	switch {
 	case why != "":
 		return refuse(why)
