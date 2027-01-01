@@ -95,12 +95,12 @@ echo 'dnf refused the changed repomd.xml'
 "
 done
 
-# A machine set up with the service's own key, as htc-fleetd set them up
-# before. dnf that reads only the first signature of repomd.xml.asc, as on
-# Fedora 39 and later and EL10, does not take it; see docs/fleetd.md.
-echo "== dnf on rockylinux/rockylinux:9, trusting the service's key"
+# A repository file that htc-fleetd wrote before, naming the file of the
+# service's key, which holds the release keys too.
+for dnfimage in fedora:latest rockylinux/rockylinux:9; do
+echo "== dnf on $dnfimage, with the earlier repository file"
 # shellcheck disable=SC2016 # expanded in the container
-docker run --rm --network "$net" docker.io/rockylinux/rockylinux:9 sh -euc "
+docker run --rm --network "$net" "docker.io/$dnfimage" sh -euc "
 $wait
 $dnfconf
 printf '[htc-fleet]\nname=old\nbaseurl=%s\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s\n' $url/repo/rpm/ $url/repo/htc-fleet-repository.asc \
@@ -109,6 +109,7 @@ dnf -y -q --setopt=skip_if_unavailable=0 makecache --disablerepo='*' --enablerep
 dnf install -y -q htc-zygote-$version > /dev/null
 rpm -q htc-zygote | grep -qx 'htc-zygote-$version.$rpmarch'
 "
+done
 
 for aptimage in debian:trixie-slim ubuntu:24.04; do
 echo "== apt on $aptimage, htc-zygote $version"
@@ -153,7 +154,7 @@ check() {
 }
 check good || { cat /tmp/good.out; echo 'apt refused the copy as it is'; exit 1; }
 # Signed-By the service's own key, as htc-fleetd set machines up before.
-curl -fsSo /tmp/service.asc $url/repo/htc-fleet-repository.asc
+curl -fsS $url/repo/htc-fleet-repository.asc | sed '/^-----END PGP PUBLIC KEY BLOCK-----/q' > /tmp/service.asc
 sed 's|^URIs: .*|URIs: file:/srv/good/|; /^Signed-By:/,\$d' /tmp/aside/htc-fleet.sources > /tmp/copies/service.sources
 echo 'Signed-By: /tmp/service.asc' >> /tmp/copies/service.sources
 check service || { cat /tmp/service.out; echo 'apt refused the indexes with the service key'; exit 1; }

@@ -121,14 +121,20 @@ func withRepository(f *fleet) {
 // withServiceSignature has the service sign the indexes too.
 func withServiceSignature(f *fleet) { f.cfg.SignPackageIndexes = true }
 
-// repoKeyring is the repository key that the service serves.
+// repoKeyring is the repository key that the service serves, first in
+// KeyFile, before the release keys.
 func repoKeyring(t *testing.T, f *fleet) openpgp.EntityList {
 	t.Helper()
 	resp, body := fetch(t, f, "GET", "/repo/"+pkgrepo.KeyFile, "")
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/pgp-keys" {
 		t.Fatalf("the key: %d %v", resp.StatusCode, resp.Header)
 	}
-	list, err := openpgp.ReadArmoredKeyRing(strings.NewReader(body))
+	released := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile)
+	service, ok := strings.CutSuffix(body, released)
+	if !ok {
+		t.Fatalf("the key file does not end with the release keys:\n%s", body)
+	}
+	list, err := openpgp.ReadArmoredKeyRing(strings.NewReader(service))
 	if err != nil || len(list) != 1 || list[0].PrivateKey != nil {
 		t.Fatalf("the key: %v", err)
 	}
@@ -163,9 +169,10 @@ func TestRepository(t *testing.T) {
 	if got := get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != string(releasePGPKey().Public())+string(keys.PackageKeys()[0].Armored) {
 		t.Errorf("the release keys: %q", got)
 	}
-	// Without the service's signature, there is no service key.
-	if resp, _ := fetch(t, f, "GET", "/repo/"+pkgrepo.KeyFile, ""); resp.StatusCode != 404 {
-		t.Errorf("the service key: %d", resp.StatusCode)
+	// Without the service's signature, the file of its key, which earlier
+	// repository files name, holds the release keys alone.
+	if got := get200(t, f, "/repo/"+pkgrepo.KeyFile); got != string(releasePGPKey().Public())+string(keys.PackageKeys()[0].Armored) {
+		t.Errorf("the service key file: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(f.cfg.DataDir, repoKeyFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a key was made: %v", err)
@@ -339,8 +346,8 @@ func TestRepositoryKeyInDatabase(t *testing.T) {
 	f.stop()
 	f.cfg.SignPackageIndexes = false
 	f.start()
-	if resp, _ := fetch(t, f, "GET", "/repo/"+pkgrepo.KeyFile, ""); resp.StatusCode != 404 {
-		t.Errorf("the service key: %d", resp.StatusCode)
+	if got, want := get200(t, f, "/repo/"+pkgrepo.KeyFile), get200(t, f, "/repo/"+pkgrepo.ReleaseKeyFile); got != want {
+		t.Errorf("the service key file: %q", got)
 	}
 	b, _ := clearsign.Decode([]byte(get200(t, f, "/repo/deb/InRelease")))
 	if b == nil {

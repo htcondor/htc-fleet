@@ -1290,7 +1290,7 @@ version that the service offers; after a rollback it is the older release's.
 | `/repo/htc-fleet.repo` | The dnf repository file, for `/etc/yum.repos.d` |
 | `/repo/htc-fleet.sources` | The apt repository file, for `/etc/apt/sources.list.d`, with the release package keys in `Signed-By` |
 | `/repo/htc-fleet-packages.asc` | Every release package key, one after the other |
-| `/repo/htc-fleet-repository.asc` | The service's repository key, while `FLEETD_SIGN_PACKAGE_INDEXES` is true |
+| `/repo/htc-fleet-repository.asc` | The service's repository key while `FLEETD_SIGN_PACKAGE_INDEXES` is true, then every release package key |
 | `/repo/rpm/` | The dnf repository: the RPMs, and `repodata/` with `repomd.xml.asc` |
 | `/repo/deb/` | A flat apt repository: the debs, and `Packages`, `Release`, `Release.gpg` and `InRelease` |
 
@@ -1311,17 +1311,14 @@ The repository key is an RSA 4096 OpenPGP key that the service makes at its
 first start, named `htc-fleet repository (HOST)`. It is kept like the key of
 OAuth codes: in the database, encrypted, or without a database key in
 `repository.key` in `SPOOL`. With the setting false, the service neither
-makes nor reads the key, does not serve it, and the stored key may be
-deleted.
+makes nor reads the key, `/repo/htc-fleet-repository.asc` holds the release
+package keys alone, and the stored key may be deleted.
 
-A dnf repository file written by an earlier version has `gpgcheck=1` and both
-`htc-fleet-repository.asc` and `htc-fleet-packages.asc` in `gpgkey` when
-the service offered signed RPMs, as a release's are; dnf takes the release's
-signature with it, whatever the setting. One with `gpgcheck=0` has the
-repository key alone; dnf on Fedora 39 and later and on EL10 reads only the
-first block of `repomd.xml.asc` and refuses the repository with that file,
-and dnf on EL9 takes the second block. An apt repository file written by an
-earlier version trusts the repository key alone.
+A dnf repository file written by an earlier version names
+`/repo/htc-fleet-repository.asc` in `gpgkey`; dnf takes the release's
+signature with the release keys in that file, whatever the setting. An apt
+repository file written by an earlier version trusts the repository key
+alone.
 
 The `htc-zygote` package of this version holds the release package keys in
 `/usr/share/htc-zygote/htc-fleet-packages.asc`. Installed, it points
@@ -1338,10 +1335,11 @@ machines that cannot tell and those whose version does not report it. A
 machine's page shows it under Repository keys.
 
 Turn the setting off when the count is zero, or when the machines left can be
-fixed by hand. On a machine that still trusts the repository key alone,
-`apt-get update` then warns that the repository is not signed and keeps the
-earlier indexes, and dnf refuses the repository; a machine that installs
-updates itself reports that as the update's error. To fix one, install the
+fixed by hand. On a machine whose apt repository file still trusts the
+repository key alone, `apt-get update` then warns that the repository is not
+signed and keeps the earlier indexes; a machine that installs updates itself
+reports that as the update's error. dnf takes the release keys from
+`/repo/htc-fleet-repository.asc`. To fix a machine, install the
 package file of the current version from `/download/packages/`, or add the
 repository again with the command on the Add a machine page.
 

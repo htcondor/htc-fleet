@@ -359,8 +359,11 @@ func (s *Server) repoFile(w http.ResponseWriter, r *http.Request, _ *request) {
 			body = repo.sources
 		}
 	case pkgrepo.KeyFile:
+		// Repository files of earlier versions name this file; dnf takes the
+		// release keys from it too.
+		body, kind = s.pkgRepo.releaseKeys, "application/pgp-keys"
 		if s.pkgRepo.key != nil {
-			body, kind = s.pkgRepo.key.Public(), "application/pgp-keys"
+			body = append(s.pkgRepo.key.Public(), s.pkgRepo.releaseKeys...)
 		}
 	case pkgrepo.ReleaseKeyFile:
 		body, kind = s.pkgRepo.releaseKeys, "application/pgp-keys"
