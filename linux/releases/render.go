@@ -47,6 +47,8 @@ type Options struct {
 	Image   string
 	Version string
 	Epoch   int64
+	// MinimumVersion is the release's minimum version, or empty for none.
+	MinimumVersion string
 	// Variant is the variant file, or the name of one of Source's variants;
 	// chtc-spark if empty.
 	Variant string
@@ -72,6 +74,9 @@ func (o *Options) Check() error {
 		return &UsageError{"--image must be NAME@sha256:DIGEST, with no tag"}
 	case !versionRE.MatchString(o.Version) || o.Epoch < 0:
 		return &UsageError{"bad --version or --epoch"}
+	}
+	if err := release.CheckMinimumVersion(o.MinimumVersion); err != nil {
+		return &UsageError{"--minimum-version: " + err.Error()}
 	}
 	return nil
 }
@@ -118,6 +123,7 @@ func Build(o Options) (*Release, error) {
 	}
 	r.Name = VariantName(path)
 	r.Epoch = int(o.Epoch)
+	r.MinimumVersion = o.MinimumVersion
 	files := map[string]string{}
 	err = inline(r, func(name string) (string, error) {
 		if _, ok := files[name]; !ok {

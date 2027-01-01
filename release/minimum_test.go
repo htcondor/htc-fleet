@@ -1,0 +1,121 @@
+package release
+
+import (
+	"bytes"
+	"crypto/mldsa"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The order agrees with packaging/version.sh, which makes v1.2.3-rc1 the
+// package 1.2.3-0.rc1: a release candidate comes before its final version.
+func TestBelowMinimum(t *testing.T) {
+	for _, c := range []struct {
+		version, minimum string
+		below            bool
+	}{
+		{"v1.2.3", "", false},
+		{"dev", "", false},
+		{"v1.2.3", "v1.2.3", false},
+		{"v1.2.4", "v1.2.3", false},
+		{"v1.2.3", "v1.2.4", true},
+		{"v1.2.3-rc.1", "v1.2.3", true},
+		{"v1.2.3", "v1.2.3-rc.9", false},
+		{"v1.2.3-rc1", "v1.2.3-rc.1", false},
+		{"v1.2.3-rc.2", "v1.2.3-rc.10", true},
+		{"v1.2.3-rc.10", "v1.2.3-rc.2", false},
+		{"v1.10.0", "v1.9.9", false},
+		{"v2.0.0-rc.1", "v1.99.99", false},
+	} {
+		why := BelowMinimum(c.version, c.minimum)
+		if (why != "") != c.below {
+			t.Errorf("%s with minimum %q: %q", c.version, c.minimum, why)
+		}
+	}
+	// What cannot be ordered is not accepted where there is a minimum.
+	for _, v := range []string{"dev", "abc1234", "v1.2.3-4-gabcdef0", "1.2.3", ""} {
+		if why := BelowMinimum(v, "v0.0.1"); !strings.Contains(why, "cannot be compared") {
+			t.Errorf("%q: %q", v, why)
+		}
+	}
+	if why := BelowMinimum("v1.2.3-rc.1", "v1.2.3"); why != "version v1.2.3-rc.1 is below the minimum version v1.2.3" {
+		t.Errorf("%q", why)
+	}
+}
+
+func TestCappedAndHigherMinimum(t *testing.T) {
+	for _, c := range []struct{ minimum, running, want string }{
+		{"v1.2.0", "v1.3.0", "v1.2.0"},
+		{"v1.4.0", "v1.3.0", "v1.3.0"},
+		{"v1.3.0", "v1.3.0-rc.2", "v1.3.0-rc.2"},
+		{"v1.3.0", "dev", ""},
+		{"", "v1.3.0", ""},
+	} {
+		if got := CappedMinimum(c.minimum, c.running); got != c.want {
+			t.Errorf("CappedMinimum(%q, %q) = %q, want %q", c.minimum, c.running, got, c.want)
+		}
+	}
+	if HigherMinimum("v1.2.0", "v1.10.0") != "v1.10.0" || HigherMinimum("v1.2.0", "") != "v1.2.0" || HigherMinimum("", "v1.0.0-rc.3") != "v1.0.0-rc.3" ||
+		HigherMinimum("v1.0.0", "v1.0.0-rc.3") != "v1.0.0" {
+		t.Error("HigherMinimum")
+	}
+	for _, v := range []string{"", "v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc4"} {
+		if err := CheckMinimumVersion(v); err != nil {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"1.2.3", "v1.2", "v1.2.3-4-gabcdef0", "latest", " v1.2.3"} {
+		if CheckMinimumVersion(v) == nil {
+			t.Errorf("%q is taken", v)
+		}
+	}
+}
+
+// A release with a minimum version needs a version of the same shape at or
+// above it, and the feature; one without has neither, and its payload is as
+// it was.
+func TestReleaseMinimumVersion(t *testing.T) {
+	r := sample()
+	r.Version = "v1.2.3"
+	if slices.Contains(r.Needs(), FeatureMinimum) {
+		t.Error("a release without a minimum needs the feature")
+	}
+	_, key := newKey(t)
+	e, err := Sign(r, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(e.Payload, []byte("minimum")) {
+		t.Errorf("the payload names a minimum: %s", e.Payload)
+	}
+	r.MinimumVersion = "v1.2.0"
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.Needs(), FeatureMinimum) || !slices.Contains(Features, FeatureMinimum) {
+		t.Error("the feature")
+	}
+	if e, err = Sign(r, key); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(e, []*mldsa.PublicKey{key.PublicKey()})
+	if err != nil || got.MinimumVersion != "v1.2.0" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	out, err := got.Render(map[string]string{"host_name": "h"})
+	if err != nil || out.MinimumVersion != "v1.2.0" {
+		t.Errorf("rendered: %v %q", err, out.MinimumVersion)
+	}
+	for _, c := range []struct{ version, minimum, want string }{
+		{"v1.2.3", "v1.2.4", "below the minimum version"},
+		{"v1.2.3-rc.1", "v1.2.3", "below the minimum version"},
+		{"1", "v1.2.3", "cannot be compared"},
+		{"v1.2.3", "1.2", "minimum_version"},
+	} {
+		r.Version, r.MinimumVersion = c.version, c.minimum
+		if err := r.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s with minimum %s: %v", c.version, c.minimum, err)
+		}
+	}
+}

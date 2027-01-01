@@ -180,7 +180,7 @@ func lines(r map[string]any) []string {
 			for _, k := range slices.Sorted(maps.Keys(v)) {
 				if where != "" {
 					walk(where+"."+k, v[k])
-				} else if k != "name" && k != "version" && k != "epoch" {
+				} else if k != "name" && k != "version" && k != "epoch" && k != "minimum_version" {
 					walk(k, v[k])
 				}
 			}
@@ -235,14 +235,22 @@ func Diff(old, newer map[string]any) (string, error) {
 	if newImages == "" {
 		newImages = "none"
 	}
-	for _, row := range []struct {
+	type row struct {
 		what      string
 		was, will any
-	}{
+	}
+	rows := []row{
 		{"Image", oldImages, newImages},
 		{"Version", old["version"], newer["version"]},
 		{"Epoch", old["epoch"], newer["epoch"]},
-	} {
+	}
+	if will := newer["minimum_version"]; truthy(old["minimum_version"]) || truthy(will) {
+		if !truthy(will) {
+			will = "none"
+		}
+		rows = append(rows, row{"Minimum version", old["minimum_version"], will})
+	}
+	for _, row := range rows {
 		was := "none"
 		if truthy(row.was) {
 			was = text(row.was)

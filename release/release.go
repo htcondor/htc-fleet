@@ -42,6 +42,7 @@ const (
 	FeatureDNS        = "dns"         // the name servers of a container
 	FeatureDockerJobs = "docker_jobs" // a Docker socket for a component's jobs
 	FeatureHostID     = "host_id"     // a file of the host layer
+	FeatureMinimum    = "minimum"     // a minimum version (Release.MinimumVersion)
 	// FeatureEndorsed is a release signed by an endorsed key (Endorsement).
 	// Needs does not report it: it is about the signature.
 	FeatureEndorsed = "endorsed"
@@ -49,7 +50,7 @@ const (
 
 // Features are what a release of these formats may use that hosts from before
 // it refuse. Those hosts do not report it.
-var Features = []string{FeatureReport, FeatureDNS, FeatureDockerJobs, FeatureHostID, FeatureEndorsed}
+var Features = []string{FeatureReport, FeatureDNS, FeatureDockerJobs, FeatureHostID, FeatureMinimum, FeatureEndorsed}
 
 // Needs returns which of Features the release uses.
 func (r *Release) Needs() []string {
@@ -65,6 +66,9 @@ func (r *Release) Needs() []string {
 	}
 	if r.UsesHostID() {
 		out = append(out, FeatureHostID)
+	}
+	if r.MinimumVersion != "" {
+		out = append(out, FeatureMinimum)
 	}
 	return out
 }
@@ -90,6 +94,12 @@ type Release struct {
 	// highest it has run, so that a withdrawn release cannot be replayed.
 	// Releases within one epoch may be rolled back and forth freely.
 	Epoch int `json:"epoch"`
+
+	// MinimumVersion is the lowest version of a release of this name that a
+	// host accepts once it has run this one, such as v1.2.3 or v1.2.3-rc.4.
+	// Empty means none. Version must then be of that shape, and at or above
+	// it. Hosts from before it refuse a release that has it.
+	MinimumVersion string `json:"minimum_version,omitempty"`
 
 	// OfflineLimitHours is how long a host keeps running without reaching the
 	// service. Zero means 168 hours.
@@ -388,6 +398,11 @@ func (r *Release) Validate() error {
 	}
 	if r.Epoch < 0 || r.OfflineLimitHours < 0 {
 		bad("epoch and offline_limit_hours cannot be negative")
+	}
+	if err := CheckMinimumVersion(r.MinimumVersion); err != nil {
+		bad("minimum_version: %w", err)
+	} else if why := BelowMinimum(r.Version, r.MinimumVersion); why != "" {
+		bad("release %s: %s", r.Name, why)
 	}
 	for _, err := range r.checkVariables() {
 		bad("%w", err)
