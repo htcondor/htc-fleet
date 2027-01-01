@@ -59,6 +59,28 @@ jobs:
         run: |
           (cd .github/tools && go build -o "$RUNNER_TEMP/bin/" github.com/goreleaser/nfpm/v2/cmd/nfpm)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # A rehearsal's packages and htc-zygote carry the throwaway key that
+      # rehearse-sign signs them with, in place of keys/htc-fleet-packages*.asc.
+      - name: Make the rehearsal's package key
+        if: github.event_name != 'release'
+        run: |
+          set -euo pipefail
+          export GNUPGHOME=$RUNNER_TEMP/rehearsal-gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --passphrase '' --quick-gen-key 'htc-fleet rehearsal' rsa3072 sign never
+          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          rm keys/htc-fleet-packages*.asc
+          gpg --batch --armor --export "$fpr" > keys/htc-fleet-packages.asc
+          mkdir "$RUNNER_TEMP/rehearsal-key"
+          gpg --batch --armor --export-secret-keys "$fpr" > "$RUNNER_TEMP/rehearsal-key/secret.asc"
+          gpgconf --kill gpg-agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'release'
+        with:
+          name: rehearsal-package-key
+          path: ${{ runner.temp }}/rehearsal-key
+          if-no-files-found: error
+          retention-days: 1
       - run: make zygote tools zygote-packages VERSION="$VERSION"
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -249,6 +271,7 @@ jobs:
           mkdir -m 700 "$GNUPGHOME"
           printf '%s\n' "$PACKAGE_SIGNING_KEY" | gpg --batch --quiet --import
           printf '%s' "$PACKAGE_SIGNING_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          unset PACKAGE_SIGNING_KEY PACKAGE_SIGNING_PASSPHRASE
           # The secret holds that subkey, able to sign.
           gpg --batch --with-colons --list-secret-keys > "$RUNNER_TEMP/secret-keys"
           awk -F: -v want="$SUBKEY" '
@@ -333,7 +356,8 @@ jobs:
           set -euo pipefail
           export GNUPGHOME=$RUNNER_TEMP/gnupg
           mkdir -m 700 "$GNUPGHOME"
-          gpg --batch --quiet --passphrase '' --quick-gen-key 'htc-fleet rehearsal' rsa3072 sign never
+          # The key that the build job made, and the packages carry.
+          gpg --batch --quiet --import in/rehearsal-package-key/secret.asc
           fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
           mkdir -p signed/packages
           cp in/zygote-packages/* signed/packages/

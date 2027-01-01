@@ -124,11 +124,12 @@ jobs:
         run: |
           command -v rpmsign > /dev/null && command -v createrepo_c > /dev/null && command -v apt-ftparchive > /dev/null ||
             { sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils; }
-      # In a release's order: the htc-zygote packages, signed with their
-      # repository indexes, the update that lists them, then htc-fleetd
-      # around both.
+      # In a release's order: the htc-zygote packages, carrying a test key
+      # and signed with it with their repository indexes, the update that
+      # lists them, then htc-fleetd around both.
+      - run: .github/scripts/test-package-key.sh "$RUNNER_TEMP/test-gnupg"
       - run: make zygote zygote-packages
-      - run: .github/scripts/sign-test-packages.sh dist/packages "$VERSION"
+      - run: .github/scripts/sign-test-packages.sh "$RUNNER_TEMP/test-gnupg" dist/packages "$VERSION"
       - run: make dev-update stage-web stage-zygote UPDATE_PACKAGES=dist/packages
       - run: make fleetd GOOS=linux GOARCH=amd64
       - run: GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/htc-collector-relay

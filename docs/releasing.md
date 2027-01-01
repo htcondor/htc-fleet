@@ -68,7 +68,8 @@ names that file, with its SHA-256, in `update.json`, in a signature of its own
 beside the package list. `package` checks both against the files.
 
 The rehearsal signs the RPMs and the indexes with a key made on the spot, and
-builds `htc-fleetd` with it in place of `keys/htc-fleet-packages*.asc`.
+builds the packages, `htc-zygote` and `htc-fleetd` with it in place of
+`keys/htc-fleet-packages*.asc`.
 
 `htc-fleetd` carries every `keys/htc-fleet-packages*.asc`, checks the indexes
 against them, and serves them all in one file,
