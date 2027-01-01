@@ -9,7 +9,7 @@ keys=/usr/share/htc-zygote/htc-fleet-packages.asc
 aptkeys=/etc/apt/keyrings/htc-fleet.asc
 rpmkeys=/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet
 put_keys() {
-	mkdir -p -m 0755 "$(dirname "$1")" && cp "$keys" "$1.new" && chmod 644 "$1.new" && mv "$1.new" "$1"
+	install -d -m 0755 "$(dirname "$1")" && cp "$keys" "$1.new" && chmod 644 "$1.new" && mv "$1.new" "$1"
 }
 migrate_repositories() {
 	[ -s "$keys" ] || return 0
@@ -43,7 +43,7 @@ skip_if_unavailable=1' "$f" > "$f.new" && chmod 644 "$f.new" && mv "$f.new" "$f"
 		old=$(rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n' 2> /dev/null |
 			awk -F '\t' '$2 ~ /htc-fleet repository \(/ { print $1 }')
 		if [ -n "$old" ]; then
-			# shellcheck disable=SC2086 # one word per key
+			# shellcheck disable=SC2086,SC2016 # one word per key; the inner script expands its own "$@"
 			systemd-run --quiet --no-block --collect --unit=htc-zygote-forget-key \
 				-p Restart=on-failure -p RestartSec=15 -p StartLimitIntervalSec=900 -p StartLimitBurst=40 \
 				/bin/sh -c 'for k in "$@"; do ! rpm -q "$k" > /dev/null 2>&1 || rpm -e "$k" || exit 1; done' sh $old
