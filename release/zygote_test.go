@@ -71,6 +71,11 @@ func TestZygoteNeeded(t *testing.T) {
 	if v, _ := r.ZygoteNeeded(); v != "v0.1.0-rc.14" {
 		t.Errorf("host: %q", v)
 	}
+	for _, r := range []*Release{{MinimumVersion: "v1.0.0"}, {ZygoteMinimumVersion: "v1.0.0"}} {
+		if v, why := r.ZygoteNeeded(); v != "v0.1.1-rc.18" || why != "a minimum version" {
+			t.Errorf("minimum: %q %q", v, why)
+		}
+	}
 	for _, text := range []string{"userns,", "  userns create,\n", "network,\n\tuserns,\n"} {
 		if !HasUsernsRule(text) {
 			t.Errorf("%q has the rule", text)

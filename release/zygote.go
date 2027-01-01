@@ -96,6 +96,9 @@ const (
 	zygoteUserns     = "v0.1.0-rc.19"
 	zygoteDockerJobs = "v0.1.0"
 	zygoteHostID     = "v0.1.1-rc.18"
+	// zygoteMinimum is the first that keeps minimum versions; a minimum
+	// version of htc-zygote may not be below it.
+	zygoteMinimum = "v0.1.1-rc.18"
 )
 
 // ZygoteNeeded is the oldest htc-zygote that runs the release, as far as
@@ -144,6 +147,9 @@ func (r *Release) ZygoteNeeded() (version, why string) {
 	}
 	if r.UsesHostID() {
 		need(zygoteHostID, "the host layer")
+	}
+	if r.MinimumVersion != "" || r.ZygoteMinimumVersion != "" {
+		need(zygoteMinimum, "a minimum version")
 	}
 	return version, why
 }

@@ -201,4 +201,13 @@ func TestReleaseZygoteMinimumVersion(t *testing.T) {
 	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "zygote_minimum_version") {
 		t.Errorf("a bad minimum version of htc-zygote: %v", err)
 	}
+	// It may not be below the first htc-zygote that keeps it.
+	r.ZygoteMinimumVersion = "v0.1.1-rc.17"
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "zygote_minimum_version v0.1.1-rc.17 is below v0.1.1-rc.18, the first htc-zygote that keeps minimum versions") {
+		t.Errorf("below the first: %v", err)
+	}
+	r.ZygoteMinimumVersion = "v0.1.1-rc.18"
+	if err := r.Validate(); err != nil {
+		t.Errorf("the first: %v", err)
+	}
 }

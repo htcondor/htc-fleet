@@ -5,7 +5,8 @@
    everything older of the same name.
    When the Linux, WSL and Mac releases must not go back below a version, as
    when a fix must not be undone, put that version, such as `v1.2.3`, in
-   `packaging/MINIMUM_VERSION`; empty means none. Each release signed from then
+   `packaging/MINIMUM_VERSION`; empty means none. It may not be below
+   `v0.1.1-rc.18`, the first `htc-zygote` that keeps it. Each release signed from then
    on carries it, and its own version must be at or above it. Hosts that have
    run one refuse releases of the same name below it, and updates of
    `htc-zygote` below it; the one file sets both minimums. A host whose

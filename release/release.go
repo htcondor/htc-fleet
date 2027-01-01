@@ -102,8 +102,9 @@ type Release struct {
 	MinimumVersion string `json:"minimum_version,omitempty"`
 	// ZygoteMinimumVersion is the lowest version of htc-zygote that a host
 	// updates to once it has run this release, such as v1.2.3. Empty means
-	// none. A host takes it only from a release signed by one of its own
-	// keys. Hosts from before it refuse a release that has it.
+	// none, and it may not be below the first htc-zygote that keeps it. A
+	// host takes it only from a release signed by one of its own keys. Hosts
+	// from before it refuse a release that has it.
 	ZygoteMinimumVersion string `json:"zygote_minimum_version,omitempty"`
 
 	// OfflineLimitHours is how long a host keeps running without reaching the
@@ -411,6 +412,8 @@ func (r *Release) Validate() error {
 	}
 	if err := CheckMinimumVersion(r.ZygoteMinimumVersion); err != nil {
 		bad("zygote_minimum_version: %w", err)
+	} else if ZygoteOlder(r.ZygoteMinimumVersion, zygoteMinimum) {
+		bad("zygote_minimum_version %s is below %s, the first htc-zygote that keeps minimum versions", r.ZygoteMinimumVersion, zygoteMinimum)
 	}
 	for _, err := range r.checkVariables() {
 		bad("%w", err)
