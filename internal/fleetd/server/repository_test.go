@@ -158,8 +158,8 @@ func ring(k *pkgrepo.Key) openpgp.EntityList { return openpgp.EntityList{k.Entit
 func TestRepository(t *testing.T) {
 	f, _, logs := packageFleet(t, withRepository)
 	repo := get200(t, f, "/repo/htc-fleet.repo")
-	if want := "[htc-fleet]\nname=htc-zygote from " + fleetAddr + "\nbaseurl=" + f.url + "/repo/rpm/\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=1\ngpgkey=" +
-		f.url + "/repo/htc-fleet-packages.asc\n"; repo != want {
+	if want := "[htc-fleet]\nname=htc-zygote from " + fleetAddr + "\nbaseurl=" + f.url + "/repo/rpm/\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=1\n" +
+		"gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet\nskip_if_unavailable=1\n"; repo != want {
 		t.Errorf("the repo file:\n%s", repo)
 	}
 	sources := get200(t, f, "/repo/htc-fleet.sources")
@@ -247,7 +247,7 @@ func TestRepositoryServiceSignature(t *testing.T) {
 		t.Errorf("user ID %q", uid)
 	}
 	released := ring(releasePGPKey())
-	if repo := get200(t, f, "/repo/htc-fleet.repo"); !strings.Contains(repo, "\ngpgkey="+f.url+"/repo/htc-fleet-packages.asc\n") {
+	if repo := get200(t, f, "/repo/htc-fleet.repo"); !strings.Contains(repo, "\ngpgkey=file://"+pkgrepo.DNFKeyPath+"\n") {
 		t.Errorf("the repo file trusts more than the release keys:\n%s", repo)
 	}
 

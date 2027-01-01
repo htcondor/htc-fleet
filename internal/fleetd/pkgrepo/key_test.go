@@ -102,7 +102,7 @@ func TestRepositoryFiles(t *testing.T) {
 	rk, k := newReleaseKey(t), newTestKey(t)
 	repo := string(DNFRepo("https://fleet.example.org", "fleet.example.org"))
 	if repo != "[htc-fleet]\nname=htc-zygote from fleet.example.org\nbaseurl=https://fleet.example.org/repo/rpm/\nenabled=1\n"+
-		"repo_gpgcheck=1\ngpgcheck=1\ngpgkey=https://fleet.example.org/repo/htc-fleet-packages.asc\n" {
+		"repo_gpgcheck=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet\nskip_if_unavailable=1\n" {
 		t.Errorf("repo file:\n%s", repo)
 	}
 	keyring, err := Keyring(rk.Public(), k.Public())

@@ -8,6 +8,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/fleetd/builds"
+	"github.com/htcondor/htc-fleet/internal/fleetd/pkgrepo"
 	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 	"github.com/htcondor/htc-fleet/release"
 )
@@ -88,14 +89,13 @@ func (s *Server) zygoteCommand(h *store.Host) string {
 	}
 	repos := s.repositoryOffers(s.packages())
 	command := func(format string) string {
-		upgrade, add := aptUpgrade, "sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources "
-		if format == builds.RPM {
-			upgrade, add = dnfUpgrade, "sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo "
-		}
 		if repos[format] == "" {
 			return ""
 		}
-		return add + repos[format] + " && " + upgrade
+		if format == builds.RPM {
+			return rpmKeyCommand(s.cfg.PublicURL) + " && sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo " + repos[format] + " && " + dnfUpgrade
+		}
+		return "sudo curl -fsSLo /etc/apt/sources.list.d/htc-fleet.sources " + repos[format] + " && " + aptUpgrade
 	}
 	if kind := packageKind(h.Machine.OS); kind != "" {
 		return command(kind)
@@ -105,6 +105,12 @@ func (s *Server) zygoteCommand(h *store.Host) string {
 		return deb + rpm
 	}
 	return deb + " (Debian or Ubuntu), or " + rpm + " (RHEL, Fedora or Rocky)"
+}
+
+// rpmKeyCommand writes the release keys that the service serves where the
+// dnf repository file names them.
+func rpmKeyCommand(service string) string {
+	return "sudo curl -fsSL --create-dirs -o " + pkgrepo.DNFKeyPath + " " + service + pkgrepo.Path + pkgrepo.ReleaseKeyFile
 }
 
 var (

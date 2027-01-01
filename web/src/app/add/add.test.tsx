@@ -120,7 +120,7 @@ describe('the Add a machine page', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'RHEL, Fedora or Rocky (.rpm)' }));
     expect(screen.getByText("For machines that you look after with dnf. Upgrades come with the system's own updates.")).toBeInTheDocument();
     expect(commands()).toEqual([
-      `sudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${service}/repo/htc-fleet.repo`,
+      `sudo curl -fsSL --create-dirs -o /etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet ${service}/repo/htc-fleet-packages.asc\nsudo curl -fsSLo /etc/yum.repos.d/htc-fleet.repo ${service}/repo/htc-fleet.repo`,
       'sudo dnf install htc-zygote-1.2.3-1',
       connect,
       'sudo htc-zygote enroll',

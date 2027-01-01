@@ -25,15 +25,19 @@ const (
 	ReleaseKeyFile = "htc-fleet-packages.asc"
 	// ID names the repository on a machine.
 	ID = "htc-fleet"
+	// DNFKeyPath is where a machine keeps the release keys for dnf, and
+	// AptKeyPath for apt: files that no package owns.
+	DNFKeyPath = "/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet"
+	AptKeyPath = "/etc/apt/keyrings/htc-fleet.asc"
 )
 
 // DNFRepo is the file for /etc/yum.repos.d of a service at a URL, without a
 // trailing slash. dnf checks the signature of the metadata and of each RPM
-// with the release keys.
+// with the release keys in DNFKeyPath, and skips the repository when it
+// fails.
 func DNFRepo(service, host string) []byte {
-	base := service + Path
-	return fmt.Appendf(nil, "[%s]\nname=htc-zygote from %s\nbaseurl=%s%s/\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=1\ngpgkey=%s\n",
-		ID, host, base, RPMDir, base+ReleaseKeyFile)
+	return fmt.Appendf(nil, "[%s]\nname=htc-zygote from %s\nbaseurl=%s%s%s/\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=1\ngpgkey=file://%s\nskip_if_unavailable=1\n",
+		ID, host, service, Path, RPMDir, DNFKeyPath)
 }
 
 // AptSources is the file for /etc/apt/sources.list.d of a service at a URL,
