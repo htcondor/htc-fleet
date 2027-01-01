@@ -222,6 +222,11 @@ type Desired struct {
 	// that one of its own release keys signed, keeps them, and never lets
 	// them sign an update. A host from before them ignores them.
 	Endorsements []*release.Envelope `json:"endorsements,omitempty"`
+	// MinimumVersion is FLEET_MINIMUM_VERSION of the fleet's configuration,
+	// or empty. A host lowers it to the version it runs, of htc-zygote and
+	// of each release name, keeps the highest it has had, and refuses
+	// anything below that. A host from before it ignores it.
+	MinimumVersion string `json:"minimum_version,omitempty"`
 
 	// DumpGoroutines and RestartHTCZygote are staff's requests of
 	// htc-zygote itself, each by an ID; empty for none. The host carries out

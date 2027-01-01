@@ -63,6 +63,7 @@ function InForce({ configuration: c }: { configuration: Configuration }) {
             ['Branch', c.branch],
             ['Commit', c.commit ? <code key="c">{short(c.commit)}</code> : 'none yet'],
             ['Active since', c.since && <Ago key="s" at={c.since} />],
+            ['Minimum version', c.minimum_version && <code key="m">{c.minimum_version}</code>],
             ['Last checked', <Ago key="l" at={c.checked_at} />],
             ['Trusted keys', c.keys.map((k) => k.replace(/(.{4})(?=.)/g, '$1 ')).join(', ')],
           ]}

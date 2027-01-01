@@ -685,6 +685,7 @@ export interface Configuration {
   default_profile: string;
   commit?: string;
   since?: string | null;
+  minimum_version?: string; // FLEET_MINIMUM_VERSION of fleet.conf
   releases?: Release[];
   profiles?: Profile[];
   held?: Impact[];

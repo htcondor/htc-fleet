@@ -1044,13 +1044,15 @@ type webConfigurationInfo struct {
 	DefaultProfile string           `json:"default_profile"`
 	Notifications  webNotifications `json:"notifications"`
 
-	Commit   string       `json:"commit,omitzero"`
-	Since    *time.Time   `json:"since,omitzero"`
-	Notes    []string     `json:"notes,omitzero"` // what is wrong in the commit that does not refuse it
-	Releases []webRelease `json:"releases,omitzero"`
-	Profiles []webProfile `json:"profiles,omitzero"`
-	Held     []webImpact  `json:"held,omitzero"`
-	Refusals []webRefusal `json:"refusals"`
+	Commit string     `json:"commit,omitzero"`
+	Since  *time.Time `json:"since,omitzero"`
+	// MinimumVersion is FLEET_MINIMUM_VERSION of fleet.conf, or empty.
+	MinimumVersion string       `json:"minimum_version,omitzero"`
+	Notes          []string     `json:"notes,omitzero"` // what is wrong in the commit that does not refuse it
+	Releases       []webRelease `json:"releases,omitzero"`
+	Profiles       []webProfile `json:"profiles,omitzero"`
+	Held           []webImpact  `json:"held,omitzero"`
+	Refusals       []webRefusal `json:"refusals"`
 }
 
 func (s *Server) webConfiguration(w http.ResponseWriter, r *http.Request, _ *request) {
@@ -1085,7 +1087,7 @@ func (s *Server) configuration(ctx context.Context) (*webConfigurationInfo, erro
 				out.Held = append(out.Held, webImpact{ID: h.ID, Label: h.Label, Problem: a.why()})
 			}
 		}
-		out.Commit, out.Since = snap.Commit, timeOrNil(info.Since)
+		out.Commit, out.Since, out.MinimumVersion = snap.Commit, timeOrNil(info.Since), snap.Fleet.MinimumVersion
 		out.Notes = append([]string{}, snap.Notes(time.Now())...)
 	}
 	if out.Refusals, err = s.refusals(ctx, hosts); err != nil {
