@@ -118,6 +118,11 @@ htc-zygote writes the release's defaults, the profile's values and the machine's
 own values to `condor.d/30-defaults.conf`, `40-profile.conf` and
 `50-machine.conf` (and `41-` and `51-`, below); `condor_config_val -v` in the `ep` container shows which one
 set a value. `90-release.conf` adds the release's own conditions to `START`.
+`15-host.conf` has `FLEET_HOST_ID`, the machine's identifier at the fleet
+service, and `05-common.conf` makes it `STARTD_NAME`. The slots' `Name` is
+`slot1@<id>@<host>-scavenge`, and `Machine` is `<host>-scavenge`, where `<host>`
+is the first part of the machine's host name. A new identifier replaces the
+container.
 
 Settings marked `reload=true` in `variables.info` (`START`, `StartIdleTime`,
 `HTC_EP_LENDING_HOURS`, `DrainRetirement`, the `*FreeMemory` thresholds and the two network lists) are written to

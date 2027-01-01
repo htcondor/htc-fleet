@@ -135,8 +135,8 @@ finish() { # id, what, its exit code (default 0)
 output() { as_user cat "$1.out"; }
 said() { output "$1" | has -xF "$2" || { output "$1" >&2; die "job $1 did not say: $2"; }; }
 
-render() { # more -set options; the whole configuration of this test
-    "$work/htc-release" render -set CONDOR_HOST=$cm -set StartIdleTime=60 -set RESERVED_MEMORY=1024 -set RESERVED_DISK=1024 \
+render() { # more -set options; the whole configuration of this test. The host id is the token's.
+    "$work/htc-release" render -host-id EP -set CONDOR_HOST=$cm -set StartIdleTime=60 -set RESERVED_MEMORY=1024 -set RESERVED_DISK=1024 \
         -set StartFreeMemory=2048 -set EvictFreeMemory=1500 -set HurryFreeMemory=1200 -set KillFreeMemory=1000 "$@" > "$rendered"
 }
 
@@ -271,6 +271,7 @@ wait_for "the firewall to be in place" 20 docker exec spark-ep test -s /run/htc-
 wait_for "the slot in the pool" 120 slots 'PartitionableSlot && GPUs == 1'
 on_cm condor_status -constraint PartitionableSlot -af:l Name AuthenticatedIdentity Memory HasSIF SifMethod JobNetwork
 slots "AuthenticatedIdentity == \"EP@$cm\"" || die "wrong identity"
+slots 'regexp("^slot1@EP@", Name)' || die "the slot is not named after the host id"
 slots 'regexp("ccbid", MyAddress, "i")' || die "not reachable through CCB"
 slots 'IsDesktop && BackfillSlot' || die "IsDesktop or BackfillSlot is missing"
 sif_method=$(on_cm condor_status -constraint PartitionableSlot -af SifMethod)

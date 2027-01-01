@@ -66,6 +66,8 @@ type assignment struct {
 	// Endorsements are those of the configuration, which go with what the
 	// host is sent.
 	Endorsements []*release.Envelope
+	// HostID is the host's identifier, which a release may use.
+	HostID string
 }
 
 // fits reports whether the profile, the release and the values go together.
@@ -192,7 +194,7 @@ func lacks(r *fleetrepo.Release, st *api.Status) []string {
 func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, h *store.Host) *assignment {
 	st := h.Status
 	now := time.Now()
-	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements(now)}
+	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements(now), HostID: h.ID}
 	if profile == "" {
 		return a
 	}
@@ -287,12 +289,17 @@ func allowBy(settings *api.Settings) string {
 	return "its ZYGOTE_ALLOW settings in " + strings.Join(files, ", ")
 }
 
-// layers are the values as a release of release.FormatConf writes them.
+// layers are the values as a release of release.FormatConf writes them,
+// with the host's identifier if the release uses it.
 func (a *assignment) layers() release.Layers {
-	if a.Release.Format != release.FormatConf {
-		return release.Layers{Profile: a.Values}
+	var id string
+	if a.Release.UsesHostID() {
+		id = a.HostID
 	}
-	return release.Layers{Profile: maps.Clone(a.Profile.Values), Machine: maps.Clone(a.Own)}
+	if a.Release.Format != release.FormatConf {
+		return release.Layers{Profile: a.Values, HostID: id}
+	}
+	return release.Layers{Profile: maps.Clone(a.Profile.Values), Machine: maps.Clone(a.Own), HostID: id}
 }
 
 // render fills in the release as the host does.
@@ -309,8 +316,9 @@ func (a *assignment) desired(suspended bool, u hostUpdate) *api.Desired {
 		if len(a.Values) > 0 {
 			d.Values = a.Values
 		}
+		l := a.layers()
+		d.HostID = l.HostID
 		if a.Release.Format == release.FormatConf {
-			l := a.layers()
 			d.ProfileValues, d.MachineValues = l.Profile, l.Machine
 			if len(d.ProfileValues) == 0 {
 				d.ProfileValues = nil

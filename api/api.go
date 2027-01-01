@@ -203,6 +203,10 @@ type Desired struct {
 	// of release.FormatConf only, which writes them in layers.
 	ProfileValues map[string]string `json:"profile_values,omitempty"`
 	MachineValues map[string]string `json:"machine_values,omitempty"`
+	// HostID is the host's identifier here, which the release's host layer
+	// writes as release.HostIDVariable. It is sent with a release that has
+	// that layer only.
+	HostID string `json:"host_id,omitempty"`
 	// Suspended asks the host to drain and stop without forgetting anything.
 	Suspended bool `json:"suspended,omitempty"`
 	// Update is a signed release.Update. A host that a package manager looks

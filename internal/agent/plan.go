@@ -80,6 +80,9 @@ func planKey(d *api.Desired) string {
 	if d.ProfileValues != nil || d.MachineValues != nil {
 		key += "+" + hash([]map[string]string{d.ProfileValues, d.MachineValues})[:16]
 	}
+	if d.HostID != "" {
+		key += "+" + d.HostID
+	}
 	return key
 }
 
@@ -111,6 +114,7 @@ func makePlan(d *api.Desired, trust *release.Trust, allow *Policy, epochs map[st
 	if err != nil {
 		return nil, fmt.Errorf("release %s %s cannot be filled in: %w", signed.Name, signed.Version, err)
 	}
+	l.HostID = d.HostID
 	r, err := signed.RenderLayers(l)
 	if err != nil {
 		return nil, fmt.Errorf("release %s %s cannot be filled in: %w", signed.Name, signed.Version, err)

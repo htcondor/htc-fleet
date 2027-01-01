@@ -14,6 +14,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/fleetd/config"
+	"github.com/htcondor/htc-fleet/internal/fleetd/store"
 	"github.com/htcondor/htc-fleet/internal/fleetd/testhost"
 	"github.com/htcondor/htc-fleet/release"
 )
@@ -541,6 +542,29 @@ func TestPoolCheckByName(t *testing.T) {
 			t.Errorf("constraint %s", got[0].constraint)
 		}
 	})
+}
+
+// The host in a Name is after its last '@', also where the startd's name is
+// the machine's identifier: slot1@h-1@lab-scavenge and h-1@lab-scavenge name
+// lab-scavenge.
+func TestPoolCheckNameHost(t *testing.T) {
+	for name, want := range map[string]string{"slot1@lab-scavenge": "lab-scavenge", "slot1@h-1@lab-scavenge": "lab-scavenge",
+		"slot1_2@h-1@lab.example.org": "lab.example.org", "h-1@lab-scavenge": "lab-scavenge", "lab": "lab", "slot1@": ""} {
+		if got := nameHost(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+	p := &poolChecker{proven: map[string]bool{}}
+	hs := []*poolHost{{h: &store.Host{ID: "h-1"}, short: "lab"}, {h: &store.Host{ID: "h-2"}, short: "box"}, {h: &store.Host{ID: "h-3"}, short: "h-3"}}
+	var ads []*classad.ClassAd
+	for _, name := range []string{"slot1@h-1@lab-scavenge", "h-2@box-scavenge", "slot1@h-3@elsewhere"} {
+		ad := classad.New()
+		ad.InsertAttrString("Name", name)
+		ads = append(ads, ad)
+	}
+	if got := p.match(cmA, ads, hs); !got["h-1"] || !got["h-2"] || got["h-3"] {
+		t.Errorf("found %v", got)
+	}
 }
 
 // A release of HTCondor's knobs names the pool's central manager with

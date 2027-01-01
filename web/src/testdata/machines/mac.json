@@ -158,6 +158,10 @@
           {
             "path": "/private/var/htc-mac/pool.d/pool.conf",
             "text": "COLLECTOR_HOST = cm.chtc.wisc.edu\nAllowedJobs = True\nHTC_EP_ALLOWED_USERS = \nUSE_OUTBOUND_CCB = false\nCCB_OUTBOUND_NEXT_HOP = \n"
+          },
+          {
+            "path": "/private/var/htc-mac/pool.d/host.conf",
+            "text": "# Written by htc-zygote: the machine's identifier at the service.\nFLEET_HOST_ID = mac\n"
           }
         ],
         "token_file": "/private/var/htc-mac/tokens.d/pool"
@@ -191,7 +195,7 @@
       "goroutines": null,
       "restart": null
     },
-    "min_zygote": "v0.1.0-rc.14",
+    "min_zygote": "v0.1.1-rc.18",
     "host_settings": null,
     "events": [
       {

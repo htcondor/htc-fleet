@@ -62,6 +62,11 @@
           "path": "pool.conf",
           "template": "@mac.pool.conf",
           "reload": true
+        },
+        {
+          "path": "host.conf",
+          "template": "",
+          "layer": "host"
         }
       ],
       "token_file": "/private/var/htc-mac/tokens.d/pool",
@@ -75,5 +80,5 @@
       ]
     }
   ],
-  "min_zygote": "v0.1.1-rc.17"
+  "min_zygote": "v0.1.1-rc.18"
 }

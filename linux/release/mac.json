@@ -3,7 +3,7 @@
   "name": "chtc-mac",
   "version": "@VERSION@",
   "epoch": 0,
-  "min_zygote": "v0.1.1-rc.17",
+  "min_zygote": "v0.1.1-rc.18",
   "platform": "darwin/arm64",
   "components": [
     {
@@ -28,6 +28,10 @@
           "path": "pool.conf",
           "template": "@mac.pool.conf",
           "reload": true
+        },
+        {
+          "path": "host.conf",
+          "layer": "host"
         }
       ],
       "token_file": "/private/var/htc-mac/tokens.d/pool",

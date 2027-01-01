@@ -352,6 +352,9 @@ func TestCheckPool(t *testing.T) {
 		"HTC_EP_ALLOWED_USERS =\n",
 		"HTC_EP_ALLOWED_USERS = alice@example.edu\n",
 		"htc_ep_allowed_users = alice@example.edu, bob.b+lab@cs.example.edu carol-1@example.org\n",
+		"# Written by htc-zygote: the machine's identifier at the service.\n",
+		"# Written by htc-zygote: the machine's identifier at the service.\nFLEET_HOST_ID = h-7kq2m9xw4c\n",
+		"fleet_host_id=h.1_a-B\n",
 	} {
 		if out, ok := checkPool(t, text); !ok {
 			t.Errorf("check-pool refuses %q:\n%s", text, out)
@@ -381,6 +384,13 @@ func TestCheckPool(t *testing.T) {
 		"HTC_EP_ALLOWED_USERS = $(LAB)@example.edu\n",
 		"HTC_EP_ALLOWED_USERS = alice@example.edu,\n",
 		"HTC_EP_ALLOWED_USERS = alice@example.edu\\\n",
+		"FLEET_HOST_ID = h-7kq2m9xw4c@elsewhere\n",
+		"FLEET_HOST_ID = h 7kq2m9xw4c\n",
+		"FLEET_HOST_ID = $(FULL_HOSTNAME)\n",
+		"FLEET_HOST_ID = \"h\"\n",
+		"FLEET_HOST_ID = h\\\n",
+		"STARTD_NAME = h-7kq2m9xw4c\n",
+		"STARTD.FLEET_HOST_ID = h\n",
 	} {
 		if out, ok := checkPool(t, text); ok {
 			t.Errorf("check-pool takes %q:\n%s", text, out)

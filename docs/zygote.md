@@ -531,7 +531,10 @@ line, each with the hash of the one before. Older files are compressed.
   variable's default, `profile` the values of the machine's profile, and
   `machine` the machine's own values. A `profile` or `machine` layer marked
   `reload` has the values of the variables marked `reload`, and the other has
-  the rest, so that a change of those values reloads the component.
+  the rest, so that a change of those values reloads the component. `host`
+  has `FLEET_HOST_ID`, the machine's identifier at the service, which the
+  service sends with a release that has the layer; it is never marked
+  `reload`.
 
 A new release counts as good once every component has run for a minute without
 exiting, and each whose report says `Ready` has said `Ready = true`, with

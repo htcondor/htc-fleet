@@ -390,6 +390,11 @@
           "template": "@ep.machine.conf"
         },
         {
+          "path": "condor.d/15-host.conf",
+          "template": "",
+          "layer": "host"
+        },
+        {
           "path": "condor.d/20-policy.conf",
           "template": "@ep.policy.conf"
         },
@@ -507,5 +512,5 @@
       "stop_timeout_seconds": 15
     }
   ],
-  "min_zygote": "v0.1.0"
+  "min_zygote": "v0.1.1-rc.18"
 }

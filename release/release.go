@@ -41,6 +41,7 @@ const (
 	FeatureReport     = "report"      // the report command of a component
 	FeatureDNS        = "dns"         // the name servers of a container
 	FeatureDockerJobs = "docker_jobs" // a Docker socket for a component's jobs
+	FeatureHostID     = "host_id"     // a file of the host layer
 	// FeatureEndorsed is a release signed by an endorsed key (Endorsement).
 	// Needs does not report it: it is about the signature.
 	FeatureEndorsed = "endorsed"
@@ -48,7 +49,7 @@ const (
 
 // Features are what a release of these formats may use that hosts from before
 // it refuse. Those hosts do not report it.
-var Features = []string{FeatureReport, FeatureDNS, FeatureDockerJobs, FeatureEndorsed}
+var Features = []string{FeatureReport, FeatureDNS, FeatureDockerJobs, FeatureHostID, FeatureEndorsed}
 
 // Needs returns which of Features the release uses.
 func (r *Release) Needs() []string {
@@ -62,7 +63,21 @@ func (r *Release) Needs() []string {
 	if slices.ContainsFunc(r.Components, func(c Component) bool { return c.DockerJobs != nil }) {
 		out = append(out, FeatureDockerJobs)
 	}
+	if r.UsesHostID() {
+		out = append(out, FeatureHostID)
+	}
 	return out
+}
+
+// HostIDVariable is the setting of the host layer: the machine's identifier
+// at the service (Layers.HostID). A release does not declare it.
+const HostIDVariable = "FLEET_HOST_ID"
+
+// UsesHostID reports whether a component has a file of the host layer.
+func (r *Release) UsesHostID() bool {
+	return slices.ContainsFunc(r.Components, func(c Component) bool {
+		return slices.ContainsFunc(c.Files, func(f File) bool { return f.Layer == LayerHost })
+	})
 }
 
 // Release is everything a host needs to run, except its own values.
@@ -296,7 +311,9 @@ type Mount struct {
 // release puts them in the order in which they are read, so that the
 // machine's win. A profile or machine layer marked Reload has the values of
 // the variables marked Reload, and one not marked has the others; a
-// component has each that its variables need.
+// component has each that its variables need. The layer "host" has
+// HostIDVariable, the machine's identifier at the service, or nothing where
+// it has none; it is never marked Reload.
 type File struct {
 	Path       string `json:"path"` // relative to ConfigDir
 	Template   string `json:"template"`
@@ -327,23 +344,28 @@ const (
 	LayerDefaults = "defaults"
 	LayerProfile  = "profile"
 	LayerMachine  = "machine"
+	LayerHost     = "host"
 )
 
 // Layers are a host's values by where they come from. Machine's win over
-// Profile's, and both over the release's defaults.
+// Profile's, and both over the release's defaults. HostID, the machine's
+// identifier at the service, is the host layer's; it is empty for none.
 type Layers struct {
 	Profile, Machine map[string]string
+	HostID           string
 }
 
 // reservedNames may not be variables of FormatConf: a profile uses the first
-// four, and HTCondor defines the others.
-var reservedNames = []string{"FLEET_RELEASE", "FLEET_RELEASE_VERSION", "FLEET_DESCRIPTION", "SETTABLE_ATTRS_OWNER", "MINUTE", "HOUR"}
+// four, the host layer the fifth, and HTCondor defines the others.
+var reservedNames = []string{"FLEET_RELEASE", "FLEET_RELEASE_VERSION", "FLEET_DESCRIPTION", "SETTABLE_ATTRS_OWNER", HostIDVariable, "MINUTE", "HOUR"}
 
 var (
 	nameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	knobRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 	digestRE = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 	varRE    = regexp.MustCompile(`\{\{([^{}]*)\}\}`)
+	// hostIDRE is what a machine's identifier at the service may be made of.
+	hostIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
 
 // ValidName reports whether name is well formed as the name of a component,
@@ -644,9 +666,9 @@ func (c *Component) checkLayers(r *Release) (errs []error) {
 		switch f.Layer {
 		case "":
 			continue
-		case LayerDefaults, LayerProfile, LayerMachine:
+		case LayerDefaults, LayerProfile, LayerMachine, LayerHost:
 		default:
-			add("file %s: layer %q is not defaults, profile or machine", f.Path, f.Layer)
+			add("file %s: layer %q is not defaults, profile, machine or host", f.Path, f.Layer)
 			continue
 		}
 		k := kind{f.Layer, f.Reload}
@@ -657,6 +679,8 @@ func (c *Component) checkLayers(r *Release) (errs []error) {
 			add("file %s: a layer has no template and is not executable", f.Path)
 		case f.Layer == LayerDefaults && f.Reload:
 			add("file %s: the defaults change with the release, so their layer is not reloaded", f.Path)
+		case f.Layer == LayerHost && f.Reload:
+			add("file %s: the host layer is not reloaded", f.Path)
 		case have[k]:
 			add("file %s: a second file for layer %s", f.Path, f.Layer)
 		}
@@ -966,6 +990,9 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 	if r.Format == Format && len(l.Machine) > 0 {
 		errs = append(errs, fmt.Errorf("format %d has no layers; its values are one map", Format))
 	}
+	if l.HostID != "" && !hostIDRE.MatchString(l.HostID) {
+		errs = append(errs, fmt.Errorf("the machine's identifier %q is not of letters, digits and . _ -", l.HostID))
+	}
 	if r.Format == FormatConf && len(errs) == 0 {
 		errs = r.checkComposed(l)
 	}
@@ -997,6 +1024,12 @@ func (r *Release) RenderLayers(l Layers) (*Release, error) {
 				f.Template = layerText("the values of the machine's profile", written(r.reloading(l.Profile, f.Reload)))
 			case LayerMachine:
 				f.Template = layerText("the machine's own values", written(r.reloading(l.Machine, f.Reload)))
+			case LayerHost:
+				host := map[string]string{}
+				if l.HostID != "" {
+					host[HostIDVariable] = l.HostID
+				}
+				f.Template = layerText("the machine's identifier at the service", host)
 			default:
 				f.Template = fill(f.Template)
 			}
