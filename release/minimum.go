@@ -1,6 +1,9 @@
 package release
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // A minimum version is the lowest version of a release, or of htc-zygote,
 // that a machine accepts. It has the shape that ValidZygoteVersion takes,
@@ -50,4 +53,18 @@ func CappedMinimum(minimum, running string) string {
 		return running
 	}
 	return minimum
+}
+
+// PackageBelowMinimum is BelowMinimum for the version and release of a
+// package, as PackageVersion gives them: 1.2.3-1 is v1.2.3, and 1.2.3-0.rc.4
+// is v1.2.3-rc.4.
+func PackageBelowMinimum(pkg, minimum string) string {
+	tag, rel, _ := strings.Cut(pkg, "-")
+	v := "v" + tag
+	if pre, ok := strings.CutPrefix(rel, "0."); ok {
+		v += "-" + pre
+	} else if rel != "1" {
+		v = pkg // not of a release
+	}
+	return BelowMinimum(v, minimum)
 }

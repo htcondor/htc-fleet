@@ -119,3 +119,32 @@ func TestReleaseMinimumVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPackageBelowMinimum(t *testing.T) {
+	for _, c := range []struct {
+		pkg, minimum string
+		below        bool
+	}{
+		{"1.2.3-1", "", false},
+		{"1.2.3-1", "v1.2.3", false},
+		{"1.2.3-0.rc.4", "v1.2.3", true},
+		{"1.2.3-0.rc.4", "v1.2.3-rc.4", false},
+		{"1.2.3-0.rc4", "v1.2.3-rc.5", true},
+		{"1.2.2-1", "v1.2.3-rc.1", true},
+		{"1.2.4-1", "v1.2.3", false},
+		{"0.0.0-0.abc1234", "v0.0.1", true},
+		{"1.2.3-2", "v1.0.0", true}, // not of a release: cannot be compared
+	} {
+		if got := PackageBelowMinimum(c.pkg, c.minimum) != ""; got != c.below {
+			t.Errorf("%s with minimum %q: %v", c.pkg, c.minimum, got)
+		}
+	}
+	// A package is ordered as the version that it was made from.
+	for _, tag := range []string{"v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc4", "v1.2.2", "v1.3.0-beta.1"} {
+		for _, minimum := range []string{"v1.2.3", "v1.2.3-rc.4", "v1.2.3-rc.5"} {
+			if (PackageBelowMinimum(PackageVersion(tag), minimum) == "") != (BelowMinimum(tag, minimum) == "") {
+				t.Errorf("%s (%s) with minimum %s", tag, PackageVersion(tag), minimum)
+			}
+		}
+	}
+}

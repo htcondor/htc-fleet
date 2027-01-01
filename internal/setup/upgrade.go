@@ -95,14 +95,15 @@ func checkUpgrade(format, version string) error {
 // upgradeCommands are what UpgradePackage runs. apt reads the lists of the
 // service's repository again, and no other's, then installs that one version,
 // what it strictly needs and nothing else, keeping changed configuration
-// files. dnf uses the service's repository alone.
-func upgradeCommands(format, version string) [][]string {
+// files; it installs an older version only if downgrade is set. dnf uses the
+// service's repository alone.
+func upgradeCommands(format, version string, downgrade bool) [][]string {
 	switch format {
 	case release.Deb:
 		return [][]string{
 			{aptGet, "update", "-o", "Dir::Etc::SourceList=" + aptSources, "-o", "Dir::Etc::SourceParts=-",
 				"-o", "APT::Get::List-Cleanup=0", "-o", "DPkg::Lock::Timeout=300"},
-			{aptGet, "install", "--yes", "--no-install-recommends", "--no-remove", "--allow-downgrades",
+			{aptGet, "install", "--yes", "--no-install-recommends", "--no-remove", "-o", "APT::Get::allow-downgrades=" + strconv.FormatBool(downgrade),
 				"-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 				"htc-zygote=" + version},
 		}
@@ -112,6 +113,10 @@ func upgradeCommands(format, version string) [][]string {
 	}
 	return nil
 }
+
+// updateMinimum is the lowest version of htc-zygote that the machine
+// accepts, or "". An older version may be installed only at or above it.
+var updateMinimum = func() (string, error) { return agent.UpdateMinimum(agent.DefaultPaths()) }
 
 // upgradeEnv is added to the environment of the package manager. needrestart
 // would otherwise restart services, Docker among them.
@@ -179,7 +184,11 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, UpgradeLimit)
 	defer cancel()
-	for _, argv := range upgradeCommands(format, version) {
+	minimum, err := updateMinimum()
+	if err != nil {
+		return 1, fmt.Sprintf("could not read the minimum version: %v", err)
+	}
+	for _, argv := range upgradeCommands(format, version, release.PackageBelowMinimum(version, minimum) == "") {
 		code, err := run(ctx, out, upgradeEnv, argv)
 		switch {
 		case ctx.Err() != nil:
