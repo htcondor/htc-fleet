@@ -256,8 +256,9 @@ jobs:
           path: in
       - name: Install rpm, createrepo_c and apt-ftparchive
         run: |
-          command -v rpmsign > /dev/null && command -v createrepo_c > /dev/null && command -v apt-ftparchive > /dev/null ||
-            { sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils; }
+          if ! { command -v rpmsign && command -v createrepo_c && command -v apt-ftparchive; } > /dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils
+          fi
       - name: Sign the RPMs and the repository indexes
         env:
           PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
@@ -347,8 +348,9 @@ jobs:
           path: in
       - name: Install rpm, createrepo_c and apt-ftparchive
         run: |
-          command -v rpmsign > /dev/null && command -v createrepo_c > /dev/null && command -v apt-ftparchive > /dev/null ||
-            { sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils; }
+          if ! { command -v rpmsign && command -v createrepo_c && command -v apt-ftparchive; } > /dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q rpm createrepo-c apt-utils
+          fi
       - name: Sign the RPMs and the repository indexes
         env:
           VERSION: ${{ needs.build.outputs.version }}
