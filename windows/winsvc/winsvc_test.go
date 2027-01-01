@@ -60,17 +60,24 @@ func TestReadMachine(t *testing.T) {
 }
 
 func TestLoadMeter(t *testing.T) {
+	// The readings are real; the clock is moved on so that they span
+	// wsl.LoadSettle without the test waiting for it.
 	var m loadMeter
+	start := time.Now()
 	self := wsl.OurVM{PIDs: map[uint32]bool{uint32(os.Getpid()): true}} //nolint:gosec // a PID
-	if l := m.measure(time.Now(), self); l != -1 {
+	if l := m.measure(start, self); l != -1 {
 		t.Errorf("the first measure = %v", l)
 	}
 	time.Sleep(200 * time.Millisecond) // processor time has to pass
-	if l := m.measure(time.Now(), self); l < 0 {
-		t.Errorf("load = %v", l)
+	if l := m.measure(start.Add(wsl.LoadSettle/2), self); l != -1 {
+		t.Errorf("load before %v = %v", wsl.LoadSettle, l)
 	}
 	time.Sleep(200 * time.Millisecond) // Windows' clock moves in ticks
-	if l := m.measure(time.Now(), wsl.OurVM{Problem: "unknown"}); l < 0 {
+	if l := m.measure(start.Add(wsl.LoadSettle), self); l < 0 {
+		t.Errorf("load = %v", l)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if l := m.measure(start.Add(wsl.LoadSettle+time.Second), wsl.OurVM{Problem: "unknown"}); l < 0 {
 		t.Errorf("load without the machine = %v", l)
 	}
 }
