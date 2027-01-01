@@ -209,3 +209,91 @@ func TestTheConfigurationIsFound(t *testing.T) {
 		t.Errorf("without one beside it: %s %v", got, err)
 	}
 }
+
+// SEATBELT_SOFTWARE refuses a directory that is one of HTCondor's own, is
+// inside one or holds one, however the path is spelled.
+func TestSoftwareIsNotHTCondors(t *testing.T) {
+	const condor = `LOCAL_DIR = /private/var/htc-test
+LOG = /opt/htc-test-log
+SPOOL = /var/spool/htc-test
+SEC_TOKEN_SYSTEM_DIRECTORY = /etc/htc-test/tokens.d
+SEC_PASSWORD_FILE = /opt/htc-test-pw/POOL
+SEC_CREDENTIAL_DIRECTORY_OAUTH = /opt/htc-test-creds
+LOCAL_CONFIG_DIR = /opt/htc-test-config/config.d
+RELEASE_DIR = /opt/htc-test-release
+`
+	link := filepath.Join(t.TempDir(), "sw")
+	if err := os.Symlink("/var/spool/htc-test/jobs", link); err != nil {
+		t.Fatal(err)
+	}
+	for sw, what := range map[string]string{
+		"/private/var/htc-test":             "LOCAL_DIR",
+		"/var/htc-test":                     "LOCAL_DIR",
+		"/Private/Var/HTC-Test":             "LOCAL_DIR",
+		"/private/var":                      "LOCAL_DIR",
+		"/var/htc-test/spool":               "LOCAL_DIR",
+		"/opt/htc-test-log/old":             "LOG",
+		"/private/var/spool/htc-test":       "SPOOL",
+		"/var/spool":                        "SPOOL",
+		"/private/var/condor/execute/dir_1": "EXECUTE",
+		"/var/condor":                       "EXECUTE",
+		"/etc/htc-test":                     "SEC_TOKEN_SYSTEM_DIRECTORY",
+		"/private/etc/htc-test/tokens.d":    "SEC_TOKEN_SYSTEM_DIRECTORY",
+		"/opt/htc-test-pw":                  "SEC_PASSWORD_FILE",
+		"/opt/htc-test-creds/alice":         "SEC_CREDENTIAL_DIRECTORY_OAUTH",
+		"/opt/htc-test-config":              "LOCAL_CONFIG_DIR",
+		link:                                "SPOOL",
+	} {
+		_, err := parseText(t, required+condor+"SEATBELT_SOFTWARE = /opt/sw, "+sw)
+		if err == nil || !strings.Contains(err.Error(), "SEATBELT_SOFTWARE") || !strings.Contains(err.Error(), "overlaps HTCondor's "+what) {
+			t.Errorf("%s: %v, want it to overlap %s", sw, err, what)
+		}
+	}
+	// Beside them, and HTCondor's programs, are not its own.
+	for _, sw := range []string{"/opt/sw", "/private/var/htc-testing", "/var/condor-sw", "/opt/htc-test-release", "/opt/htc-test-release/bin"} {
+		if _, err := parseText(t, required+condor+"SEATBELT_SOFTWARE = "+sw); err != nil {
+			t.Errorf("%s: %v", sw, err)
+		}
+	}
+}
+
+// The directories of the files of the configuration are HTCondor's too.
+func TestSoftwareIsNotTheConfiguration(t *testing.T) {
+	for _, sw := range []string{"etc", "etc/config.d", ""} {
+		program, etc := installed(t, required)
+		dir := filepath.Join(filepath.Dir(etc), sw)
+		writeFile(t, filepath.Join(etc, "config.d", "50-seatbelt"), "SEATBELT_SOFTWARE = "+dir+"\n", 0o644)
+		if _, err := loadSettings(program); err == nil || !strings.Contains(err.Error(), "overlaps HTCondor's") {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+	program, etc := installed(t, required)
+	writeFile(t, filepath.Join(etc, "config.d", "50-seatbelt"), "SEATBELT_SOFTWARE = "+filepath.Join(filepath.Dir(etc), "sw")+"\n", 0o644)
+	if _, err := loadSettings(program); err != nil {
+		t.Errorf("beside the configuration: %v", err)
+	}
+}
+
+func TestRealPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"up": "../x/y", "loop": "loop", "abs": "/etc/ssl"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := filepath.Dir(dir)
+	for p, want := range map[string]string{
+		"/var/db/../tmp/a":                 "/private/var/tmp/a",
+		"/tmp/none/b":                      "/private/tmp/none/b",
+		filepath.Join(dir, "up", "z"):      filepath.Join(parent, "x", "y", "z"),
+		filepath.Join(dir, "abs", "cert"):  "/private/etc/ssl/cert",
+		filepath.Join(dir, "loop", "more"): filepath.Join(dir, "loop", "more"),
+	} {
+		if got := realPath(p); got != want {
+			t.Errorf("%s: %s, want %s", p, got, want)
+		}
+	}
+}

@@ -232,9 +232,18 @@ func parse(cc *condorconfig.Config) (*settings, error) {
 			s.Users[upper], _ = cc.Get(name)
 		}
 	}
+	own := condorDirs(cc)
 	for _, dir := range s.Software {
 		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.Count(dir, "/") < 2 {
 			bad(knobSoftware.Name(), fmt.Errorf("%q is not a clean absolute path below a top directory", dir))
+			continue
+		}
+		resolved := realPath(dir)
+		for _, o := range own {
+			if within(resolved, o.path) || within(o.path, resolved) {
+				bad(knobSoftware.Name(), fmt.Errorf("%q overlaps HTCondor's %s, %s", dir, o.what, o.path))
+				break
+			}
 		}
 	}
 	switch s.Network {
@@ -274,6 +283,84 @@ func parse(cc *condorconfig.Config) (*settings, error) {
 		return nil, errors.New(strings.Join(slices.Compact(errs), "\n"))
 	}
 	return s, nil
+}
+
+// condorSettings name HTCondor's own directories and files: what it keeps
+// of its pool, jobs and credentials. Its programs, below RELEASE_DIR, are
+// not among them.
+var condorSettings = []string{"LOCAL_DIR", "LOG", "LOCK", "RUN", "SPOOL", "EXECUTE",
+	"SEC_TOKEN_DIRECTORY", "SEC_TOKEN_SYSTEM_DIRECTORY", "SEC_PASSWORD_DIRECTORY", "SEC_PASSWORD_FILE",
+	"SEC_TOKEN_POOL_SIGNING_KEY_FILE", "SEC_CREDENTIAL_DIRECTORY_OAUTH", "SEC_CREDENTIAL_DIRECTORY_KRB"}
+
+// ownDir is a directory or file of HTCondor's, with its symbolic links resolved.
+type ownDir struct {
+	what, path string
+}
+
+// condorDirs lists HTCondor's own directories and files: those that
+// condorSettings name, each LOCAL_CONFIG_DIR, and the directory of each
+// file of the configuration.
+func condorDirs(cc *condorconfig.Config) []ownDir {
+	var own []ownDir
+	add := func(what, p string) {
+		if !filepath.IsAbs(p) {
+			return
+		}
+		if r := realPath(filepath.Clean(p)); r != "/" {
+			own = append(own, ownDir{what, r})
+		}
+	}
+	for _, name := range condorSettings {
+		if v, ok := cc.Get(name); ok {
+			add(name, strings.TrimSpace(v))
+		}
+	}
+	dirs, _ := cc.Get("LOCAL_CONFIG_DIR")
+	for _, d := range condorconfig.SplitConfigList(dirs) {
+		add("LOCAL_CONFIG_DIR", d)
+	}
+	for _, f := range cc.Files() {
+		add("configuration", filepath.Dir(f))
+	}
+	return own
+}
+
+// realPath is p with its symbolic links resolved, such as /var to
+// /private/var, also those that lead to what does not exist yet.
+func realPath(p string) string {
+	done, todo := "/", strings.Split(p, "/")
+	for hops := 0; len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			done = filepath.Dir(done)
+			continue
+		}
+		next := filepath.Join(done, name)
+		target, err := os.Readlink(next)
+		if err != nil { // not a link, or not there
+			done = next
+			continue
+		}
+		if hops++; hops > 40 {
+			return p
+		}
+		if filepath.IsAbs(target) {
+			done = "/"
+		}
+		todo = append(strings.Split(target, "/"), todo...)
+	}
+	return done
+}
+
+// within says whether path a is b or below it. Case does not count, as
+// on the Mac's volumes by default.
+func within(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	return a == b || strings.HasPrefix(a, strings.TrimSuffix(b, "/")+"/")
 }
 
 // unwrapped refuses settings with which the starter runs a job's code as

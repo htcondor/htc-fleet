@@ -60,7 +60,7 @@ Every file it reads, every `LOCAL_CONFIG_DIR`, the program itself, and every dir
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `SEATBELT_SOFTWARE` | none | Directories of programs that every job may read and run, separated by commas or spaces. Each is an absolute path below a top directory, such as `/opt/sw`. |
+| `SEATBELT_SOFTWARE` | none | Directories of programs that every job may read and run, separated by commas or spaces. Each is an absolute path below a top directory, such as `/opt/sw`. None may be, hold or be inside a directory of HTCondor's own: that of a configuration file, `LOCAL_CONFIG_DIR`, `LOCAL_DIR`, `LOG`, `LOCK`, `RUN`, `SPOOL`, `EXECUTE`, or those of its tokens, passwords and credentials. |
 | `SEATBELT_GPU` | `False` | Jobs may use the GPU with Metal. |
 | `SEATBELT_NETWORK` | `none` | `none`: no network, not even to the Mac itself. `proxy`: only the local port `SEATBELT_PROXY_PORT`, and `http_proxy`, `https_proxy` and `ALL_PROXY` point there. `full`: outward connections anywhere, and name lookups. |
 | `SEATBELT_PROXY_PORT` | `0` | The local port of the proxy, for `SEATBELT_NETWORK = proxy`. |
@@ -69,7 +69,7 @@ Every file it reads, every `LOCAL_CONFIG_DIR`, the program itself, and every dir
 | `SEATBELT_MAX_OPEN_FILES` | `4096` | How many files each process of the job may have open; `0` leaves the limit alone. |
 | `SEATBELT_MEMORY_MB` | `0` | The memory of the job's first process, in MB; `0` for no limit. Its children have none. |
 
-It also reads `EXECUTE`, `DEDICATED_EXECUTE_ACCOUNT_REGEXP`, `CONDOR_IDS`, `USER_JOB_WRAPPER`, `SLOT<N>_USER` and the three settings above. A name that begins with `SEATBELT_` and is not in the table is an error. Nothing in a job's ad or environment changes the sandbox.
+It also reads `EXECUTE`, `DEDICATED_EXECUTE_ACCOUNT_REGEXP`, `CONDOR_IDS`, `USER_JOB_WRAPPER`, `SLOT<N>_USER`, the three settings above, and those that name HTCondor's directories. A name that begins with `SEATBELT_` and is not in the table is an error. Nothing in a job's ad or environment changes the sandbox.
 
 With `SEATBELT_POSIX_SEMAPHORES = False`, the locks of Python's multiprocessing fail, and with them its `Lock`, `Queue` and `Pool`. With `True`, each such semaphore stays until the Mac starts again, and macOS has room for 10000 (`kern.posix.sem.max`) on the whole Mac.
 
