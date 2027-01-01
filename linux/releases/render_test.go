@@ -17,6 +17,7 @@ package releases
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -1051,5 +1052,45 @@ func TestALineBreakAtTheEndIsAChange(t *testing.T) {
 		if !strings.Contains(text, "\n1 lines differ") {
 			t.Errorf("%q to %q:\n%s", c[0], c[1], text)
 		}
+	}
+}
+
+// The minimum version goes into each release, which must be at or above it,
+// and the difference shows it.
+func TestMinimumVersion(t *testing.T) {
+	o, rest, err := ParseFlags([]string{"--version", "v1.2.3", "--epoch", "3", "--minimum-version", "v1.2.0", "--variant", "chtc-spark",
+		"--image", testImages[0], "--source", "../release", "--files", "../files", "out"})
+	if err != nil || o.MinimumVersion != "v1.2.0" || len(rest) != 1 {
+		t.Fatalf("%v %+v %q", err, o, rest)
+	}
+	r, err := Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if r.Release.MinimumVersion != "v1.2.0" || r.Release.ZygoteMinimumVersion != "v1.2.0" {
+		t.Errorf("%q %q", r.Release.MinimumVersion, r.Release.ZygoteMinimumVersion)
+	}
+	o.MinimumVersion = "v1.3.0"
+	if r, err := Build(o); err != nil {
+		t.Fatal(err)
+	} else if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "below the minimum version v1.3.0") {
+		t.Errorf("a release below its minimum: %v", err)
+	}
+	o.MinimumVersion = "1.2"
+	var ue *UsageError
+	if _, err := Build(o); !errors.As(err, &ue) {
+		t.Errorf("a bad minimum: %v", err)
+	}
+	a := m{"name": "r", "version": "v1.2.3", "epoch": json.Number("0")}
+	b := m{"name": "r", "version": "v1.2.4", "epoch": json.Number("0"), "minimum_version": "v1.2.4", "zygote_minimum_version": "v1.2.4"}
+	text, err := Diff(a, b)
+	if err != nil || !strings.Contains(text, "| Minimum version | none | v1.2.4 |") || !strings.Contains(text, "| Minimum htc-zygote version | none | v1.2.4 |") || !strings.Contains(text, "\n0 lines differ") {
+		t.Errorf("%v\n%s", err, text)
+	}
+	if text, _ := Diff(a, a); strings.Contains(text, "Minimum") { //nolint:errcheck // as above
+		t.Errorf("no minimum:\n%s", text)
 	}
 }

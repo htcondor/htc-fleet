@@ -50,6 +50,8 @@ var (
 		"The profile of a new Mac.")
 	knobFleetVersion = condorconfig.DefineString(knobVersion, "", condorconfig.Startup,
 		"The version of the release of a profile whose FLEET_RELEASE is a name alone.")
+	knobMinimumVersion = condorconfig.DefineString("FLEET_MINIMUM_VERSION", "", condorconfig.Startup,
+		"The lowest version of a release, and of htc-zygote, that machines accept from now on.")
 	knobUpdateOffer = condorconfig.DefineBool("FLEET_UPDATE_OFFER", true, condorconfig.Startup,
 		"Offer machines newer builds of htc-zygote.")
 	knobUpdateProfiles = condorconfig.DefineList("FLEET_UPDATE_PROFILES", nil, condorconfig.Startup,
@@ -61,7 +63,7 @@ var (
 )
 
 var fleetKnobs = []condorconfig.Knob{knobDefaultProfile.Knob, knobDefaultProfileWSL.Knob, knobDefaultProfileMac.Knob, knobFleetVersion.Knob,
-	knobUpdateOffer.Knob, knobUpdateProfiles.Knob, knobUpdateSpread.Knob, knobUpdateStopAfter.Knob}
+	knobMinimumVersion.Knob, knobUpdateOffer.Knob, knobUpdateProfiles.Knob, knobUpdateSpread.Knob, knobUpdateStopAfter.Knob}
 
 // assignment is one line of a file.
 type assignment struct {
@@ -594,6 +596,11 @@ func parseConfFleet(data []byte) (Fleet, error) {
 				f.ReleaseVersion = a.Expanded
 			}
 		}
+	}
+	if v := strings.TrimSpace(knobMinimumVersion.Get(cc)); release.CheckMinimumVersion(v) != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", knobMinimumVersion.Name(), release.CheckMinimumVersion(v)))
+	} else {
+		f.MinimumVersion = v
 	}
 	f.Updates.Offer = knobUpdateOffer.Get(cc)
 	if v, ok := knobUpdateProfiles.Lookup(cc); ok {

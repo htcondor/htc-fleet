@@ -125,6 +125,16 @@ func (in *Installer) choose(u *release.Update, l *release.PackageList, had int) 
 	return "", "", fmt.Sprintf("update %s has no %s", u.Version, what)
 }
 
+// chooseAbove is choose for a machine that also refuses to install a
+// version below its minimum.
+func (in *Installer) chooseAbove(u *release.Update, l *release.PackageList, had int, m Minimums) (name, sum, refusal string) {
+	name, sum, refusal = in.choose(u, l, had)
+	if below := m.checkUpdate(u.Version); refusal == "" && name != "" && below != "" {
+		return "", "", below
+	}
+	return name, sum, refusal
+}
+
 // selfUpdate is how the program is updated, as it reports it: with an
 // Installer, once the owner lets it, it installs packages itself.
 func (e *engine) selfUpdate(s *State) string {
@@ -169,7 +179,7 @@ func (e *engine) keepPackage(ctx context.Context, d *decision, s *State, v *view
 			return refuse(err.Error())
 		}
 	}
-	name, sum, why := in.choose(u, l, s.UpdateEpoch)
+	name, sum, why := in.chooseAbove(u, l, s.UpdateEpoch, s.Minimums)
 	switch {
 	case why != "":
 		return refuse(why)

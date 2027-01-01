@@ -111,14 +111,15 @@ func checkUpgrade(format, version string) error {
 // upgradeCommands are what UpgradePackage runs. apt reads the lists of the
 // service's repository again, and no other's, failing if it cannot, then
 // installs that one version, what it strictly needs and nothing else, keeping
-// changed configuration files. dnf uses the service's repository alone.
-func upgradeCommands(format, version string) [][]string {
+// changed configuration files; it installs an older version only if downgrade
+// is set. dnf uses the service's repository alone.
+func upgradeCommands(format, version string, downgrade bool) [][]string {
 	switch format {
 	case release.Deb:
 		return [][]string{
 			{aptGet, "update", "-o", "Dir::Etc::SourceList=" + aptSources, "-o", "Dir::Etc::SourceParts=-",
 				"-o", "APT::Get::List-Cleanup=0", "-o", "APT::Update::Error-Mode=any", "-o", "DPkg::Lock::Timeout=300"},
-			{aptGet, "install", "--yes", "--no-install-recommends", "--no-remove", "--allow-downgrades",
+			{aptGet, "install", "--yes", "--no-install-recommends", "--no-remove", "-o", "APT::Get::allow-downgrades=" + strconv.FormatBool(downgrade),
 				"-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 				"htc-zygote=" + version},
 		}
@@ -195,7 +196,18 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, UpgradeLimit)
 	defer cancel()
-	for _, argv := range upgradeCommands(format, version) {
+	// A version below the minimum is refused. Without a known minimum, no
+	// older version is installed.
+	minimum, err := agent.UpdateMinimum(h.path(agent.DefaultPaths().StateDir()))
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "the minimum version is not known, so no older version is installed: %v\n", err)
+		if why := belowInstalled(ctx, format, version, run); why != "" {
+			return 1, why
+		}
+	} else if why := release.PackageBelowMinimum(version, minimum); why != "" {
+		return 1, fmt.Sprintf("htc-zygote %s is refused: %s", version, why)
+	}
+	for _, argv := range upgradeCommands(format, version, err == nil) {
 		var said bytes.Buffer
 		code, err := run(ctx, io.MultiWriter(out, &said), upgradeEnv, argv)
 		switch {
@@ -211,6 +223,35 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 		}
 	}
 	return 0, ""
+}
+
+// rpmQuery asks rpm for the version and release of htc-zygote installed.
+var rpmQuery = []string{"rpm", "--query", "--queryformat", "%{VERSION}-%{RELEASE}", "htc-zygote"}
+
+// belowInstalled says why dnf may not install version, as it would install
+// an older one than that installed, or returns "". apt is told not to.
+// Nothing installed is no lower bound; an installed version or a version
+// that cannot be ordered with the other is refused.
+func belowInstalled(ctx context.Context, format, version string, run runner) string {
+	if format != release.RPM {
+		return ""
+	}
+	var said strings.Builder
+	if code, err := run(ctx, &said, nil, rpmQuery); err != nil || code != 0 {
+		return "" // not installed
+	}
+	lines := strings.Fields(said.String())
+	if len(lines) == 0 {
+		return ""
+	}
+	installed := lines[len(lines)-1] // after any warning
+	switch c, ok := release.ComparePackageVersions(version, installed); {
+	case !ok:
+		return fmt.Sprintf("htc-zygote %s is refused: it cannot be compared with %s, which is installed", version, installed)
+	case c < 0:
+		return fmt.Sprintf("htc-zygote %s is refused: it is older than %s, which is installed", version, installed)
+	}
+	return ""
 }
 
 // aptSignatureRefused returns the line in which apt-get update says that a

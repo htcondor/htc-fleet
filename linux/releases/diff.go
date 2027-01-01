@@ -180,7 +180,7 @@ func lines(r map[string]any) []string {
 			for _, k := range slices.Sorted(maps.Keys(v)) {
 				if where != "" {
 					walk(where+"."+k, v[k])
-				} else if k != "name" && k != "version" && k != "epoch" {
+				} else if !slices.Contains(shownApart, k) {
 					walk(k, v[k])
 				}
 			}
@@ -213,6 +213,10 @@ func lines(r map[string]any) []string {
 	return out
 }
 
+// shownApart are the fields of a release that Diff shows in its table, not
+// among the lines.
+var shownApart = []string{"name", "version", "epoch", "minimum_version", "zygote_minimum_version"}
+
 // Diff shows in Markdown what changes between two releases, for the person
 // who approves the new one. old is empty for the first release.
 func Diff(old, newer map[string]any) (string, error) {
@@ -235,14 +239,24 @@ func Diff(old, newer map[string]any) (string, error) {
 	if newImages == "" {
 		newImages = "none"
 	}
-	for _, row := range []struct {
+	type row struct {
 		what      string
 		was, will any
-	}{
+	}
+	rows := []row{
 		{"Image", oldImages, newImages},
 		{"Version", old["version"], newer["version"]},
 		{"Epoch", old["epoch"], newer["epoch"]},
-	} {
+	}
+	for _, m := range []struct{ what, key string }{{"Minimum version", "minimum_version"}, {"Minimum htc-zygote version", "zygote_minimum_version"}} {
+		if will := newer[m.key]; truthy(old[m.key]) || truthy(will) {
+			if !truthy(will) {
+				will = "none"
+			}
+			rows = append(rows, row{m.what, old[m.key], will})
+		}
+	}
+	for _, row := range rows {
 		was := "none"
 		if truthy(row.was) {
 			was = text(row.was)

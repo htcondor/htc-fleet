@@ -56,7 +56,11 @@ type Fleet struct {
 	// ReleaseVersion is the version of the release of a profile whose
 	// FLEET_RELEASE is a name alone, unless the profile sets
 	// FLEET_RELEASE_VERSION. Only fleet.conf has it.
-	ReleaseVersion string  `json:"-"`
+	ReleaseVersion string `json:"-"`
+	// MinimumVersion is the lowest version of a release, and of htc-zygote,
+	// that hosts accept from now on; empty for none. No profile may name a
+	// release below it. Only fleet.conf has it.
+	MinimumVersion string  `json:"-"`
 	Updates        Updates `json:"updates"`
 	// File is fleet.conf or fleet.json, or "" if there is neither.
 	File string `json:"-"`
@@ -364,7 +368,7 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 			bad(file, err)
 			continue
 		}
-		if err = p.check(r.Release); err != nil {
+		if err = p.checkWith(r.Release, confFleet.MinimumVersion); err != nil {
 			bad(file, err)
 			continue
 		}
@@ -398,6 +402,18 @@ func ParseFor(commit string, files map[string][]byte, trusted []*mldsa.PublicKey
 		return nil, err
 	}
 	return s, nil
+}
+
+// checkWith is check, and also requires that the profile's release is not
+// below minimum, FLEET_MINIMUM_VERSION of fleet.conf.
+func (p *Profile) checkWith(r *release.Release, minimum string) error {
+	if err := p.check(r); err != nil {
+		return err
+	}
+	if why := release.BelowMinimum(r.Version, minimum); why != "" {
+		return fmt.Errorf("release %s: %s (%s of %s)", p.Release, why, knobMinimumVersion.Name(), fleetConf)
+	}
+	return nil
 }
 
 // check requires that the profile's values render. A variable without a value

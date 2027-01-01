@@ -20,7 +20,7 @@ import (
 )
 
 // ParseFlags reads the options of render: --image, --version, --epoch,
-// --variant, --source and --files, before or among the other arguments,
+// --minimum-version, --variant, --source and --files, before or among the other arguments,
 // which it returns. Its errors are *UsageError.
 //
 // --vpn, --wsl and --mac are the old names of the variants chtc-spark-vpn,
@@ -34,6 +34,7 @@ func ParseFlags(args []string) (Options, []string, error) {
 	fs.StringVar(&o.Image, "image", "", "")
 	fs.StringVar(&o.Version, "version", "", "")
 	fs.Int64Var(&o.Epoch, "epoch", 0, "")
+	fs.StringVar(&o.MinimumVersion, "minimum-version", "", "")
 	fs.StringVar(&o.Variant, "variant", "", "")
 	fs.BoolVar(&vpn, "vpn", false, "")
 	fs.BoolVar(&wsl, "wsl", false, "")

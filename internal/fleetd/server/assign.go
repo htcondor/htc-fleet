@@ -68,6 +68,8 @@ type assignment struct {
 	Endorsements []*release.Envelope
 	// HostID is the host's identifier, which a release may use.
 	HostID string
+	// MinimumVersion is FLEET_MINIMUM_VERSION of the configuration.
+	MinimumVersion string
 }
 
 // fits reports whether the profile, the release and the values go together.
@@ -194,7 +196,7 @@ func lacks(r *fleetrepo.Release, st *api.Status) []string {
 func assign(snap *fleetrepo.Snapshot, profile string, own map[string]store.Value, h *store.Host) *assignment {
 	st := h.Status
 	now := time.Now()
-	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements(now), HostID: h.ID}
+	a := &assignment{Values: map[string]string{}, Endorsements: snap.Endorsements(now), HostID: h.ID, MinimumVersion: snap.Fleet.MinimumVersion}
 	if profile == "" {
 		return a
 	}
@@ -309,7 +311,7 @@ func (a *assignment) render() (*release.Release, error) {
 
 // desired is the assignment as the host receives it.
 func (a *assignment) desired(suspended bool, u hostUpdate) *api.Desired {
-	d := &api.Desired{Suspended: suspended, Endorsements: a.Endorsements}
+	d := &api.Desired{Suspended: suspended, Endorsements: a.Endorsements, MinimumVersion: a.MinimumVersion}
 	u.fill(d)
 	if a.Release != nil {
 		d.Release = a.Release.Envelope
@@ -390,7 +392,7 @@ func (s *Server) desiredFor(ctx context.Context, h *store.Host) (*api.Desired, s
 			last = &api.Desired{}
 		}
 	}
-	last.Suspended, last.Endorsements = h.Suspended, trust.Current()
+	last.Suspended, last.Endorsements, last.MinimumVersion = h.Suspended, trust.Current(), snap.Fleet.MinimumVersion
 	s.updateFor(h).fill(last)
 	return withRequests(last, h), "", stopped, nil // what it was told before keeps its commit
 }

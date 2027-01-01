@@ -61,7 +61,8 @@ import (
 //
 // Variables, which have no order, take $add, $replace and $remove.
 // "$comment" is ignored in any object. A variant's file names its release;
-// it may not set name, version or epoch.
+// it may not set name, version, epoch, minimum_version or
+// zygote_minimum_version.
 
 // keyed are the lists of named things, by where they are, and the field
 // that names each.
@@ -218,7 +219,7 @@ func (b *builder) readVariant(path string) (*variant, error) {
 			return nil, fmt.Errorf("%s: include is not a list of names", path)
 		}
 	}
-	for _, k := range []string{"name", "version", "epoch"} {
+	for _, k := range []string{"name", "version", "epoch", "minimum_version", "zygote_minimum_version"} {
 		if _, ok := doc[k]; ok {
 			return nil, fmt.Errorf("%s: a variant may not set %s", path, k)
 		}

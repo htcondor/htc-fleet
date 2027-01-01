@@ -171,7 +171,19 @@ revocation is taken whenever it was issued, and what was taken is kept if the
 clock goes back. The machine reads at most 256 endorsements of what the
 service sends at once, revocations first, and logs a warning if it drops
 some. Epochs are counted for each release name: a release is refused if the
-machine has run a higher epoch of the same name. A release signed by a key that is not
+machine has run a higher epoch of the same name. A machine also refuses a
+release below the minimum version of its name: the highest minimum version of
+the releases of that name that ran well here, or the highest
+`FLEET_MINIMUM_VERSION` the service sent, lowered to the version of that name
+that ran well when it came. An update of `htc-zygote` is refused too below
+the higher of the highest minimum version of `htc-zygote` of the releases that
+ran well here, and the highest `FLEET_MINIMUM_VERSION` sent, lowered to the
+running version. The first is not lowered to the running version, which keeps
+running, and comes only from releases signed by the machine's own keys.
+Minimum versions never go down; a version such as `v1.2.3-rc.4` is below
+`v1.2.3`. A build after a tag, such as `v1.2.3-rc.4-5-gabc1234`, comes just after
+`v1.2.3-rc.4` and before the next tag, and a version without a tag, such as
+`dev`, is refused wherever there is a minimum. A release signed by a key that is not
 endorsed, whose endorsement expired or was revoked, or whose name the
 endorsement does not cover, is refused, and the machine's page says why.
 `status` lists each key the machine trusts, where it came from, and what it may
@@ -548,7 +560,7 @@ its report says `Failing`, or it has not said `Ready = true` within 30 minutes
 of its start, the previous release returns with that reason, and the new one is
 not tried again until the service assigns another or the owner resumes. Without
 a previous release, the wait for `Ready` ends after those 30 minutes. The
-release's epoch counts only once it is good.
+release's epoch and minimum versions count only once it is good.
 
 ## When things go wrong
 
@@ -569,7 +581,7 @@ release's epoch counts only once it is good.
 ## Updates of htc-zygote
 
 An agent that the installer put in place updates itself when the service passes
-on a signed update. Containers keep running. The new version has two starts of
+on a signed update that is not below its minimum version. Containers keep running. The new version has two starts of
 up to two minutes to reach Docker and the service; otherwise the shell script
 `/opt/htc-zygote/bin/guard`, which systemd runs before each start, puts the
 previous version back.
@@ -599,14 +611,15 @@ machine's page shows the commands that upgrade it. `ZYGOTE_SELF_UPDATE = False`
 forbids it and `True` turns it on, whatever the page says; `Auto`, the
 default, leaves it to the page. `self_update` is then `package`, `package-on`,
 `package-local` or `off`, as on a Mac. With it on, and an update whose signed list of packages names the
-machine's package, whose epoch is not below the highest installed, and with no
-component being changed, the agent has `systemd-run` start
-`htc-zygote upgrade-package` in the transient unit `htc-zygote-upgrade`, which
-runs, with the version of the update's package:
+machine's package, whose epoch is not below the highest installed, whose
+version is not below the minimum version, and with no component being changed, the agent has `systemd-run` start
+`htc-zygote upgrade-package` in the transient unit `htc-zygote-upgrade`. It
+refuses a version below the machine's minimum version of `htc-zygote`, and
+otherwise runs, with the version of the update's package:
 
 ```
 apt-get update -o Dir::Etc::SourceList=/etc/apt/sources.list.d/htc-fleet.sources -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=300
-apt-get install --yes --no-install-recommends --no-remove --allow-downgrades -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold htc-zygote=VERSION
+apt-get install --yes --no-install-recommends --no-remove -o APT::Get::allow-downgrades=DOWNGRADE -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold htc-zygote=VERSION
 ```
 
 or
@@ -615,7 +628,9 @@ or
 dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False install htc-zygote-VERSION
 ```
 
-with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
+where `DOWNGRADE` is `true`. If the agent's state cannot be read, so that the
+minimum is not known, `DOWNGRADE` is `false`, and a version older than the
+one that `rpm --query` says is installed is refused; with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
 package's script reloads the agent, whose new version reports the update as
 installed; containers keep running. A version that the package manager fails
 to install, or that takes more than 15 minutes, is not tried again; the
@@ -631,8 +646,8 @@ on, whatever the page says, and the page shows that; `Auto`, the default,
 leaves it to the page. The agent downloads the package from the service and installs it only
 if its SHA-256 is the one that the signed update lists, `pkgutil` finds it
 signed by the Developer ID Installer of the team that signs the releases, the
-update's epoch is not below the highest installed, and no component is being
-changed. It runs `installer -pkg FILE -target /` in a session of its own; the
+update's epoch is not below the highest installed, its version is not below
+the minimum version, and no component is being changed. It runs `installer -pkg FILE -target /` in a session of its own; the
 package's script starts the new version, which reports the update as
 installed. A package that fails the signature check, or whose installer fails
 or takes more than an hour, is not tried again; the machine's page shows why.

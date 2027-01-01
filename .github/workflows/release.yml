@@ -30,6 +30,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       epoch: ${{ steps.version.outputs.epoch }}
+      minimum: ${{ steps.version.outputs.minimum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +50,18 @@ jobs:
           fi
           epoch=$(cat packaging/EPOCH)
           [[ $epoch =~ ^[0-9]+$ ]]
-          { echo "version=$version"; echo "epoch=$epoch"; } >> "$GITHUB_OUTPUT"
+          # Empty for none. A rehearsal whose version is not a tag's leaves it out.
+          minimum=$(tr -d '[:space:]' < packaging/MINIMUM_VERSION)
+          zygote='^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z]+\.?[0-9]*)?$'
+          if [ -n "$minimum" ] && [[ ! $minimum =~ $zygote ]]; then
+            echo "::error::packaging/MINIMUM_VERSION must be empty or look like v1.2.3 or v1.2.3-rc.4"
+            exit 1
+          fi
+          if [ -n "$minimum" ] && [ "$GITHUB_EVENT_NAME" != release ] && [[ ! $version =~ $zygote ]]; then
+            echo "::notice::$version is not a release's version, so the rehearsal leaves out the minimum version $minimum"
+            minimum=
+          fi
+          { echo "version=$version"; echo "epoch=$epoch"; echo "minimum=$minimum"; } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           check-latest: true
@@ -179,8 +191,10 @@ jobs:
           IMAGE: ${{ env.EP_IMAGE }}@${{ steps.image.outputs.digest }}
           VERSION: ${{ needs.build.outputs.version }}
           EPOCH: ${{ needs.build.outputs.epoch }}
+          MINIMUM: ${{ needs.build.outputs.minimum }}
         run: |
-          bin/tools/htc-ep-release render --variant linux/release/variants --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" releases
+          bin/tools/htc-ep-release render --variant linux/release/variants --image "$IMAGE" --version "$VERSION" --epoch "$EPOCH" \
+            --minimum-version "$MINIMUM" releases
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-releases

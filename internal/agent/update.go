@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/release"
+	"github.com/htcondor/htc-fleet/version"
 )
 
 const (
@@ -56,6 +58,9 @@ type Program struct {
 	// api.SelfUpdatePackage, api.SelfUpdatePackageLocal if this machine turns
 	// it on, or api.SelfUpdateOff if this machine forbids it.
 	Installer *Installer
+	// Version is what the running program reports; if empty, the
+	// Installer's, or version.Version.
+	Version string
 	// RepositoryTrust, where htc-zygote is a Linux package, says which keys
 	// the package manager trusts for the service's repository.
 	RepositoryTrust func(context.Context) *api.RepositoryTrust
@@ -67,6 +72,14 @@ type Program struct {
 	next     time.Time
 	err      string
 	about    string // digest of the update that the last three are about
+}
+
+// version is what the running program reports.
+func (p *Program) version() string {
+	if p.Installer != nil {
+		return cmp.Or(p.Version, p.Installer.Version, version.Version)
+	}
+	return cmp.Or(p.Version, version.Version)
 }
 
 // updateTrial is in update/trial and update/failed.
@@ -289,6 +302,8 @@ func (e *engine) keepCurrent(ctx context.Context, d *decision, s *State, v *view
 		return ""
 	case u.Epoch < s.UpdateEpoch:
 		return refuse(fmt.Sprintf("update %s was withdrawn: its epoch is %d, and this machine has had epoch %d", u.Version, u.Epoch, s.UpdateEpoch))
+	case s.Minimums.checkUpdate(u.Version) != "":
+		return refuse(s.Minimums.checkUpdate(u.Version))
 	case s.BadUpdate != nil && s.BadUpdate.Key == sum:
 		return s.BadUpdate.Reason
 	case p.failed != nil: // it is not yet clear what to think of the last one

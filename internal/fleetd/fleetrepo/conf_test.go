@@ -592,3 +592,51 @@ func TestConfReleaseVersion(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// FLEET_MINIMUM_VERSION refuses a commit whose profiles name a release below
+// it, or one whose version cannot be compared with it.
+func TestConfMinimumVersion(t *testing.T) {
+	pub, key := newKey(t)
+	parse := func(files map[string]string) (*Snapshot, error) {
+		all := map[string][]byte{}
+		for _, v := range []string{"v1.2.0", "v1.3.0-rc.2", "v1.3.0", "1"} {
+			all["releases/"+v+".json"] = signed(t, key, v)
+		}
+		for n, text := range files {
+			all[n] = []byte(text)
+		}
+		return Parse("c", all, []*mldsa.PublicKey{pub})
+	}
+	s, err := parse(map[string]string{"fleet.conf": "FLEET_MINIMUM_VERSION = v1.3.0-rc.2\nFLEET_RELEASE_VERSION = v1.3.0\n",
+		"profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n", "profiles/q.conf": "FLEET_RELEASE = sample/v1.3.0-rc.2\nsite = a\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Fleet.MinimumVersion != "v1.3.0-rc.2" || s.Profiles["p"].Release != "sample/v1.3.0" {
+		t.Errorf("%+v", s.Fleet)
+	}
+	if s, err := parse(map[string]string{"profiles/p.conf": "FLEET_RELEASE = sample/1\nsite = a\n"}); err != nil || s.Fleet.MinimumVersion != "" {
+		t.Errorf("without one: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		file  string
+		want  string
+	}{
+		"below": {map[string]string{"fleet.conf": "FLEET_MINIMUM_VERSION = v1.3.0\n", "profiles/p.conf": "FLEET_RELEASE = sample/v1.3.0-rc.2\nsite = a\n"},
+			"profiles/p.conf", "release sample/v1.3.0-rc.2: version v1.3.0-rc.2 is below the minimum version v1.3.0 (FLEET_MINIMUM_VERSION of fleet.conf)"},
+		"below, by FLEET_RELEASE_VERSION": {map[string]string{"fleet.conf": "FLEET_MINIMUM_VERSION = v1.3.0\nFLEET_RELEASE_VERSION = v1.2.0\n",
+			"profiles/p.conf": "FLEET_RELEASE = sample\nsite = a\n"}, "profiles/p.conf", "is below the minimum version v1.3.0"},
+		"not comparable": {map[string]string{"fleet.conf": "FLEET_MINIMUM_VERSION = v1.0.0\n", "profiles/p.conf": "FLEET_RELEASE = sample/1\nsite = a\n"},
+			"profiles/p.conf", "version 1 cannot be compared with the minimum version v1.0.0"},
+		"malformed": {map[string]string{"fleet.conf": "FLEET_MINIMUM_VERSION = 1.3\n", "profiles/p.conf": "FLEET_RELEASE = sample/v1.3.0\nsite = a\n"},
+			"fleet.conf", `FLEET_MINIMUM_VERSION: "1.3" is not a version`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parse(tc.files)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.file+": ") {
+				t.Fatalf("err = %v, want one of %s with %q", err, tc.file, tc.want)
+			}
+		})
+	}
+}

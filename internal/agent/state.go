@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/htcondor/htc-fleet/api"
 	"github.com/htcondor/htc-fleet/internal/agent/dockerproxy"
+	"github.com/htcondor/htc-fleet/release"
 )
 
 // State is what must survive a restart. An older version of this program may
@@ -62,6 +65,9 @@ type State struct {
 	// the SHA-256 of a build that did not work here.
 	UpdateEpoch int     `json:"update_epoch,omitempty"`
 	BadUpdate   *Failed `json:"bad_update,omitempty"`
+	// Minimums are the lowest versions that this machine accepts. An older
+	// version of this program drops them when it writes the state.
+	Minimums Minimums `json:"minimums,omitzero"`
 	// Updated is the last package of an update that a Mac installed itself.
 	Updated *api.Updated `json:"updated,omitempty"`
 	// Profiles are the AppArmor profiles loaded.
@@ -76,6 +82,109 @@ type State struct {
 	// Requests are the last of staff's requests that this program carried
 	// out, so that it does each once.
 	Requests api.RequestsDone `json:"requests,omitzero"`
+}
+
+// Minimums are the lowest versions that a machine accepts, of each release
+// name and of htc-zygote. Each only rises. The maps are never changed in
+// place.
+type Minimums struct {
+	// Signed are the highest minimum versions of the releases that ran well
+	// here, by release name.
+	Signed map[string]string `json:"signed,omitempty"`
+	// Fleet are the highest minimum versions that the service sent, by
+	// release name, each lowered to the version of the release of that name
+	// that had run well here when it came.
+	Fleet map[string]string `json:"fleet,omitempty"`
+	// Update is the highest minimum version that the service sent, lowered
+	// to the version of this program that ran when it came. It is of
+	// htc-zygote.
+	Update string `json:"update,omitempty"`
+	// SignedUpdate is the highest minimum version of htc-zygote of the
+	// releases signed by this machine's own keys that ran well here.
+	SignedUpdate string `json:"signed_update,omitempty"`
+}
+
+// ofRelease is the minimum version of a release name, and what set it.
+func (m Minimums) ofRelease(name string) (minimum, from string) {
+	signed, fleet := m.Signed[name], m.Fleet[name]
+	switch minimum = release.HigherMinimum(signed, fleet); minimum {
+	case "":
+		return "", ""
+	case signed:
+		return signed, "signed in a release of " + name + " that ran here"
+	}
+	return fleet, "FLEET_MINIMUM_VERSION of the service"
+}
+
+// checkRelease refuses a release below the minimum version of its name.
+func (m Minimums) checkRelease(r *release.Release) error {
+	minimum, from := m.ofRelease(r.Name)
+	if why := release.BelowMinimum(r.Version, minimum); why != "" {
+		return fmt.Errorf("release %s %s is refused: %s, which this machine keeps for %s (%s)", r.Name, r.Version, why, r.Name, from)
+	}
+	return nil
+}
+
+// ofUpdate is the minimum version of htc-zygote, and what set it.
+func (m Minimums) ofUpdate() (minimum, from string) {
+	switch minimum = release.HigherMinimum(m.SignedUpdate, m.Update); minimum {
+	case "":
+		return "", ""
+	case m.SignedUpdate:
+		return minimum, "signed in a release that ran here"
+	}
+	return minimum, "FLEET_MINIMUM_VERSION of the service"
+}
+
+// checkUpdate says why an update of this program to a version is refused, or
+// returns "".
+func (m Minimums) checkUpdate(version string) string {
+	minimum, from := m.ofUpdate()
+	if why := release.BelowMinimum(version, minimum); why != "" {
+		return fmt.Sprintf("update %s is refused: %s, which this machine keeps for htc-zygote (%s)", version, why, from)
+	}
+	return ""
+}
+
+// signed is m with the minimum version of a release that ran well.
+func (m Minimums) signed(name, minimum string) Minimums {
+	m.Signed = raised(m.Signed, name, minimum)
+	return m
+}
+
+// signedUpdate is m with the minimum version of htc-zygote of a release,
+// signed by one of this machine's own keys, that ran well. Being signed, it
+// is not lowered to the version of this program that runs.
+func (m Minimums) signedUpdate(minimum string) Minimums {
+	m.SignedUpdate = release.HigherMinimum(m.SignedUpdate, minimum)
+	return m
+}
+
+// fleet is m with the service's minimum version: for a release name and
+// htc-zygote, lowered to the version of each that runs. Either name or
+// program may be empty, for none.
+func (m Minimums) fleet(minimum, name, version, program string) Minimums {
+	if name != "" {
+		m.Fleet = raised(m.Fleet, name, release.CappedMinimum(minimum, version))
+	}
+	if program != "" {
+		m.Update = release.HigherMinimum(m.Update, release.CappedMinimum(minimum, program))
+	}
+	return m
+}
+
+// raised returns minimums with that of name raised to minimum, if it is
+// higher. The map is never changed in place.
+func raised(minimums map[string]string, name, minimum string) map[string]string {
+	if minimum == "" || release.HigherMinimum(minimums[name], minimum) == minimums[name] {
+		return minimums
+	}
+	out := maps.Clone(minimums)
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[name] = minimum
+	return out
 }
 
 // JobSocket is the policy of the Docker socket of a component, for its
@@ -137,6 +246,22 @@ func EnrolledWith(cfg *Config) (service string, enrolled bool, err error) {
 		return cfg.Service, true, nil
 	}
 	return s.Service, true, nil
+}
+
+// UpdateMinimum reads the state in dir, the agent's StateDir, without the
+// agent, and returns the lowest version of htc-zygote that this machine
+// accepts, or "" if there is none. It is an error if there is no state.
+func UpdateMinimum(dir string) (string, error) {
+	path := filepath.Join(dir, "state.json")
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
+	var s State
+	if err := readJSON(path, &s); err != nil {
+		return "", err
+	}
+	minimum, _ := s.Minimums.ofUpdate()
+	return minimum, nil
 }
 
 // WaitingAt reads the state that cfg names, without the agent, and returns

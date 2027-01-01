@@ -15,7 +15,7 @@
 // Command htc-ep-release writes the releases of the execution point, ready
 // for "htc-release sign", and shows what changes between two of them.
 //
-//	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--variant VARIANT] OUTDIR
+//	htc-ep-release render --image ghcr.io/owner/htc-ep@sha256:... --version 1.2 --epoch 3 [--minimum-version V] [--variant VARIANT] OUTDIR
 //	htc-ep-release diff OLD NEW
 //
 // render writes a finished release directory. VARIANT is the name of one of
@@ -24,7 +24,9 @@
 // a directory, named by a path with a "/", render writes each of its
 // variants, NAME.json, to OUTDIR/NAME.
 // --image is the image for the releases that name it, and ignored by the
-// others. --source names the release's source and --files the image's
+// others. --minimum-version is the releases' minimum version and their
+// minimum version of htc-zygote, such as v1.2.3; --version must then be of
+// the same shape and at or above it. --source names the release's source and --files the image's
 // files; they are linux/release and linux/files of the repository that holds
 // the working directory.
 //
@@ -44,8 +46,8 @@ import (
 	"github.com/htcondor/htc-fleet/linux/releases"
 )
 
-const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--variant VARIANT]
-                              [--source DIR] [--files DIR] OUTDIR
+const usage = `usage: htc-ep-release render [--image IMAGE] --version VERSION --epoch EPOCH [--minimum-version VERSION]
+                              [--variant VARIANT] [--source DIR] [--files DIR] OUTDIR
        htc-ep-release diff OLD NEW
 `
 
