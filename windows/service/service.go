@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,6 +130,7 @@ type Service struct {
 	distress  time.Time     // when fleetd may hear of the link again
 	sent      chan struct{} // closed when a round of reports has gone out
 	backlog   []string      // log lines from while the link was down
+	added     int           // how many lines have been added to the end of backlog
 	noted     notes         // what Note said, and when
 
 	lastGlance    *glance.Glance // what htc-zygote last said for a glance
@@ -347,6 +349,7 @@ func (s *Service) logNext(format string, args ...any) {
 // keep keeps a line for the next link, the last maxBacklog. s.mu is held.
 func (s *Service) keep(line string) {
 	s.backlog = append(s.backlog, stamp(line))
+	s.added++
 	s.trim()
 }
 
@@ -391,6 +394,8 @@ func (s *Service) sendLines(c *linkConn) {
 		s.mu.Lock()
 		lines, ended := c.lines, c.ended
 		c.lines = nil
+		// The backlog's lines added from now on came after these.
+		mark := s.added
 		s.mu.Unlock()
 		if ended {
 			return
@@ -401,13 +406,15 @@ func (s *Service) sendLines(c *linkConn) {
 		}
 		for i, q := range lines {
 			if err := c.send(wsl.NewReport(wsl.KindLog).Set("Line", q.line)); err != nil {
-				// These came before every line that waits.
+				// These came after the backlog's lines from before they
+				// were taken, and before those added since.
 				kept := make([]string, 0, len(lines)-i)
 				for _, q := range lines[i:] {
 					kept = append(kept, q.kept)
 				}
 				s.mu.Lock()
-				s.backlog = append(kept, s.backlog...)
+				at := len(s.backlog) - min(s.added-mark, len(s.backlog))
+				s.backlog = slices.Concat(s.backlog[:at], kept, s.backlog[at:])
 				s.trim()
 				s.mu.Unlock()
 				return
@@ -423,6 +430,7 @@ func (s *Service) unqueue(c *linkConn) {
 	for _, q := range c.lines {
 		s.backlog = append(s.backlog, q.kept)
 	}
+	s.added += len(c.lines)
 	c.lines = nil
 	s.trim()
 }
