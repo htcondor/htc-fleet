@@ -1,6 +1,6 @@
-// Package pkgrepo keeps the fleet's apt and dnf repository of htc-zygote: the
-// packages that the service has offered, their indexes, and the OpenPGP key
-// that signs the indexes.
+// Package pkgrepo reads the signed indexes of the apt and dnf repositories
+// of a release of htc-zygote, and holds the service's own OpenPGP key, which
+// may sign them too.
 package pkgrepo
 
 import (
@@ -13,14 +13,14 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
-	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
 
 // KeyBits is the size of a new repository key.
 const KeyBits = 4096
 
-// Key is an OpenPGP key that signs a repository's indexes.
+// Key is the service's OpenPGP key, which signs a repository's indexes
+// beside the release key.
 type Key struct {
 	entity *openpgp.Entity
 }
@@ -109,28 +109,10 @@ func (k *Key) UserID() string {
 // Entity is the key, for checking signatures.
 func (k *Key) Entity() *openpgp.Entity { return k.entity }
 
-// SignDetached returns an armored signature of data, as repomd.xml.asc and
-// Release.gpg are.
+// SignDetached returns an armored signature of data, as repomd.xml.asc is.
 func (k *Key) SignDetached(data []byte) ([]byte, error) {
 	var b bytes.Buffer
 	if err := openpgp.ArmoredDetachSign(&b, k.entity, bytes.NewReader(data), signingConfig(time.Now())); err != nil {
-		return nil, err
-	}
-	b.WriteByte('\n')
-	return b.Bytes(), nil
-}
-
-// ClearSign returns data signed in the clear, as InRelease is.
-func (k *Key) ClearSign(data []byte) ([]byte, error) {
-	var b bytes.Buffer
-	w, err := clearsign.Encode(&b, k.entity.PrivateKey, signingConfig(time.Now()))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := w.Write(data); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
 		return nil, err
 	}
 	b.WriteByte('\n')

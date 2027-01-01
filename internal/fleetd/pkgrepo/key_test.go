@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
-	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 )
 
 var (
@@ -97,30 +96,47 @@ func TestSignatures(t *testing.T) {
 		t.Error("detached: changed data")
 	}
 
-	signed, err := k.ClearSign(data)
+}
+
+func TestRepositoryFiles(t *testing.T) {
+	rk, k := newReleaseKey(t), newTestKey(t)
+	repo := string(DNFRepo("https://fleet.example.org", "fleet.example.org"))
+	if repo != "[htc-fleet]\nname=htc-zygote from fleet.example.org\nbaseurl=https://fleet.example.org/repo/rpm/\nenabled=1\n"+
+		"repo_gpgcheck=1\ngpgcheck=1\ngpgkey=https://fleet.example.org/repo/htc-fleet-packages.asc\n" {
+		t.Errorf("repo file:\n%s", repo)
+	}
+	keyring, err := Keyring(rk.Public(), k.Public())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(signed), "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n") {
-		t.Errorf("clearsigned: %s", signed)
+	if n := strings.Count(string(keyring), "-----BEGIN PGP PUBLIC KEY BLOCK-----"); n != 1 {
+		t.Errorf("%d blocks", n)
 	}
-	b, rest := clearsign.Decode(signed)
-	if b == nil || len(bytes.TrimSpace(rest)) != 0 {
-		t.Fatalf("clearsigned: %q", signed)
+	list, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(keyring))
+	if err != nil || len(list) != 2 || list[0].PrimaryIdentity().Name != rk.UserID() || list[1].PrimaryIdentity().Name != k.UserID() {
+		t.Errorf("keyring: %v %v", len(list), err)
 	}
-	if !bytes.Equal(b.Plaintext, bytes.TrimSuffix(data, []byte("\n"))) && !bytes.Equal(b.Plaintext, data) {
-		t.Errorf("plaintext %q", b.Plaintext)
+	if _, err := Keyring([]byte("junk")); err == nil {
+		t.Error("junk taken for a key")
 	}
-	if _, err := b.VerifySignature(keyring(k), nil); err != nil {
-		t.Errorf("clearsigned: %v", err)
+	if _, err := Keyring([]byte(strings.ReplaceAll(string(rk.Public()), "PUBLIC KEY BLOCK", "SIGNATURE"))); err == nil {
+		t.Error("a signature taken for a key")
 	}
-	if _, err := b.VerifySignature(keyring(other), nil); err == nil {
-		t.Error("clearsigned: another key's")
+	sources := string(AptSources("https://fleet.example.org", "fleet.example.org", keyring))
+	head := "# htc-zygote from fleet.example.org\nTypes: deb\nURIs: https://fleet.example.org/repo/deb/\nSuites: ./\nSigned-By:\n -----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+	if !strings.HasPrefix(sources, head) || !strings.HasSuffix(sources, " -----END PGP PUBLIC KEY BLOCK-----\n") {
+		t.Errorf("sources:\n%s", sources)
 	}
-	tampered := bytes.Replace(signed, []byte("Origin: htc-fleet"), []byte("Origin: htc-fleeT"), 1)
-	if tb, _ := clearsign.Decode(tampered); tb == nil {
-		t.Fatal("tampered does not decode")
-	} else if _, err := tb.VerifySignature(keyring(k), nil); err == nil {
-		t.Error("clearsigned: changed text")
+	// The key block, taken back out as apt does, is the keyring.
+	var back strings.Builder
+	for line := range strings.Lines(strings.TrimPrefix(sources, head[:strings.Index(head, " -----")])) {
+		line = strings.TrimPrefix(line, " ")
+		if line == ".\n" {
+			line = "\n"
+		}
+		back.WriteString(line)
+	}
+	if back.String() != string(keyring) {
+		t.Errorf("the inline keys:\n%s", back.String())
 	}
 }

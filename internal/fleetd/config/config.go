@@ -78,6 +78,10 @@ type Config struct {
 	// SlackWebhookFile holds the address of a Slack incoming webhook that
 	// staff are told through. Set only by the HTCondor form.
 	SlackWebhookFile string `json:"-"`
+	// SignPackageIndexes has the service sign the indexes of its apt and
+	// dnf repository with its own key too. Set only by the HTCondor form;
+	// the JSON form has the default.
+	SignPackageIndexes bool `json:"-"`
 
 	// AllowPlainHTTP permits an http public URL that is not loopback. Only
 	// the demo sets it.
@@ -293,6 +297,7 @@ func loadJSON(path string) (*Config, error) {
 	}
 	c := file.config()
 	c.MCP.Enabled = knobMCP.Default()
+	c.SignPackageIndexes = knobSignPackageIndexes.Default()
 	dir, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return nil, err

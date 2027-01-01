@@ -161,6 +161,33 @@ func (s *Set) MacPackage(trusted []*mldsa.PublicKey) (*Package, error) {
 	return p, nil
 }
 
+// RepositoryIndex returns the file of the repository indexes in the
+// directory PackagesDir beside the builds: the one that the update names, if
+// it has the SHA-256 that the update gives. It is nil if the update names
+// none, or there is no update that the trusted keys signed for these builds;
+// the error says what else is wrong.
+func (s *Set) RepositoryIndex(trusted []*mldsa.PublicKey) (*Package, error) {
+	u, err := s.Update(trusted)
+	if err != nil || u == nil || u.Repository == nil {
+		return nil, nil //nolint:nilerr // Update reports its own errors
+	}
+	name := u.Repository.Name
+	if name != release.RepositoryFile(u.Version) {
+		return nil, fmt.Errorf("%s names repository indexes %s, not those of version %s", UpdateFile, name, u.Version)
+	}
+	p, err := s.besideBuilds(name)
+	switch {
+	case err != nil:
+		return nil, err
+	case p == nil:
+		return nil, fmt.Errorf("%s names repository indexes %s, which are not beside the builds", UpdateFile, name)
+	case p.SHA256 != u.Repository.SHA256:
+		return nil, fmt.Errorf("%s is not used: its SHA-256 is not the one that %s gives", name, UpdateFile)
+	}
+	p.Version = u.Version
+	return p, nil
+}
+
 // Installer returns the Mac package, the MSI or the setup program of that
 // file name in the directory PackagesDir beside the builds, if its SHA-256 is
 // sum. It is nil if there is none.
