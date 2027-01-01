@@ -96,7 +96,7 @@ func checkUpgrade(format, version string) error {
 // service's repository again, and no other's, then installs that one version,
 // what it strictly needs and nothing else, keeping changed configuration
 // files; it installs an older version only if downgrade is set. dnf uses the
-// service's repository alone, and upgrades only unless downgrade is set.
+// service's repository alone.
 func upgradeCommands(format, version string, downgrade bool) [][]string {
 	switch format {
 	case release.Deb:
@@ -108,12 +108,8 @@ func upgradeCommands(format, version string, downgrade bool) [][]string {
 				"htc-zygote=" + version},
 		}
 	case release.RPM:
-		verb := "install"
-		if !downgrade {
-			verb = "upgrade"
-		}
 		return [][]string{{dnf, "--assumeyes", "--refresh", "--repo=" + fleetRepo, "--setopt=install_weak_deps=False",
-			verb, "htc-zygote-" + version}}
+			"install", "htc-zygote-" + version}}
 	}
 	return nil
 }
@@ -189,6 +185,9 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 	minimum, err := agent.UpdateMinimum(h.path(agent.DefaultPaths().StateDir()))
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "the minimum version is not known, so no older version is installed: %v\n", err)
+		if why := belowInstalled(ctx, format, version, run); why != "" {
+			return 1, why
+		}
 	} else if why := release.PackageBelowMinimum(version, minimum); why != "" {
 		return 1, fmt.Sprintf("htc-zygote %s is refused: %s", version, why)
 	}
@@ -204,6 +203,35 @@ func (h *host) upgrade(ctx context.Context, out io.Writer, format, version strin
 		}
 	}
 	return 0, ""
+}
+
+// rpmQuery asks rpm for the version and release of htc-zygote installed.
+var rpmQuery = []string{"rpm", "--query", "--queryformat", "%{VERSION}-%{RELEASE}", "htc-zygote"}
+
+// belowInstalled says why dnf may not install version, as it would install
+// an older one than that installed, or returns "". apt is told not to.
+// Nothing installed is no lower bound; an installed version or a version
+// that cannot be ordered with the other is refused.
+func belowInstalled(ctx context.Context, format, version string, run runner) string {
+	if format != release.RPM {
+		return ""
+	}
+	var said strings.Builder
+	if code, err := run(ctx, &said, nil, rpmQuery); err != nil || code != 0 {
+		return "" // not installed
+	}
+	lines := strings.Fields(said.String())
+	if len(lines) == 0 {
+		return ""
+	}
+	installed := lines[len(lines)-1] // after any warning
+	switch c, ok := release.ComparePackageVersions(version, installed); {
+	case !ok:
+		return fmt.Sprintf("htc-zygote %s is refused: it cannot be compared with %s, which is installed", version, installed)
+	case c < 0:
+		return fmt.Sprintf("htc-zygote %s is refused: it is older than %s, which is installed", version, installed)
+	}
+	return ""
 }
 
 // runPackageManager runs a command. Past the deadline it is asked to stop,

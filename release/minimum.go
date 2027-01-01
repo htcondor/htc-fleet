@@ -1,8 +1,10 @@
 package release
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -83,6 +85,12 @@ var packageDescribedRE = regexp.MustCompile(`^(?:(.+)\.)?([0-9]{1,6})\.(g[0-9a-f
 // v1.2.3, 1.2.3-0.rc.4 is v1.2.3-rc.4, and 1.2.3-0.rc.4.5.gabc1234 is
 // v1.2.3-rc.4-5-gabc1234.
 func PackageBelowMinimum(pkg, minimum string) string {
+	return BelowMinimum(packageDescribe(pkg), minimum)
+}
+
+// packageDescribe is the git describe that a package's version and release
+// were made from, or pkg itself if they are not of a release or a build.
+func packageDescribe(pkg string) string {
 	tag, rel, _ := strings.Cut(pkg, "-")
 	v := "v" + tag
 	pre, ok := strings.CutPrefix(rel, "0.")
@@ -97,5 +105,30 @@ func PackageBelowMinimum(pkg, minimum string) string {
 	case rel != "1":
 		v = pkg // not of a release
 	}
-	return BelowMinimum(v, minimum)
+	return v
+}
+
+// ComparePackageVersions orders the versions and releases of two packages as
+// the versions they were made from, a build after a tag coming after it and
+// before the next tag, and later builds after earlier ones. It returns -1, 0
+// or +1, and false if either cannot be ordered.
+func ComparePackageVersions(a, b string) (int, bool) {
+	x, i, okA := describedAs(packageDescribe(a))
+	y, j, okB := describedAs(packageDescribe(b))
+	if !okA || !okB {
+		return 0, false
+	}
+	if c, ok := CompareZygoteVersions(x, y); !ok || c != 0 {
+		return c, ok
+	}
+	return cmp.Compare(i, j), true
+}
+
+// describedAs is the tag of a version and the number of commits since it.
+func describedAs(v string) (tag string, commits int, ok bool) {
+	if m := describedRE.FindStringSubmatch(v); m != nil && ValidZygoteVersion(m[1]) {
+		commits, _ = strconv.Atoi(m[2])
+		return m[1], commits, true
+	}
+	return v, 0, ValidZygoteVersion(v)
 }

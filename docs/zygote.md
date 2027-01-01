@@ -620,12 +620,12 @@ apt-get install --yes --no-install-recommends --no-remove -o APT::Get::allow-dow
 or
 
 ```
-dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False COMMAND htc-zygote-VERSION
+dnf --assumeyes --refresh --repo=htc-fleet --setopt=install_weak_deps=False install htc-zygote-VERSION
 ```
 
-where `DOWNGRADE` is `true` and `COMMAND` is `install`, or, if the agent's
-state cannot be read, so that the minimum is not known, `false` and
-`upgrade`; with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
+where `DOWNGRADE` is `true`. If the agent's state cannot be read, so that the
+minimum is not known, `DOWNGRADE` is `false`, and a version older than the
+one that `rpm --query` says is installed is refused; with `DEBIAN_FRONTEND=noninteractive` and `NEEDRESTART_SUSPEND=1`. The
 package's script reloads the agent, whose new version reports the update as
 installed; containers keep running. A version that the package manager fails
 to install, or that takes more than 15 minutes, is not tried again; the

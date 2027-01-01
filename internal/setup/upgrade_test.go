@@ -32,8 +32,8 @@ func TestUpgradeCommands(t *testing.T) {
 	if got := upgradeCommands(release.Deb, "1.2.3-0.rc.4", false); !slices.Contains(got[1], "APT::Get::allow-downgrades=false") {
 		t.Errorf("apt without downgrades: %q", got[1])
 	}
-	if got := upgradeCommands(release.RPM, "1.2.3-1", false); got[0][5] != "upgrade" {
-		t.Errorf("dnf without downgrades: %q", got[0])
+	if got := upgradeCommands(release.RPM, "1.2.3-1", false); got[0][5] != "install" {
+		t.Errorf("dnf: %q", got[0])
 	}
 	rpm := upgradeCommands(release.RPM, "1.2.3-1", true)
 	want = [][]string{{"/usr/bin/dnf", "--assumeyes", "--refresh", "--repo=htc-fleet", "--setopt=install_weak_deps=False", "install", "htc-zygote-1.2.3-1"}}
@@ -77,9 +77,20 @@ type fakeRunner struct {
 	env    []string
 	status []int
 	block  bool // the command runs until it is stopped
+	// installed is the version of the package that rpm says is installed,
+	// if any.
+	installed string
 }
 
 func (f *fakeRunner) run(ctx context.Context, out io.Writer, env, argv []string) (int, error) {
+	if argv[0] == "rpm" {
+		if f.installed == "" {
+			_, _ = fmt.Fprintln(out, "package htc-zygote is not installed")
+			return 1, nil
+		}
+		_, _ = fmt.Fprint(out, f.installed)
+		return 0, nil
+	}
 	f.calls, f.env = append(f.calls, argv), env
 	_, _ = fmt.Fprintln(out, "ran", argv[1])
 	if f.block {
@@ -125,42 +136,53 @@ func stateHas(t *testing.T, state string) *fakeHost {
 }
 
 // A version below the minimum version is refused; apt installs an older
-// version only at or above it, and dnf upgrades only without it. The minimum
-// is the higher of the two in the agent's state.
+// version only at or above it. The minimum is the higher of the two in the
+// agent's state. Without a known minimum, apt installs no older version, and
+// dnf is not asked to install one older than that installed.
 func TestUpgradeDowngradesOnlyToTheMinimum(t *testing.T) {
 	const minimum = `{"minimums": {"update": "v1.0.0", "signed_update": "v1.2.3"}}`
+	const unknown = "the minimum version is not known, so no older version is installed"
 	for _, c := range []struct {
-		state, version string
-		refused        bool
-		apt, dnf       string // the option of apt, and the command of dnf
-		log            string
+		state, version, installed string
+		formats                   []string
+		refused                   bool
+		apt                       string // allow-downgrades
+		log                       string
 	}{
-		{minimum, "1.2.2-1", true, "", "", "htc-zygote 1.2.2-1 is refused: version v1.2.2 is below the minimum version v1.2.3"},
-		{minimum, "1.2.3-0.rc.4", true, "", "", "is below the minimum version v1.2.3"},
-		{minimum, "1.2.3-1", false, "true", "install", ""},
-		{minimum, "1.2.3-0.5.gabc1234", false, "true", "install", ""},
-		{minimum, "1.3.0-0.rc.1", false, "true", "install", ""},
-		{`{}`, "0.0.1-1", false, "true", "install", ""},
-		{"", "1.2.3-1", false, "false", "upgrade", "the minimum version is not known, so no older version is installed"},
-		{`{"minimums": `, "1.2.3-1", false, "false", "upgrade", "the minimum version is not known, so no older version is installed"},
+		{minimum, "1.2.2-1", "", nil, true, "", "htc-zygote 1.2.2-1 is refused: version v1.2.2 is below the minimum version v1.2.3"},
+		{minimum, "1.2.3-0.rc.4", "", nil, true, "", "is below the minimum version v1.2.3"},
+		{minimum, "1.2.3-1", "1.3.0-1", nil, false, "true", ""},
+		{minimum, "1.2.3-0.5.gabc1234", "", nil, false, "true", ""},
+		{minimum, "1.3.0-0.rc.1", "", nil, false, "true", ""},
+		{`{}`, "0.0.1-1", "1.0.0-1", nil, false, "true", ""},
+		{"", "1.2.3-1", "", nil, false, "false", unknown},
+		{`{"minimums": `, "1.2.3-1", "1.2.3-1", nil, false, "false", unknown},
+		{"", "1.2.3-1", "1.2.3-0.rc.4.2.gabc1234", nil, false, "false", unknown},
+		{"", "1.2.3-1", "1.2.4-1", []string{release.RPM}, true, "", "htc-zygote 1.2.3-1 is refused: it is older than 1.2.4-1, which is installed"},
+		{"", "1.2.3-1", "1.2.3-0.1a2b3c4", []string{release.RPM}, true, "", "htc-zygote 1.2.3-1 is refused: it cannot be compared with 1.2.3-0.1a2b3c4"},
+		{"", "1.2.3-1", "1.2.4-1", []string{release.Deb}, false, "false", unknown}, // apt refuses it itself
 	} {
-		for _, format := range []string{release.Deb, release.RPM} {
+		formats := c.formats
+		if formats == nil {
+			formats = []string{release.Deb, release.RPM}
+		}
+		for _, format := range formats {
 			f := stateHas(t, c.state)
 			log, status := f.upgradeFiles(t)
-			r := &fakeRunner{}
+			r := &fakeRunner{installed: c.installed}
 			err := f.upgradePackage(t.Context(), format, c.version, log, status, r.run)
 			gotLog, gotStatus := readUpgrade(t, log, status)
-			want := c.dnf
+			want := "install"
 			if format == release.Deb {
 				want = "APT::Get::allow-downgrades=" + c.apt
 			}
 			switch {
 			case c.refused:
 				if err == nil || len(r.calls) != 0 || gotStatus != "1\n" || !strings.Contains(gotLog, c.log) {
-					t.Errorf("%s %s %s: %v %q %q %q", c.state, format, c.version, err, r.calls, gotStatus, gotLog)
+					t.Errorf("%s %s %s over %s: %v %q %q %q", c.state, format, c.version, c.installed, err, r.calls, gotStatus, gotLog)
 				}
 			case err != nil || len(r.calls) == 0 || !slices.Contains(r.calls[len(r.calls)-1], want) || !strings.Contains(gotLog, c.log):
-				t.Errorf("%s %s %s: %v %q %q", c.state, format, c.version, err, r.calls, gotLog)
+				t.Errorf("%s %s %s over %s: %v %q %q", c.state, format, c.version, c.installed, err, r.calls, gotLog)
 			}
 		}
 	}

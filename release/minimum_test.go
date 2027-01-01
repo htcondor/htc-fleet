@@ -211,3 +211,29 @@ func TestReleaseZygoteMinimumVersion(t *testing.T) {
 		t.Errorf("the first: %v", err)
 	}
 }
+
+// Packages are ordered as the versions they were made from.
+func TestComparePackageVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.2.3-1", "1.2.3-1", 0},
+		{"1.2.3-1", "1.2.4-1", -1},
+		{"1.2.3-0.rc.4", "1.2.3-1", -1},
+		{"1.2.3-0.rc.10", "1.2.3-0.rc.9", 1},
+		{"0.1.1-0.rc.17.41.g09b7a3b6", "0.1.1-0.rc.17", 1},
+		{"0.1.1-0.rc.17.41.g09b7a3b6", "0.1.1-0.rc.18", -1},
+		{"0.1.1-0.rc.17.41.g09b7a3b6", "0.1.1-0.rc.17.42.gabcdef0", -1},
+		{"1.2.3-0.5.gabc1234.dirty", "1.2.3-1", 1},
+	} {
+		if got, ok := ComparePackageVersions(c.a, c.b); !ok || got != c.want {
+			t.Errorf("%s, %s: %d %v", c.a, c.b, got, ok)
+		}
+	}
+	for _, c := range [][2]string{{"0.0.0-0.1a2b3c4", "1.2.3-1"}, {"1.2.3-1", "1.2.3-2"}, {"1.2.3-1", ""}} {
+		if _, ok := ComparePackageVersions(c[0], c[1]); ok {
+			t.Errorf("%q, %q ordered", c[0], c[1])
+		}
+	}
+}
