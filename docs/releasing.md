@@ -72,12 +72,15 @@ builds `htc-fleetd` with it in place of `keys/htc-fleet-packages*.asc`.
 
 `htc-fleetd` carries every `keys/htc-fleet-packages*.asc`, checks the indexes
 against them, and serves them all in one file,
-`/repo/htc-fleet-packages.asc`, which the dnf repository file names and the
-apt repository file holds. To change the key, make a new primary key with a
+`/repo/htc-fleet-packages.asc`, which the commands that add the dnf
+repository copy to the machine, and the apt repository file holds. The
+`htc-zygote` package and program carry them too, and write them to the
+machine's key files. To change the key, make a new primary key with a
 signing subkey, add its public key as `keys/htc-fleet-packages-N.asc` beside the others, and put
 the subkey in `PACKAGE_SIGNING_KEY` and its fingerprint in the `sign` job of
-`.github/workflows/release.yml`. dnf on a machine imports the new key from that
-file the first time an RPM is signed with it. dnf on Rocky 9 does not import a
+`.github/workflows/release.yml`. dnf on a machine imports the new key from the
+machine's key file, once an `htc-zygote` that carries it has run there, the
+first time an RPM is signed with it. dnf on Rocky 9 does not import a
 new subkey of a primary key that the machine has already imported. apt trusts
 the keys in the machine's repository file, or in the file that it names.
 

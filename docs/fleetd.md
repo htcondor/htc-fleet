@@ -1280,10 +1280,19 @@ beside the builds. The service serves the indexes as they are, and of the
 packages only those that an index lists, with the SHA-256 it gives. A
 repository of a format is left out, and the log and `htc-fleetd check` say
 why, if the file is missing, its SHA-256 differs, its index does not check
-against the release package keys, or the index lists a package that the
-service does not offer with that SHA-256; the Add a machine page then offers
-the downloads of that format. The repository holds only the packages of the
-version that the service offers; after a rollback it is the older release's.
+against the release package keys, or the index lists a package that is not
+beside the builds with that SHA-256; the Add a machine page then offers the
+downloads of that format. After a rollback to an earlier release, the
+repository is that release's.
+
+While `update.json` names no indexes, as with `make dev-update` or a release
+from before the indexes, the service serves those of the last release that
+named some, kept in `repository-indexes.tar` in `SPOOL`, as long as that
+release's packages are beside the builds; otherwise it has no repository.
+The Add a machine page then offers the downloads. A service rolled back to a
+version before this one signs the indexes with its repository key alone;
+machines whose files trust the release keys alone refuse them, and dnf skips
+the repository.
 
 | Path | |
 |---|---|
@@ -1294,9 +1303,11 @@ version that the service offers; after a rollback it is the older release's.
 | `/repo/rpm/` | The dnf repository: the RPMs, and `repodata/` with `repomd.xml.asc` |
 | `/repo/deb/` | A flat apt repository: the debs, and `Packages`, `Release`, `Release.gpg` and `InRelease` |
 
-The dnf repository file has `repo_gpgcheck=1`, `gpgcheck=1` and
-`gpgkey=/repo/htc-fleet-packages.asc`. The apt repository file trusts the
-release package keys alone.
+The dnf repository file has `repo_gpgcheck=1`, `gpgcheck=1`,
+`skip_if_unavailable=1` and
+`gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet`; the commands on the
+Add a machine page write that file from `/repo/htc-fleet-packages.asc`
+first. The apt repository file has the release package keys in `Signed-By`.
 
 Machines set up before this version trust the service's repository key. For
 them, the service also signs the indexes with that key:
@@ -1320,17 +1331,24 @@ signature with the release keys in that file, whatever the setting. An apt
 repository file written by an earlier version trusts the repository key
 alone.
 
-The `htc-zygote` package of this version holds the release package keys in
-`/usr/share/htc-zygote/htc-fleet-packages.asc`. Installed, it points
-`Signed-By` in `/etc/apt/sources.list.d/htc-fleet.sources`, and `gpgkey` in
-`/etc/yum.repos.d/htc-fleet.repo`, at that file, with `gpgcheck=1`, if the
-service wrote the file; it leaves other files as they are. It removes the
-repository key from the RPM database once the package manager is done.
+The `htc-zygote` package of this version holds the release package keys.
+Installed, it writes them to `/etc/apt/keyrings/htc-fleet.asc` and
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-htc-fleet`, and points `Signed-By` in
+`/etc/apt/sources.list.d/htc-fleet.sources`, and `gpgkey` in
+`/etc/yum.repos.d/htc-fleet.repo`, at them, with `gpgcheck=1`,
+`repo_gpgcheck=1` and `skip_if_unavailable=1`, if the service wrote the
+file. It leaves other files as they are, and removing the package leaves the
+key files. Where systemd runs, it removes the repository key from the RPM
+database once the package manager is done. htc-zygote does the same when it
+runs: every 15 minutes, and every minute while the package manager trusts the
+service.
 
 A machine whose `htc-zygote` is a deb or an RPM reports which keys its
-package manager trusts for the repository. The htc-zygote card of the
-Configuration page counts the machines that still trust the repository key,
-lists them, those heard from in the last 11 minutes apart, and lists the
+package manager trusts for the repository. A dnf repository file that takes
+keys from an address, or lacks `gpgcheck=1` or `repo_gpgcheck=1`, counts as
+trusting the service. The htc-zygote card of the Configuration page counts
+the machines that still trust the repository key or take keys from the
+service, lists them, those heard from in the last 11 minutes apart, and lists the
 machines that cannot tell and those whose version does not report it. A
 machine's page shows it under Repository keys.
 
