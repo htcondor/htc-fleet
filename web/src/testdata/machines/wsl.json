@@ -972,6 +972,14 @@
         "text": "revoked the machine"
       },
       {
+        "name": "fleet.machine.hidden",
+        "text": "hid the machine from lists"
+      },
+      {
+        "name": "fleet.machine.shown",
+        "text": "listed the machine again"
+      },
+      {
         "name": "fleet.machine.unenrolled",
         "text": "unenrolled the machine"
       },

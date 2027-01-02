@@ -46,6 +46,9 @@ type Host struct {
 	OfferedAt  time.Time // when it was
 	CreatedAt  time.Time
 	RevokedAt  time.Time
+	// HiddenAt is when staff hid the machine from lists, or zero. Only a
+	// revoked machine is hidden.
+	HiddenAt time.Time
 	// Sponsor is the team or institution that vouched for the machine, or
 	// that a machine waiting for approval asked to.
 	Sponsor Sponsor
@@ -92,23 +95,23 @@ const hostColumns = `id, label, (SELECT public_key FROM clients WHERE clients.id
 		FROM host_values WHERE host_id = hosts.id),
 	COALESCE((SELECT json_object('at', at, 'claimed', claimed_at, 'problem', problem) FROM distress WHERE host_id = hosts.id ORDER BY id DESC LIMIT 1), ''),
 	COALESCE((SELECT stopped FROM host_desired WHERE host_id = hosts.id), ''),
-	goroutines_request, goroutines_asked_at, restart_request, restart_asked_at`
+	goroutines_request, goroutines_asked_at, restart_request, restart_asked_at, hidden_at`
 
 func scanHost(scan func(...any) error) (*Host, error) {
 	h := &Host{Values: map[string]Value{}}
 	var pub []byte
 	var machine, status, values, distress string
-	var statusAt, seen, offered, created, revoked, asked, goroutinesAt, restartAt int64
+	var statusAt, seen, offered, created, revoked, asked, goroutinesAt, restartAt, hidden int64
 	if err := scan(&h.ID, &h.Label, &pub, &h.Thumbprint, &h.State, &h.Owner, &h.OwnerName, &h.Profile, &h.Suspended, &h.AutoUpdate,
 		&machine, &status, &statusAt, &seen, &h.SourceIP, &h.Offered, &offered, &created, &revoked, &h.Sponsor.Kind, &h.Sponsor.ID, &asked,
-		&values, &distress, &h.Stopped, &h.Goroutines.ID, &goroutinesAt, &h.Restart.ID, &restartAt); err != nil {
+		&values, &distress, &h.Stopped, &h.Goroutines.ID, &goroutinesAt, &h.Restart.ID, &restartAt, &hidden); err != nil {
 		return nil, err
 	}
 	h.Goroutines.AskedAt, h.Restart.AskedAt = fromMillis(goroutinesAt), fromMillis(restartAt)
 	h.AskedAt = fromMillis(max(asked, created))
 	h.PublicKey = pub
 	h.StatusAt, h.SeenAt, h.CreatedAt, h.RevokedAt = fromMillis(statusAt), fromMillis(seen), fromMillis(created), fromMillis(revoked)
-	h.OfferedAt = fromMillis(offered)
+	h.OfferedAt, h.HiddenAt = fromMillis(offered), fromMillis(hidden)
 	var set []struct {
 		Name, Value string
 		ByStaff     int    `json:"by_staff"`
@@ -182,12 +185,22 @@ func (s *Store) HostByThumbprint(ctx context.Context, thumb string) (*Host, erro
 	return hostBy(ctx, s.conn(ctx), `client_id = ?`, thumb)
 }
 
-// Hosts returns every host.
+// Hosts returns every host, the hidden ones too. What machines did counts
+// theirs; lists of machines use ListedHosts.
 func (s *Store) Hosts(ctx context.Context) ([]*Host, error) { return hostsWhere(ctx, s.db, `1 = 1`) }
 
-// HostsOwnedBy returns one person's hosts.
+// ListedHosts returns the hosts that lists show: all but the hidden ones, or,
+// with hidden, all.
+func (s *Store) ListedHosts(ctx context.Context, hidden bool) ([]*Host, error) {
+	if hidden {
+		return s.Hosts(ctx)
+	}
+	return hostsWhere(ctx, s.db, `hidden_at = 0`)
+}
+
+// HostsOwnedBy returns one person's hosts, except the hidden ones.
 func (s *Store) HostsOwnedBy(ctx context.Context, principal string) ([]*Host, error) {
-	return hostsWhere(ctx, s.db, `owner = ?`, principal)
+	return hostsWhere(ctx, s.db, `owner = ? AND hidden_at = 0`, principal)
 }
 
 // HostsAwaiting returns the hosts that wait for approval, which may be
@@ -278,6 +291,26 @@ func (s *Store) Revoke(ctx context.Context, a Actor, id string) error {
 			detail = "It had yet to be approved."
 		}
 		return s.audit(ctx, t, a, MachineRevoked, id, detail, nil)
+	})
+}
+
+// SetHidden hides a revoked host from lists, or lists it again. Nothing of
+// the host is removed, and what it did still counts. It returns ErrState if
+// the host is not revoked or is already hidden, or shown, as asked.
+func (s *Store) SetHidden(ctx context.Context, a Actor, id string, hidden bool) error {
+	event, at := MachineShown, int64(0)
+	if hidden {
+		event, at = MachineHidden, millis(s.now())
+	}
+	return s.tx(ctx, func(t *sql.Tx) error {
+		if _, _, err := stateOf(ctx, t, id); err != nil {
+			return err
+		}
+		if err := execOne(ctx, t, ErrState, `UPDATE hosts SET hidden_at = ? WHERE id = ? AND state = 'revoked' AND (hidden_at != 0) != ?`,
+			at, id, hidden); err != nil {
+			return err
+		}
+		return s.audit(ctx, t, a, event, id, "", nil)
 	})
 }
 

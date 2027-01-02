@@ -88,6 +88,7 @@ function Details({ machine: m }: { machine: Machine }) {
         )}
         {m.suspended && m.state.key !== 'suspended' && <p>Suspended by staff.</p>}
         {m.paused && m.state.key !== 'paused' && <p>Paused by the owner.</p>}
+        {m.hidden_at && <p>Hidden from lists by staff on {dateTime(m.hidden_at)}.</p>}
         {m.clock_off !== 0 && <p>Its clock is off by about {Math.round(Math.abs(m.clock_off) / 60)} minutes. It cannot get pool tokens until the clock is fixed.</p>}
       </Notice>
       {!revoked && <HostProblems machine={m} />}
@@ -278,6 +279,7 @@ function Details({ machine: m }: { machine: Machine }) {
       </Section>
 
       {!revoked && <Revoke machine={m} />}
+      {revoked && m.staff && <Hide machine={m} />}
     </>
   );
 }
@@ -354,6 +356,27 @@ function Revoke({ machine: m }: { machine: Machine }) {
           <p>This cannot be undone. To add the machine again, set it up with a new key.</p>
         </ConfirmDialog>
       )}
+    </Section>
+  );
+}
+
+// Hide leaves a revoked machine out of lists, or lists it again.
+function Hide({ machine: m }: { machine: Machine }) {
+  const change = useChange((hidden: boolean) => api.setHidden(m.id, hidden));
+  return (
+    <Section title="Hide from lists">
+      <p className="mb-3 text-sm">
+        {m.hidden_at
+          ? 'Hidden. Lists of machines leave it out; the Fleet page shows it with Show hidden machines. What it did still counts on the leaderboards.'
+          : 'Hiding leaves the machine out of lists of machines. Nothing is removed: what it did still counts on the leaderboards, this page stays, and the Fleet page can show it again.'}
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="btn" disabled={change.isPending} onClick={() => change.mutate(!m.hidden_at)}>
+          {m.hidden_at ? 'Show in lists' : 'Hide'}
+        </button>
+        <StaffOnly />
+      </div>
+      <ErrorText error={change.error} />
     </Section>
   );
 }

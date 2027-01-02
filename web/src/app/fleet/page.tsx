@@ -10,12 +10,21 @@ import { Loaded, Notice, Page } from '@/components/ui';
 import { bytes, day, hours, moved, offered, percent, stateNames, sum } from '@/lib/activity';
 import { api, type ActivityState, type FleetActivity, type MachineSummary } from '@/lib/api';
 import { count, number } from '@/lib/format';
+import { useView } from '@/lib/useView';
 
 const names = stateNames(false);
 
 export default function Fleet() {
-  const machines = useQuery({ queryKey: ['fleet'], queryFn: api.fleet, refetchInterval: (q) => ((q.state.data?.length ?? 0) > 500 ? 30_000 : 10_000) });
-  const activity = useQuery({ queryKey: ['fleet', 'activity'], queryFn: api.fleetActivity, refetchInterval: 60_000 });
+  // Hidden machines are left out unless the address asks for them.
+  const view = useView();
+  const hidden = view.get('hidden') === '1';
+  const machines = useQuery({
+    queryKey: ['fleet', { hidden }],
+    queryFn: () => api.fleet(hidden),
+    placeholderData: keepPreviousData,
+    refetchInterval: (q) => ((q.state.data?.length ?? 0) > 500 ? 30_000 : 10_000),
+  });
+  const activity = useQuery({ queryKey: ['fleet', 'activity', { hidden }], queryFn: () => api.fleetActivity(hidden), placeholderData: keepPreviousData, refetchInterval: 60_000 });
   const updates = useQuery({ queryKey: ['updates'], queryFn: api.updates, refetchInterval: 30_000 }).data;
   const a = activity.data;
   return (
@@ -36,13 +45,25 @@ export default function Fleet() {
           </Notice>
         )
       )}
-      <Loaded query={activity}>{(all) => <Selected all={all} summaries={machines.data} />}</Loaded>
+      <Loaded query={activity}>
+        {(all) => <Selected all={all} summaries={machines.data} hidden={hidden} setHidden={(on) => view.set({ hidden: on ? '1' : '' })} />}
+      </Loaded>
       <p className="text-[0.8125rem] text-muted">Each machine&apos;s page has its status timeline. The jobs that ran on a machine are in the access points&apos; history, not here.</p>
     </Page>
   );
 }
 
-function Selected({ all, summaries }: { all: FleetActivity; summaries?: MachineSummary[] }) {
+function Selected({
+  all,
+  summaries,
+  hidden: withHidden,
+  setHidden: setWithHidden,
+}: {
+  all: FleetActivity;
+  summaries?: MachineSummary[];
+  hidden: boolean;
+  setHidden: (on: boolean) => void;
+}) {
   const [view, show, setShow] = useShow();
   // null is every machine.
   const [chosen, setChosen] = useState<Set<string> | null>(null);
@@ -115,7 +136,13 @@ function Selected({ all, summaries }: { all: FleetActivity; summaries?: MachineS
       <section aria-label="Machines" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-strong">Machines</h2>
-          <Segmented label="Show" value={show} options={shows} onChange={setShow} />
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex min-h-8 items-center gap-2 text-sm">
+              <input type="checkbox" className="size-4.5" checked={withHidden} onChange={(e) => setWithHidden(e.target.checked)} />
+              Show hidden machines
+            </label>
+            <Segmented label="Show" value={show} options={shows} onChange={setShow} />
+          </div>
         </div>
         {show === 'software' ? (
           summaries ? <MachineList machines={summaries} owners /> : <p className="text-muted">Loading…</p>

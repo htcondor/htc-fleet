@@ -285,7 +285,7 @@ func (c *Reader) Machine(ctx context.Context, id string) (*api.MachineDetail, er
 }
 
 // Find finds a machine by its id, or by its name or hostname if only one has
-// it.
+// it. A hidden machine, which the list leaves out, is found by its id only.
 func (c *Reader) Find(ctx context.Context, name string) (*api.MachineDetail, error) {
 	all, err := c.Machines(ctx, false)
 	if err != nil {
@@ -302,7 +302,11 @@ func (c *Reader) Find(ctx context.Context, name string) (*api.MachineDetail, err
 	}
 	switch len(found) {
 	case 0:
-		return nil, fmt.Errorf("you may see no machine called %q", name)
+		m, err := c.Machine(ctx, name)
+		if e, ok := errors.AsType[*Error](err); ok && e.Status == http.StatusNotFound {
+			return nil, fmt.Errorf("you may see no machine called %q", name)
+		}
+		return m, err
 	case 1:
 		return c.Machine(ctx, found[0].ID)
 	}

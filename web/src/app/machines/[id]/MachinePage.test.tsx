@@ -150,3 +150,54 @@ describe('the page of a machine that says why it does what it does', () => {
     expect(screen.getAllByText('In use by its owner').length).toBeGreaterThan(0);
   });
 });
+
+describe('the page of a revoked machine, for staff', () => {
+  it('hides it from lists and shows it again', async () => {
+    let m = { ...(linux['/machines/linux'] as Machine), state: { key: 'revoked', tone: 'idle', text: 'Revoked.' }, revoked_at: '2026-12-01T00:00:00Z' } as Machine;
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const { pathname } = new URL(input, 'https://fleet.example.org');
+      const path = pathname.replace(/^\/web\/v1/, '');
+      if (init?.method === 'POST' && path === '/machines/linux/hidden') {
+        const { hidden } = JSON.parse(String(init.body)) as { hidden: boolean };
+        sent.push(hidden);
+        m = { ...m, hidden_at: hidden ? '2026-12-02T00:00:00Z' : undefined };
+        return Response.json({});
+      }
+      const answers: Record<string, unknown> = { ...linux, '/machines/linux': m };
+      if (path in answers) return Response.json(answers[path]);
+      return Response.json({ error: 'not_found', message: 'Not in the test.' }, { status: 404 });
+    });
+    act(() => window.history.replaceState(null, '', '/machines/linux'));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MachinePage />
+      </QueryClientProvider>,
+    );
+    const section = within(await screen.findByRole('region', { name: 'Hide from lists' }));
+    expect(screen.queryByRole('region', { name: 'Remove the machine' })).not.toBeInTheDocument();
+    fireEvent.click(section.getByRole('button', { name: 'Hide' }));
+    expect(await section.findByRole('button', { name: 'Show in lists' })).toBeInTheDocument();
+    expect(screen.getByText(/^Hidden from lists by staff on/)).toBeInTheDocument();
+    fireEvent.click(section.getByRole('button', { name: 'Show in lists' }));
+    expect(await section.findByRole('button', { name: 'Hide' })).toBeInTheDocument();
+    expect(screen.queryByText(/^Hidden from lists by staff on/)).not.toBeInTheDocument();
+    expect(sent).toEqual([true, false]);
+  });
+
+  it('has nothing to hide for an active machine, nor for the owner', async () => {
+    const owner = { ...(linux['/machines/linux'] as Machine), state: { key: 'revoked', tone: 'idle', text: 'Revoked.' }, staff: false } as Machine;
+    for (const m of [linux['/machines/linux'] as Machine, owner]) {
+      serve({ ...linux, '/machines/linux': m });
+      act(() => window.history.replaceState(null, '', '/machines/linux'));
+      const { unmount } = render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MachinePage />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByRole('heading', { level: 1, name: m.label })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Hide from lists' })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+});

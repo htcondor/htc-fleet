@@ -389,6 +389,9 @@ func printMachine(w io.Writer, m *api.MachineDetail) {
 	if m.RevokedAt != nil {
 		line("Revoked", m.RevokedAt.Local().Format(time.RFC3339))
 	}
+	if m.HiddenAt != nil {
+		line("Hidden", m.HiddenAt.Local().Format(time.RFC3339))
+	}
 	line("Held", m.Held)
 	line("Docker problem", m.DockerProblem)
 	line("Sending problem", m.SendProblem)

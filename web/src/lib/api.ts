@@ -173,6 +173,8 @@ export interface MachineSummary {
   agent: Agent;
   seen_at: string | null;
   created_at: string;
+  // hidden_at is when staff hid the machine from lists, if they did.
+  hidden_at?: string;
 }
 
 export interface MachineFacts {
@@ -1117,13 +1119,15 @@ export const api = {
   logout: () => call('POST', '/logout'),
   me: () => call<Me>('GET', '/me'),
   myMachines: () => call<{ machines: MachineSummary[] }>('GET', '/machines').then((r) => r.machines),
-  fleet: () => call<{ machines: MachineSummary[] }>('GET', '/fleet').then((r) => r.machines),
+  // fleet is every machine but the hidden ones, or with hidden every one.
+  fleet: (hidden = false) => call<{ machines: MachineSummary[] }>('GET', hidden ? '/fleet?hidden=1' : '/fleet').then((r) => r.machines),
   machine: (m: string) => call<Machine>('GET', `/machines/${id(m)}`),
   setLabel: (m: string, label: string) => call('POST', `/machines/${id(m)}/label`, { label }),
   setValues: (m: string, changes: Record<string, string | null>) => call('POST', `/machines/${id(m)}/values`, { changes }),
   testSetting: (m: string, name: string, value: string) => call<TestResult>('POST', `/machines/${id(m)}/test`, { name, value }),
   revoke: (m: string) => call('POST', `/machines/${id(m)}/revoke`),
   suspend: (m: string, suspended: boolean) => call('POST', `/machines/${id(m)}/suspended`, { suspended }),
+  setHidden: (m: string, hidden: boolean) => call('POST', `/machines/${id(m)}/hidden`, { hidden }),
   setAutoUpdate: (m: string, on: boolean) => call('POST', `/machines/${id(m)}/auto-update`, { on }),
   updateNow: (m: string) => call('POST', `/machines/${id(m)}/update-now`),
   askGoroutines: (m: string) => call('POST', `/machines/${id(m)}/htc-zygote/goroutines`),
@@ -1206,8 +1210,9 @@ export const api = {
   deleteInstitution: (i: string) => call('POST', `/institutions/${id(i)}/delete`),
   machineActivity: (m: string, period: ActivityPeriod) => call<MachineActivity>('GET', `/machines/${id(m)}/activity?period=${period}`),
   myActivity: () => call<MyActivity>('GET', `/machines/activity?period=7d&offset=${clockOffset()}`),
-  // fleetActivity is that of all machines, with each one's totals.
-  fleetActivity: () => call<FleetActivity>('GET', '/fleet/activity?period=7d'),
+  // fleetActivity is that of all machines but the hidden ones, or with hidden
+  // every one, with each one's totals.
+  fleetActivity: (hidden = false) => call<FleetActivity>('GET', `/fleet/activity?period=7d${hidden ? '&hidden=1' : ''}`),
   // selectedActivity is that of some, only summed.
   selectedActivity: (hosts: string[], signal?: AbortSignal) => call<FleetActivity>('POST', '/fleet/activity', { period: '7d', hosts, summed: true }, signal),
   fleetDays: (hosts: string[]) =>

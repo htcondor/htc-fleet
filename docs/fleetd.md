@@ -503,6 +503,16 @@ new requests a minute and have 50 open; all together may have 2000 open.
 Beyond a limit the oldest is removed: of the machine that is over its own, and of
 the machine that has the most when all together are over theirs.
 
+## Hidden machines
+
+Staff may hide a revoked machine on its page, and list it again there. Lists
+leave a hidden machine out: the Fleet page, the owner's machines, the API's
+list, and the list and fleet activity that apps read. The Fleet page shows
+hidden machines, marked, with Show hidden machines. A hidden machine's page
+still opens, and `htc-fleetd status` finds it by its id. Nothing of it is
+removed, and the leaderboards count what it did as before. The audit log
+records `fleet.machine.hidden` and `fleet.machine.shown`.
+
 ## Teams and institutions
 
 A team is a group of people whose machines count together on the leaderboard.

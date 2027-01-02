@@ -6,7 +6,7 @@ import type { Column, Filter } from '@/lib/table';
 import { useView } from '@/lib/useView';
 import { DataTable } from './DataTable';
 import { PersonName, personKey, personNames, personWords } from './Person';
-import { AgentVersion, Ago, StateBadge, stateName } from './ui';
+import { AgentVersion, Ago, Hidden, hiddenFilter, StateBadge, stateName } from './ui';
 
 const columns: Column<MachineSummary>[] = [
   {
@@ -18,6 +18,7 @@ const columns: Column<MachineSummary>[] = [
         <Link href={`/machines/${m.id}`} prefetch={false} className="link text-base font-semibold wrap-anywhere md:text-sm">
           {m.label}
         </Link>
+        {m.hidden_at && <Hidden />}
         {m.hostname && m.hostname !== m.label && <div className="break-all text-muted">{m.hostname}</div>}
       </>
     ),
@@ -81,6 +82,7 @@ const filters: Filter<MachineSummary>[] = [
     values: (m) => [m.agent.current === true ? 'current' : '', m.agent.current === false ? 'older' : '', m.agent.error ? 'failing' : '', m.agent.updates],
     name: (v) => updates[v] ?? v,
   },
+  hiddenFilter((m) => m),
 ];
 
 export function MachineList({ machines, owners = false }: { machines: MachineSummary[]; owners?: boolean }) {

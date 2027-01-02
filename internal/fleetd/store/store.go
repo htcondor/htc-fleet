@@ -482,6 +482,8 @@ var addedColumns = []struct{ table, column string }{
 	// No update stopped for named hosts, nor went on without them, before.
 	{"updates", "failed TEXT NOT NULL DEFAULT ''"},
 	{"updates", "excused TEXT NOT NULL DEFAULT ''"},
+	// No machine was hidden from lists before staff could hide one.
+	{"hosts", "hidden_at INTEGER NOT NULL DEFAULT 0"},
 }
 
 // wipeHook, when set, runs before each step of wiping the sessions of an
