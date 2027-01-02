@@ -2,8 +2,9 @@ name: Windows
 
 # The Windows side: htc-wsl's tests on Windows, and the real install on a
 # GitHub-hosted Windows Server 2025 runner, which has WSL 2 installed, both
-# with the one-line installer and with the setup program. What this cannot
-# cover is in windows/docs/DESIGN.md, under Tests.
+# with the one-line installer and with the setup program, and an upgrade
+# from the published setup program. What this cannot cover is in
+# windows/docs/DESIGN.md, under Tests.
 #
 # On main, and on pull requests that touch the Windows side or what runs in
 # its distribution, e2e also installs the package, connects it to a test
@@ -409,6 +410,116 @@ jobs:
             if ($log.Name -match 'Prepare') { Get-Content $log.FullName; continue }
             Get-Content $log.FullName | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
             Get-Content $log.FullName | Select-String -Pattern 'error|failed|Applied execute package|exit code' | Select-Object -Last 50
+          }
+
+  # What a person who runs a newer setup program gets: from the newest
+  # published release that has one, to this build numbered as the release
+  # after it, then to this build again as the release after that. The newer
+  # setup program removes the older one after it installs its MSI, whose
+  # install must have removed the older MSI first; otherwise the older MSI's
+  # uninstall runs against the newer service, and takes the PC's htc-fleet,
+  # its registry key and its distribution. Last, the older of the two builds
+  # leaves the newer one installed.
+  upgrade:
+    name: Upgrade with the setup program
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: bin/windows
+      # A release still being built has no assets yet.
+      - name: Download the newest published setup program
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $releases = gh api "repos/$env:REPO/releases?per_page=30" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = ($releases | Where-Object { -not $_.draft -and ($_.assets.name -contains "htc-fleet-setup-$($_.tag_name)-x64.exe") } | Select-Object -First 1).tag_name
+          if (-not $tag) { throw 'no release of htc-fleet has a setup program attached' }
+          gh release download $tag -R $env:REPO -p "htc-fleet-setup-$tag-x64.exe" -D bin/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The two releases after v0.1.1-rc.18 are v0.1.1-rc.19 and rc.20; after v0.1.1, v0.1.2-rc.1 and rc.2.
+          $m = [regex]::Match($tag, '\Av([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.([0-9]+))?\z')
+          if (-not $m.Success) { throw "$tag is not a version such as v1.2.3 or v1.2.3-rc.4" }
+          $x, $y, $z = 1..3 | ForEach-Object { [int]$m.Groups[$_].Value }
+          if ($m.Groups[4].Success) { $n = [int]$m.Groups[4].Value } else { $z++; $n = 0 }
+          $next, $after = "v$x.$y.$z-rc.$($n + 1)", "v$x.$y.$z-rc.$($n + 2)"
+          "From $tag to this build as $next, then as $after"
+          "PREVIOUS=$tag", "NEXT=$next", "AFTER=$after" >> $env:GITHUB_ENV
+      - name: Build this as both releases
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          foreach ($v in $env:NEXT, $env:AFTER) { windows/msi/build.ps1 -Version $v -Setup -Out bin/packages }
+          Get-ChildItem bin/packages | Format-Table Name, Length
+      - name: Install the published setup program
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $logs = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\setup"
+          $exe = (Resolve-Path "bin/previous/htc-fleet-setup-$env:PREVIOUS-x64.exe").Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList 'SERVICE=https://fleet.invalid', '/quiet', '/norestart', '/log', "`"$logs\previous.log`""
+          "setup exited with $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "setup failed with $($p.ExitCode)" }
+          .github/scripts/wait-htc-wsl.ps1
+          # What the upgrades must keep.
+          $sid = (Get-LocalUser htc-fleet).SID.Value
+          $conf = (Get-FileHash -Algorithm SHA256 "$env:ProgramData\htc-fleet\config.d\00-install.conf").Hash
+          "FLEET_SID=$sid", "FLEET_CONF=$conf" >> $env:GITHUB_ENV
+          exit 0
+      - name: Upgrade to this build, as the release after it
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "bin/packages/htc-fleet-setup-$env:NEXT-x64-unsigned.exe").Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/quiet', '/norestart', '/log', "`"$env:RUNNER_TEMP\setup\next.log`""
+          "setup exited with $($p.ExitCode)"
+          .github/scripts/check-upgraded.ps1 -Version $env:NEXT -Sid $env:FLEET_SID -Conf $env:FLEET_CONF
+          if ($p.ExitCode -ne 0) { throw "setup failed with $($p.ExitCode)" }
+          exit 0
+      - name: Upgrade to this build, as the release after that
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "bin/packages/htc-fleet-setup-$env:AFTER-x64-unsigned.exe").Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/quiet', '/norestart', '/log', "`"$env:RUNNER_TEMP\setup\after.log`""
+          "setup exited with $($p.ExitCode)"
+          .github/scripts/check-upgraded.ps1 -Version $env:AFTER -Sid $env:FLEET_SID -Conf $env:FLEET_CONF
+          if ($p.ExitCode -ne 0) { throw "setup failed with $($p.ExitCode)" }
+          exit 0
+      - name: The older setup program leaves the newer release installed
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "bin/packages/htc-fleet-setup-$env:NEXT-x64-unsigned.exe").Path
+          $p = Start-Process $exe -Wait -PassThru -ArgumentList '/quiet', '/norestart', '/log', "`"$env:RUNNER_TEMP\setup\older.log`""
+          "setup exited with $($p.ExitCode)"
+          .github/scripts/check-upgraded.ps1 -Version $env:AFTER -Sid $env:FLEET_SID -Conf $env:FLEET_CONF
+          exit 0
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path "$env:ProgramData\htc-fleet\log\htc-wsl.log") {
+            "== htc-wsl.log"
+            Get-Content "$env:ProgramData\htc-fleet\log\htc-wsl.log" | Select-Object -Last 150
+          }
+          # Each setup program's log, its packages' and that of the setup program it removed.
+          foreach ($log in Get-ChildItem "$env:RUNNER_TEMP\setup" -Filter *.log -ErrorAction SilentlyContinue) {
+            "== $($log.Name)"
+            if ($log.Name -match 'Prepare') { Get-Content $log.FullName | Select-Object -Last 20; continue }
+            Get-Content $log.FullName | Select-String -Context 10, 2 -Pattern 'return value 3' | Select-Object -First 5
+            Get-Content $log.FullName |
+              Select-String -Pattern 'error|failed|related bundle|Detected related|Planned related|Applied execute package|exit code|Doing action: (Unregister|Remove|RemoveExistingProducts|StopServices|DeleteServices)|UPGRADINGPRODUCTCODE' |
+              Select-Object -Last 60
           }
 
   # Whether e2e runs: always but on pull requests, and on those only when
