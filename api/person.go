@@ -79,6 +79,7 @@ type MachineDetail struct {
 	Key            string     `json:"key"` // KeyThumbprint
 	Suspended      bool       `json:"suspended,omitempty"`
 	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	HiddenAt       *time.Time `json:"hidden_at,omitempty"` // when staff hid it; MachineList leaves it out
 	Machine        Machine    `json:"machine"`
 	// ReportedAt is nil until the machine has reported.
 	ReportedAt    *time.Time        `json:"reported_at"`

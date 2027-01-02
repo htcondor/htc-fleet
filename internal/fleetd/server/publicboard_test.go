@@ -159,8 +159,8 @@ type publicFleet struct {
 	works                 func(h *testhost.Host, gpu, cores, jobs int64)
 }
 
-func newPublicFleet(t *testing.T, change ...func(*fleet)) *publicFleet {
-	f := newFleet(t, append([]func(*fleet){withPublicBoard}, change...)...)
+func newPublicFleet(t *testing.T) *publicFleet {
+	f := newFleet(t, withPublicBoard)
 	p := &publicFleet{f: f, olive: f.owner(), mei: f.signIn("mei", "members"), pat: f.signIn("pat", "members"), hugo: f.signIn("hugo", "members"), stan: f.staff()}
 	sent := map[*testhost.Host]int64{}
 	p.works = func(h *testhost.Host, gpu, cores, jobs int64) {

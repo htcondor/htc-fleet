@@ -325,6 +325,8 @@ type webHost struct {
 	Agent     webAgent   `json:"agent"`
 	SeenAt    *time.Time `json:"seen_at"`
 	CreatedAt time.Time  `json:"created_at"`
+	// HiddenAt is when staff hid the machine from lists, if they did.
+	HiddenAt *time.Time `json:"hidden_at,omitzero"`
 }
 
 func timeOrNil(t time.Time) *time.Time {
@@ -352,7 +354,7 @@ func (s *Server) summary(h *store.Host, names map[string]store.ReleaseName, who 
 	a := s.assignment(h)
 	out := webHost{ID: h.ID, Label: h.Label, Owner: display(h.OwnerName, h.Owner), OwnerWho: who.show(q, h.Owner, h.OwnerName), State: s.describe(h, a),
 		Hostname: h.Machine.Hostname, Product: h.Machine.Product, Arch: h.Machine.Arch, Profile: h.Profile, Agent: s.agent(h),
-		SeenAt: timeOrNil(h.SeenAt), CreatedAt: h.CreatedAt}
+		SeenAt: timeOrNil(h.SeenAt), CreatedAt: h.CreatedAt, HiddenAt: timeOrNil(h.HiddenAt)}
 	if a != nil && a.Release != nil {
 		out.Release = a.releaseName()
 	}
@@ -407,10 +409,14 @@ func (s *Server) webMyMachines(w http.ResponseWriter, r *http.Request, q *reques
 	s.webList(w, r, q, hosts, err)
 }
 
+// webFleet lists every machine but the hidden ones, or, with hidden=1, all.
 func (s *Server) webFleet(w http.ResponseWriter, r *http.Request, q *request) {
-	hosts, err := s.store.Hosts(r.Context())
+	hosts, err := s.store.ListedHosts(r.Context(), withHidden(r))
 	s.webList(w, r, q, hosts, err)
 }
+
+// withHidden says whether a list should have the hidden machines too.
+func withHidden(r *http.Request) bool { return r.URL.Query().Get("hidden") == "1" }
 
 func owners(hosts []*store.Host) []string {
 	out := make([]string, len(hosts))
@@ -868,6 +874,27 @@ func (s *Server) webAutoUpdate(w http.ResponseWriter, r *http.Request, q *reques
 		return
 	}
 	s.hub.changed(q.host.ID)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// webHidden hides a revoked machine from lists, or lists it again. It stays
+// in the database, and what it did still counts.
+func (s *Server) webHidden(w http.ResponseWriter, r *http.Request, q *request) {
+	var in struct {
+		Hidden bool `json:"hidden"`
+	}
+	if !webRead(w, r, &in) {
+		return
+	}
+	if q.host.State != store.StateRevoked {
+		webError(w, http.StatusConflict, "not_revoked", "Only a revoked machine can be hidden.")
+		return
+	}
+	if err := s.store.SetHidden(r.Context(), q.actor(), q.host.ID, in.Hidden); err != nil {
+		s.webFail(w, r, err)
+		return
+	}
+	s.log.Info("a machine was hidden or listed again", "host", q.host.ID, "hidden", in.Hidden, "by", q.session.Principal)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 

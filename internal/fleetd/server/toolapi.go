@@ -20,13 +20,14 @@ func apiSummary(h webHost) api.MachineSummary {
 		SeenAt: h.SeenAt, CreatedAt: h.CreatedAt}
 }
 
-// apiMachines lists the person's machines, and every machine for staff.
+// apiMachines lists the person's machines, and every machine for staff,
+// except the hidden ones.
 func (s *Server) apiMachines(w http.ResponseWriter, r *http.Request, q *request) {
 	ctx := r.Context()
 	var hosts []*store.Host
 	var err error
 	if q.staff && r.URL.Query().Get("mine") == "" {
-		hosts, err = s.store.Hosts(ctx)
+		hosts, err = s.store.ListedHosts(ctx, false)
 	} else {
 		hosts, err = s.store.HostsOwnedBy(ctx, q.session.Principal)
 	}
@@ -58,7 +59,7 @@ func (s *Server) apiMachine(w http.ResponseWriter, r *http.Request, q *request) 
 // machineDetail is a machine in the form of package api.
 func machineDetail(m *webMachineInfo) api.MachineDetail {
 	out := api.MachineDetail{MachineSummary: apiSummary(m.webHost), OwnerPrincipal: m.Principal, Key: m.Key, Suspended: m.Suspended,
-		RevokedAt: m.RevokedAt, Machine: m.Machine, ReportedAt: m.ReportedAt, Components: m.Components, DockerProblem: m.DockerProblem,
+		RevokedAt: m.RevokedAt, HiddenAt: m.HiddenAt, Machine: m.Machine, ReportedAt: m.ReportedAt, Components: m.Components, DockerProblem: m.DockerProblem,
 		SendProblem: m.SendProblem, IsolationProblem: m.IsolationProblem, InstallProblem: m.InstallProblem, AgentProblem: m.AgentProblem, ClockOff: m.ClockOff, SendsLogs: m.SendsLogs, Logs: make([]api.LogSource, len(m.Logs)),
 		Events: make([]api.MachineEvent, len(m.Events)), Held: m.Held}
 	if hs := m.HostSettings; hs != nil {

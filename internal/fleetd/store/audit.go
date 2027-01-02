@@ -51,6 +51,8 @@ var (
 	MachineRenamed    = Event{"fleet.machine.renamed", "renamed the machine", false, Success}
 	MachineSuspended  = Event{"fleet.machine.suspended", "suspended the machine", false, Success}
 	MachineResumed    = Event{"fleet.machine.resumed", "resumed the machine", false, Success}
+	MachineHidden     = Event{"fleet.machine.hidden", "hid the machine from lists", false, Success}
+	MachineShown      = Event{"fleet.machine.shown", "listed the machine again", false, Success}
 	MachineProfile    = Event{"fleet.machine.profile", "changed the profile", false, Success}
 	MachineValues     = Event{"fleet.machine.values", "changed values", false, Success}
 	SettingTested     = Event{"fleet.machine.tested", "tested a setting from the service", true, Success}
@@ -146,7 +148,7 @@ var (
 // Events are all of them, in the order in which people see them.
 var Events = []Event{
 	MachineRequested, MachineAuthorized, MachineRefused, MachineRegistered, MachineApproved, MachineDenied, MachineLapsed, MachineRevoked,
-	MachineUnenrolled, MachineSponsorAsked,
+	MachineHidden, MachineShown, MachineUnenrolled, MachineSponsorAsked,
 	MachineRenamed, MachineSuspended, MachineResumed, MachineAutoUpdateOn, MachineAutoUpdateOff, MachineUpdateNow,
 	MachineGoroutinesAsked, MachineGoroutinesWritten, MachineRestartAsked, MachineRestarted, MachineProfile, MachineValues, SettingTested,
 	ApprovalCreated, ApprovalWithdrawn, ApprovalKeyWithdrawn, EnrollGranted, EnrollGrantChanged, EnrollGrantWithdrawn,

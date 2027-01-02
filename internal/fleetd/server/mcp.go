@@ -114,7 +114,7 @@ func (s *Server) mcpServer(staff bool) *mcp.Server {
 			"changes are made in the web interface at " + s.cfg.PublicURL + "."})
 	tool(s, srv, false, &mcp.Tool{Name: "whoami", Description: "Who the tools read as, and whether they see every machine (staff) or only that person's."}, s.mcpWhoami)
 	tool(s, srv, false, &mcp.Tool{Name: "list_machines", Description: "Lists machines with their state, profile and release. " +
-		"Staff see every machine; others see their own. Paged with offset."}, s.mcpListMachines)
+		"Staff see every machine; others see their own. Machines that staff hid are left out; get_machine reads one by its id. Paged with offset."}, s.mcpListMachines)
 	tool(s, srv, false, &mcp.Tool{Name: "get_machine", Description: "One machine in detail: state, components, problems it reports, " +
 		"the release its allow settings refuse and why, its agent's update state and recent events."}, s.mcpGetMachine)
 	tool(s, srv, false, &mcp.Tool{Name: "machine_logs", Description: "The last lines of one of a machine's logs. " +
@@ -127,7 +127,7 @@ func (s *Server) mcpServer(staff bool) *mcp.Server {
 		tool(s, srv, true, &mcp.Tool{Name: "update_rollouts", Description: "Staff: how the update of the machines' agent goes, " +
 			"whether it was stopped and why, and the machines where it fails."}, s.mcpUpdates)
 		tool(s, srv, true, &mcp.Tool{Name: "fleet_activity", Description: "Staff: what the fleet did in the last 24 hours or 7 days: " +
-			"time by state, CPU and GPU time, jobs, the busiest machines and fleet-wide events."}, s.mcpFleetActivity)
+			"time by state, CPU and GPU time, jobs, the busiest machines and fleet-wide events. Machines that staff hid are left out."}, s.mcpFleetActivity)
 		tool(s, srv, true, &mcp.Tool{Name: "configuration_status", Description: "Staff: the configuration repository: the commit in force, " +
 			"the last check and its error, a refused commit and why, releases, profiles, and machines that refuse their configuration."}, s.mcpConfiguration)
 	}
@@ -183,7 +183,7 @@ func (s *Server) mcpListMachines(ctx context.Context, c *mcpCall, in mcpListIn) 
 	}
 	var hosts []*store.Host
 	if q.staff && !in.Mine {
-		hosts, err = s.store.Hosts(ctx)
+		hosts, err = s.store.ListedHosts(ctx, false)
 	} else {
 		hosts, err = s.store.HostsOwnedBy(ctx, q.session.Principal)
 	}
@@ -495,7 +495,7 @@ func (s *Server) mcpFleetActivity(ctx context.Context, c *mcpCall, in mcpActivit
 	}
 	to := time.Now()
 	from := to.Add(-d)
-	hosts, err := s.store.Hosts(ctx)
+	hosts, err := s.store.ListedHosts(ctx, false)
 	var machines []webActivityMachine
 	if err == nil {
 		machines, err = s.activityOf(ctx, c.q, hosts, from, to)

@@ -10,7 +10,7 @@ import type { Column, Filter, View } from '@/lib/table';
 import { MiniDays } from './charts';
 import { DataTable } from './DataTable';
 import { personKey, personNames, personWords } from './Person';
-import { Badge, StateBadge, stateName } from './ui';
+import { Badge, Hidden, hiddenFilter, StateBadge, stateName } from './ui';
 
 export interface Row {
   m: ActivityMachine;
@@ -66,6 +66,7 @@ export function columns(owners: boolean): Column<Row>[] {
           <Link href={`/machines/${r.m.id}`} prefetch={false} className="link font-semibold wrap-anywhere">
             {r.m.label || r.m.id}
           </Link>
+          {r.s?.hidden_at && <Hidden />}
           {owners && r.m.product && <div className="text-xs text-muted">{r.m.product}</div>}
         </>
       ),
@@ -96,6 +97,7 @@ export function filters(rows: Row[], owners: boolean): Filter<Row>[] {
   list.push(
     { key: 'kind', head: 'Kind', values: (r) => r.m.product || 'Unknown' },
     { key: 'gpu', head: 'GPU', values: (r) => (r.m.gpus ? 'With a GPU' : 'No GPU') },
+    hiddenFilter((r: Row) => r.s),
   );
   return list;
 }

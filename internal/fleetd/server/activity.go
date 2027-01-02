@@ -644,20 +644,22 @@ func (s *Server) webFleetActivity(w http.ResponseWriter, r *http.Request, q *req
 		Hosts  []string `json:"hosts"`
 		// Summed leaves out each machine's totals.
 		Summed bool `json:"summed"`
+		// Hidden adds the hidden machines to all machines.
+		Hidden bool `json:"hidden"`
 	}
 	if r.Method == http.MethodPost {
 		if !readJSON(w, r, 1<<20, &ask) {
 			return
 		}
 	} else {
-		ask.Period, ask.Hosts = r.URL.Query().Get("period"), r.URL.Query()["host"]
+		ask.Period, ask.Hosts, ask.Hidden = r.URL.Query().Get("period"), r.URL.Query()["host"], withHidden(r)
 	}
 	to := time.Now()
 	from, ok := period(w, ask.Period, to)
 	if !ok {
 		return
 	}
-	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxFleetHosts)
+	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxFleetHosts, ask.Hidden)
 	if !ok {
 		return
 	}
@@ -707,14 +709,15 @@ func (s *Server) marksOf(ctx context.Context, hosts []string, from, to time.Time
 	return out, nil
 }
 
-// hostsNamed returns the hosts with ids, or all of them for none. It answers
-// the request and returns false if there are more than limit.
-func (s *Server) hostsNamed(w http.ResponseWriter, r *http.Request, ids []string, limit int) ([]*store.Host, bool) {
+// hostsNamed returns the hosts with ids, hidden or not, or for none all but
+// the hidden ones, and those too with hidden. It answers the request and
+// returns false if there are more than limit.
+func (s *Server) hostsNamed(w http.ResponseWriter, r *http.Request, ids []string, limit int, hidden bool) ([]*store.Host, bool) {
 	if len(ids) > limit {
 		webError(w, http.StatusBadRequest, "too_many", "Ask for at most "+strconv.Itoa(limit)+" machines.")
 		return nil, false
 	}
-	hosts, err := s.store.Hosts(r.Context())
+	hosts, err := s.store.ListedHosts(r.Context(), hidden || len(ids) > 0)
 	if err != nil {
 		s.webFail(w, r, err)
 		return nil, false
@@ -746,7 +749,7 @@ func (s *Server) webFleetDays(w http.ResponseWriter, r *http.Request, _ *request
 		webError(w, http.StatusBadRequest, "no_machines", "Name the machines.")
 		return
 	}
-	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxDayHosts)
+	hosts, ok := s.hostsNamed(w, r, ask.Hosts, maxDayHosts, false)
 	if !ok {
 		return
 	}

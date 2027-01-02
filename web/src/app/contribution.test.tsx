@@ -125,4 +125,40 @@ describe('Fleet', () => {
     await screen.findByText('1 of 1 machine selected');
     expect(screen.getByText('none of these has a GPU')).toBeInTheDocument();
   });
+  it('leaves out the hidden machines until asked, then marks them', async () => {
+    const old = { ...summary('h-3', 'Old box'), state: { key: 'revoked', tone: 'idle', text: '' }, hidden_at: at(150) } as MachineSummary;
+    const list = vi.spyOn(api, 'fleet').mockImplementation(async (hidden) => [summary('h-1', 'Lab Spark'), summary('h-2', 'Desk box'), ...(hidden ? [old] : [])]);
+    const did = vi.spyOn(api, 'fleetActivity').mockImplementation(async (hidden) => ({
+      ...fleet(),
+      machines: [...fleet().machines, ...(hidden ? [machine('h-3', 'Old box', { now: {} as ActivityMachine['now'] })] : [])],
+    }));
+    show(<Fleet />);
+    expect(await screen.findByText('2 of 2 machines selected')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(false);
+    expect(did).toHaveBeenLastCalledWith(false);
+    expect(screen.queryByText('Old box')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show hidden machines' }));
+    expect(await screen.findByText('3 of 3 machines selected')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(true);
+    expect(did).toHaveBeenLastCalledWith(true);
+    expect(window.location.search).toBe('?hidden=1');
+    const table = screen.getByRole('table', { name: 'Machines in the fleet' });
+    const row = within(table).getByText('Old box').closest('tr')!;
+    expect(within(row).getByText('Hidden')).toBeInTheDocument();
+    expect(within(table).getAllByText('Hidden')).toHaveLength(1);
+    // The filter finds the hidden ones.
+    fireEvent.change(screen.getByLabelText('Hidden'), { target: { value: 'hidden' } });
+    await waitFor(() => expect(within(table).queryByText('Lab Spark')).not.toBeInTheDocument());
+    expect(within(table).getByText('Old box')).toBeInTheDocument();
+
+    // The software list marks them too.
+    fireEvent.click(screen.getByRole('button', { name: 'Software' }));
+    const software = await screen.findByRole('table', { name: 'Machines' });
+    expect(within(within(software).getByText('Old box').closest('tr')!).getByText('Hidden')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show hidden machines' }));
+    await waitFor(() => expect(screen.queryByText('Old box')).not.toBeInTheDocument());
+    expect(list).toHaveBeenLastCalledWith(false);
+  });
 });

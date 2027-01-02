@@ -5,6 +5,7 @@ import { useNow } from '@/lib/hooks';
 import { ago, dateTime } from '@/lib/format';
 import { nowState } from '@/lib/activity';
 import type { ActivityNow, Agent, State } from '@/lib/api';
+import type { Filter } from '@/lib/table';
 
 export function Page({ title, children, actions }: { title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return (
@@ -106,6 +107,19 @@ export const stateName = (key: string) => names[key] ?? key;
 
 export function Badge({ tone, children }: { tone: State['tone']; children: React.ReactNode }) {
   return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tones[tone]}`}>{children}</span>;
+}
+
+// Hidden marks a machine that staff hid from lists.
+export function Hidden() {
+  return (
+    <span className="ml-2 inline-block rounded-full border border-line px-2 py-0.5 align-middle text-xs font-medium whitespace-nowrap text-muted">Hidden</span>
+  );
+}
+
+// hiddenFilter finds the hidden machines in a list that has them; of gives
+// what the service says of a row's machine.
+export function hiddenFilter<T>(of: (row: T) => { hidden_at?: string } | undefined): Filter<T> {
+  return { key: 'listing', head: 'Hidden', values: (r) => (of(r)?.hidden_at ? 'hidden' : 'listed'), name: (v) => (v === 'hidden' ? 'Hidden' : 'Not hidden') };
 }
 
 export function StateBadge({ state }: { state: State }) {
