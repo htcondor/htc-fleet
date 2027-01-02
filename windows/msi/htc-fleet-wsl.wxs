@@ -11,7 +11,12 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="HTC Fleet" Manufacturer="htc-fleet" Version="$(Version)"
            UpgradeCode="{45C5878D-A820-4446-8DF1-B51C3FC06B74}" Scope="perMachine" InstallerVersion="500">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of HTC Fleet is installed." />
+    <!-- Each install removes the HTC Fleet before it, of a lower version or a rebuild of the same, before
+         it installs anything: that removal has UPGRADINGPRODUCTCODE set, so none of the uninstall's actions
+         below run, and the setup program that installed the one before then finds it gone. build.ps1's
+         version.ps1 numbers each release above the one before. -->
+    <MajorUpgrade Schedule="afterInstallValidate" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of HTC Fleet is installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Property Id="FLEETD_URL" Secure="yes" />
@@ -62,7 +67,8 @@
     <CustomAction Id="Setup" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="setup &quot;FLEETD_URL=[FLEETD_URL]&quot; &quot;FLEET_RELEASE_KEYS=[FLEET_RELEASE_KEYS]&quot;" />
     <!-- On uninstall but not upgrade: first the service removes the distribution, while it runs; -->
-    <!-- then htc-fleet and C:\ProgramData\htc-fleet go, and the distribution if it is still there. -->
+    <!-- then htc-fleet, C:\ProgramData\htc-fleet and HKLM\SOFTWARE\HTC Fleet go, and the distribution -->
+    <!-- if it is still there. The removal of the version before, by an upgrade, runs neither. -->
     <CustomAction Id="Unregister" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="unregister" />
     <CustomAction Id="Remove" FileRef="HtcWsl" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="remove" />
     <InstallExecuteSequence>
