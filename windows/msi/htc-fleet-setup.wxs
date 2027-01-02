@@ -15,6 +15,10 @@
      given; without one, the PC keeps its settings.
   Then "Connect this PC" runs "htc-wsl connect -window", as an administrator:
   a window, with no console.
+
+  The bundle's version is the MSI's (version.ps1). A newer bundle removes an
+  older one after its chain, when the MSI has already replaced the older MSI,
+  and an older one does not replace a newer.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">

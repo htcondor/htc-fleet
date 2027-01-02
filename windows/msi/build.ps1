@@ -11,6 +11,8 @@
 # windows-sign signs each file before the next one packs it. With -Msi FILE,
 # -Setup builds no MSI and puts that one in the setup program.
 #
+# Settings, Apps shows the installer's version: 0.1.1018 for v0.1.1-rc.18.
+#
 #   windows\msi\build.ps1 -Version 1.2.3 [-Setup [-Msi FILE]] [-Signed] [-BinDir bin\windows] [-Out DIR]
 param(
     [Parameter(Mandatory)] [string]$Version,
@@ -31,10 +33,12 @@ if ($LASTEXITCODE -ne 0 -or $wix -notmatch "^$([regex]::Escape($wixVersion))(\+|
     throw "this needs WiX $wixVersion, not $wix`: dotnet tool install --global wix --version $wixVersion"
 }
 
-# An MSI's version is three numbers: the first two below 256, the third below 65536.
-$found = [regex]::Match($Version, '^v?(\d+)\.(\d+)\.(\d+)')
-if (-not $found.Success) { throw "the version $Version does not start with three numbers" }
-$msiVersion = '{0}.{1}.{2}' -f $found.Groups[1].Value, $found.Groups[2].Value, $found.Groups[3].Value
+# The MSI and the setup program carry the same version, in which the third
+# number holds the release candidate, so that each release upgrades the one
+# before: v0.1.1-rc.18 is 0.1.1018 and v0.1.1 is 0.1.1999. version.ps1 says
+# how, and refuses what does not fit.
+. (Join-Path $here 'version.ps1')
+$msiVersion = ConvertTo-InstallerVersion $Version
 $suffix = if ($Signed) { '' } else { '-unsigned' }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
